@@ -72,6 +72,8 @@
         "asset:firmware",
         "asset:wireless",
         "asset:binary",
+        "asset:idp-tenant",
+        "tech:edge-appliance",
         "scope:social-authorized",
         "finding:accepted"
       ]
