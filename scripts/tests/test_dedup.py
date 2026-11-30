@@ -53,6 +53,48 @@ class CanonicalKey(unittest.TestCase):
         self.assertEqual(dedup.canonical_key(a), dedup.canonical_key(b))
 
 
+class HttpMethodKey(unittest.TestCase):
+    """The HTTP method is part of the canonical key: a DISTINCT verb on the same endpoint+class is a
+    DISTINCT bug (GET vs POST /admin/users, both CWE-285) and must NOT merge. Unknown method ('' on both)
+    merges exactly as before (backward-compatible); only KNOWN-and-DIFFERENT verbs split."""
+
+    def test_method_parsed_from_reproduction_step(self):
+        g = F("RS-1", "https://h/admin/users", cwe="CWE-285", reproduction=["GET `/admin/users` as low-priv"])
+        p = F("RS-2", "https://h/admin/users", cwe="CWE-285", reproduction=["POST /admin/users as low-priv"])
+        self.assertEqual(dedup._method_key(g), "GET")
+        self.assertEqual(dedup._method_key(p), "POST")
+
+    def test_different_verb_same_endpoint_class_is_not_merged(self):
+        g = F("RS-1", "https://h/admin/users", cwe="CWE-285", reproduction=["GET /admin/users"])
+        p = F("RS-2", "https://h/admin/users", cwe="CWE-285", reproduction=["POST /admin/users"])
+        self.assertNotEqual(dedup.canonical_key(g), dedup.canonical_key(p))
+        self.assertEqual(dedup.propose_merges([g, p]), [])
+
+    def test_same_verb_still_merges_and_key_carries_method(self):
+        p1 = F("RS-2", "https://h/admin/users", cwe="CWE-285", sev="high", reproduction=["POST /admin/users"])
+        p2 = F("RS-3", "https://h/admin/users", cwe="CWE-285", sev="low", reproduction=["POST /admin/users dup"])
+        self.assertEqual(dedup.canonical_key(p1), dedup.canonical_key(p2))
+        merges = dedup.propose_merges([p1, p2])
+        self.assertEqual(len(merges), 1)
+        self.assertEqual(merges[0]["key"]["method"], "POST")
+        self.assertEqual(merges[0]["primary"], "RS-2")
+
+    def test_method_from_explicit_field_and_asset_prefix(self):
+        self.assertEqual(dedup._method_key({"method": "delete", "asset": "https://h/x"}), "DELETE")
+        self.assertEqual(dedup._method_key({"http_method": "PUT", "asset": "https://h/x"}), "PUT")
+
+    def test_methodless_findings_merge_as_before(self):
+        a = F("RS-1", "https://h/orders?id=1", cwe="CWE-639")
+        b = F("RS-2", "https://h/orders?id=2", cwe="CWE-639")
+        self.assertEqual(dedup._method_key(a), "")
+        self.assertEqual(dedup.canonical_key(a), dedup.canonical_key(b))
+        self.assertEqual(len(dedup.propose_merges([a, b])), 1)
+
+    def test_numbered_backticked_step_is_parsed(self):
+        f = F("RS-1", "https://h/x", reproduction=["1. `POST /x` with a body"])
+        self.assertEqual(dedup._method_key(f), "POST")
+
+
 class ProposeAndApply(unittest.TestCase):
     def test_strongest_is_primary_and_rest_are_duplicates(self):
         a = F("RS-2026-001", "https://app.acme.com/o?id=1", sev="high", ev=2)

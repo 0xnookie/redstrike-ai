@@ -465,6 +465,64 @@ class TestWriteGate(unittest.TestCase):
         self.assertIn("--probe-basis", r.stderr)
 
 
+class TestEvidenceCapture(unittest.TestCase):
+    """A self-captured HTTP exchange seals into the vault as a `request_response` artifact (NEVER a
+    `tool_output`), with secrets redacted so a bespoke probe's capture counts as an INDEPENDENT artifact."""
+
+    def _resp(self):
+        return rs_http.Response(
+            200, {"Set-Cookie": "sess=C00KIESECRET", "Content-Type": "text/plain"}, b"hello world",
+            "https://app.example.com/me?token=T0PSECRET&p=1", 12.0,
+            method="GET", request_headers={"Authorization": "Bearer AAABBBCCC", "Accept": "*/*"},
+            request_body=None)
+
+    def test_evidence_type_constant_is_request_response(self):
+        self.assertEqual(rs_http.HTTP_EVIDENCE_TYPE, "request_response")
+
+    def test_http_text_renders_redacted_exchange(self):
+        txt = self._resp().http_text()
+        for secret in ("T0PSECRET", "C00KIESECRET", "AAABBBCCC"):
+            self.assertNotIn(secret, txt)
+        self.assertIn(rs_http.REDACTED, txt)
+        self.assertIn("GET /me", txt)
+        self.assertIn("p=1", txt)                       # non-secret param preserved
+        self.assertIn("Accept: */*", txt)               # non-secret header preserved
+        self.assertIn("<<< RESPONSE >>>", txt)
+        self.assertIn("hello world", txt)
+
+    def test_capture_evidence_writes_request_response_artifact(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        ev = self._resp().capture_evidence(engagement=eng, finding_id="RS-2026-001")
+        self.assertEqual(ev["type"], "request_response")  # the WHOLE point: not tool_output
+        self.assertTrue(ev["ref"].startswith("evidence/"))
+        self.assertEqual(len(ev["sha256"]), 64)
+        saved = (eng / ev["ref"]).read_text(encoding="utf-8")
+        self.assertNotIn("T0PSECRET", saved)              # secrets never reach disk
+        self.assertIn(rs_http.REDACTED, saved)
+        # the sha256 fingerprints the saved bytes
+        import hashlib
+        self.assertEqual(hashlib.sha256(saved.encode("utf-8")).hexdigest(), ev["sha256"])
+
+    def test_capture_is_independent_evidence_type(self):
+        # the captured artifact's type is one evidence_score counts as INDEPENDENT (not circular).
+        sys.path.insert(0, str(SCRIPTS))
+        import evidence_score as es
+        self.assertIn(rs_http.HTTP_EVIDENCE_TYPE, es.INDEPENDENT_EVIDENCE_TYPES)
+
+    def test_request_populates_capture_context(self):
+        # request() records method/headers/body on the Response so http_text/capture_evidence work e2e.
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        r = rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=SCOPE,
+                            headers={"Authorization": "Bearer ZZZ"}, opener=_FakeOpener())
+        self.assertEqual(r.method, "GET")
+        self.assertIn("Authorization", r.request_headers)
+        ev = r.capture_evidence(engagement=eng, finding_id="RS-2026-002")
+        self.assertEqual(ev["type"], "request_response")
+        self.assertNotIn("ZZZ", (eng / ev["ref"]).read_text(encoding="utf-8"))
+
+
 class TestScopeLoading(unittest.TestCase):
     """load_scope reads the engagement's scope.yaml (stdlib mini-reader) and runtime/scope.json."""
 

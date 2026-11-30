@@ -58,7 +58,7 @@ class IngestSingleObject(unittest.TestCase):
             _plan(eng)
             _write_mark(eng, "cors", {
                 "category": "cors", "status": "attempted", "findings_count": 0, "attempts": 4,
-                "variants": ["null-origin", "evil-origin"],
+                "variants": ["null-origin", "evil-origin", "wildcard-subdomain"],
                 "depth_note": "ACAO not reflected for arbitrary origins; ACAC never true"})
             with redirect_stdout(io.StringIO()):
                 rc = c.ingest_marks(eng)
@@ -66,7 +66,7 @@ class IngestSingleObject(unittest.TestCase):
             cors = _cat(eng, "cors")
             self.assertEqual(cors["status"], "attempted")
             self.assertTrue(cors["depth_substantiated"])
-            self.assertEqual(cors["variants_tried"], ["null-origin", "evil-origin"])
+            self.assertEqual(cors["variants_tried"], ["null-origin", "evil-origin", "wildcard-subdomain"])
             self.assertEqual(cors["attempts"], 4)
 
     def test_mark_file_is_left_in_place(self):
@@ -100,7 +100,8 @@ class IngestArray(unittest.TestCase):
             _write_mark(eng, "wave", [
                 {"category": "cors", "status": "attempted", "findings_count": 1},
                 {"category": "csrf", "status": "attempted", "findings_count": 0, "attempts": 5,
-                 "variants": ["token-missing", "samesite-none"], "evidence": "nb://csrf/2026-003"},
+                 "variants": ["token-missing", "samesite-none", "double-submit-forgeable"],
+                 "evidence": "nb://csrf/2026-003"},
                 {"category": "clickjacking", "status": "skipped", "reason": "X-Frame-Options: DENY on every route"},
             ])
             with redirect_stdout(io.StringIO()):
@@ -230,7 +231,7 @@ class Reaffirm(unittest.TestCase):
             # work the class once, recording the depth payload.
             with redirect_stdout(io.StringIO()):
                 c.mark(eng, "cors", "attempted", count=0, attempts=4,
-                       variants=["null-origin", "evil-origin"],
+                       variants=["null-origin", "evil-origin", "wildcard-subdomain"],
                        depth_note="ACAO not reflected for arbitrary origins; ACAC never true")
             # reaffirm with NO new note recomputes from the retained payload and succeeds.
             with redirect_stdout(io.StringIO()):

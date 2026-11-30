@@ -310,7 +310,7 @@ class TestCoverageWiring(unittest.TestCase):
             eng = pathlib.Path(d) / "acme-eng"
             p = self._seed_all_terminal(eng)
             self._flip(p, "cors", status="attempted", findings_count=0, attempts=4,
-                       variants_tried=["null-origin", "evil-origin"],
+                       variants_tried=["null-origin", "evil-origin", "wildcard-subdomain"],
                        depth_note="ACAO not reflected for arbitrary origins; ACAC never true")
             self.assertEqual(gate.coverage_validate(REPO, eng), 0)
             self.assertNotIn("cors", gate.coverage_redrivable(REPO, eng))

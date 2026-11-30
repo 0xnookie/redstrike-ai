@@ -230,6 +230,214 @@ class BrandConfigLoad(unittest.TestCase):
         self.assertEqual(b.confidentiality, "CONFIDENTIAL")  # default kept
 
 
+# --- Document suite (report / roe / attestation / retest) -----------------------------------------
+
+LETTER_SAMPLE = (
+    "# Letter of Attestation\n\n"
+    "2026-01-15\n\n"
+    "To whom it may concern,\n\n"
+    "<FIRM> conducted an independent penetration test of Example Corp's web application between "
+    "2026-01-01 and 2026-01-10. The assessment identified **1 High** finding, detailed in the "
+    "accompanying report (ex-2026).\n\n"
+    "This letter attests that the testing was performed as described; it is not a certification.\n\n"
+    "Jane Tester, Lead, <FIRM>\n"
+)
+
+ROE_SAMPLE = (
+    "# Rules of Engagement — Example Corp\n"
+    "**Engagement:** ex-2026 · **Tester:** <FIRM>\n\n"
+    "## 1. Overview & Objective\n"
+    "A web penetration test of app.example.com.\n\n"
+    "## 2. Authorization\n"
+    "This testing is authorized by the client.\n\n"
+    "## 3. Scope\n"
+    "**In scope:** app.example.com\n"
+)
+
+RETEST_SAMPLE = (
+    "# Retest — Example Corp (ex-2026)\n\n"
+    "| Finding | Status |\n|---|---|\n| RS-2026-001 | Fixed |\n"
+)
+
+
+class DocSpecRegistry(unittest.TestCase):
+    def test_registry_shape(self):
+        self.assertEqual(set(rr.DOC_SPECS), {"report", "roe", "attestation", "retest"})
+        self.assertEqual(rr.DOC_TYPE_ORDER, ("report", "roe", "attestation", "retest"))
+
+    def test_layouts_and_stems(self):
+        self.assertEqual(rr.DOC_SPECS["report"].layout, "report")
+        self.assertEqual(rr.DOC_SPECS["roe"].layout, "report")
+        self.assertEqual(rr.DOC_SPECS["retest"].layout, "report")
+        self.assertEqual(rr.DOC_SPECS["attestation"].layout, "letter")
+        self.assertEqual(rr.DOC_SPECS["roe"].stem, "RoE")
+        self.assertEqual(rr.DOC_SPECS["attestation"].stem, "attestation")
+
+    def test_expand_doc_types(self):
+        self.assertEqual(rr._expand_doc_types("all"), ["report", "roe", "attestation", "retest"])
+        self.assertEqual(rr._expand_doc_types("suite"), ["report", "roe", "attestation", "retest"])
+        self.assertEqual(rr._expand_doc_types("roe, attestation"), ["roe", "attestation"])
+        self.assertEqual(rr._expand_doc_types("roe,roe,report"), ["roe", "report"])  # de-duped, ordered
+        self.assertEqual(rr._expand_doc_types(""), ["report"])
+        with self.assertRaises(ValueError):
+            rr._expand_doc_types("bogus")
+
+    def test_resolve_input_per_doc_type(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "engagement-docs").mkdir()
+            (eng / "engagement-docs" / "RoE.md").write_text(ROE_SAMPLE, encoding="utf-8")
+            (eng / "engagement-docs" / "attestation.md").write_text(LETTER_SAMPLE, encoding="utf-8")
+            self.assertEqual(rr.resolve_input(eng, rr.DOC_SPECS["roe"]).name, "RoE.md")
+            self.assertEqual(rr.resolve_input(eng, rr.DOC_SPECS["attestation"]).name, "attestation.md")
+            self.assertIsNone(rr.resolve_input(eng, rr.DOC_SPECS["report"]))  # no report.md present
+
+
+class LetterLayout(unittest.TestCase):
+    def setUp(self):
+        self.model = rr.parse_markdown_report(LETTER_SAMPLE)
+        self.spec = rr.DOC_SPECS["attestation"]
+        self.doc = rr.render_letter_html(self.model, rr.BrandConfig(firm_name="<FIRM>"),
+                                         now="2026-01-15T09:00:00Z", spec=self.spec)
+
+    def test_model_is_all_preamble(self):
+        self.assertEqual(self.model.title, "Letter of Attestation")
+        self.assertEqual(self.model.sections, [])            # a letter has no ## headings
+        self.assertTrue(any(b.kind == "para" for b in self.model.preamble))
+
+    def test_letter_structure(self):
+        self.assertIn("<!doctype html>", self.doc)
+        self.assertIn("letterhead", self.doc)
+        self.assertIn('class="signature"', self.doc)          # signature block
+        self.assertIn("ADDRESSEE", self.doc)                  # addressee placeholder
+        self.assertIn("2026-01-15", self.doc)                 # render date (date-only)
+        self.assertNotIn("Table of Contents", self.doc)       # no ToC in a letter
+        self.assertNotIn('class="cover"', self.doc)           # no cover page in a letter
+
+    def test_content_escaped(self):
+        self.assertIn("&lt;FIRM&gt;", self.doc)               # placeholder firm, escaped
+        self.assertNotIn("<FIRM>", self.doc.replace("&lt;FIRM&gt;", ""))  # never a live tag
+
+    def test_no_unresolved_format_placeholders(self):
+        import re
+        self.assertEqual(re.findall(r"\{[a-z_]+\}", self.doc), [])
+
+    def test_date_only_helper(self):
+        self.assertEqual(rr._date_only("2026-01-15T09:00:00Z"), "2026-01-15")
+        self.assertEqual(rr._date_only("not-a-date"), "not-a-date")
+
+
+class LetterDocx(unittest.TestCase):
+    def setUp(self):
+        self.model = rr.parse_markdown_report(LETTER_SAMPLE)
+        self.data = rr.render_letter_docx_bytes(self.model, rr.BrandConfig(), now="2026-01-15T00:00:00Z")
+
+    def test_valid_zip_with_required_parts(self):
+        zf = zipfile.ZipFile(io.BytesIO(self.data))
+        self.assertIsNone(zf.testzip())
+        for req in ("[Content_Types].xml", "_rels/.rels", "word/document.xml",
+                    "word/styles.xml", "word/footer1.xml", "word/_rels/document.xml.rels"):
+            self.assertIn(req, set(zf.namelist()))
+
+    def test_all_parts_well_formed_xml(self):
+        zf = zipfile.ZipFile(io.BytesIO(self.data))
+        for n in zf.namelist():
+            minidom.parseString(zf.read(n))
+
+    def test_content_and_signature_carried(self):
+        dx = zipfile.ZipFile(io.BytesIO(self.data)).read("word/document.xml").decode("utf-8")
+        self.assertIn("Letter of Attestation", dx)
+        self.assertIn("TESTER NAME", dx)              # signatory block
+        self.assertIn("footerReference", dx)          # pagination footer
+        self.assertIn("&lt;FIRM&gt;", dx)             # payload XML-escaped
+
+
+class LetterGracefulDegradation(unittest.TestCase):
+    def test_letter_pdf_degrades_to_letter_html(self):
+        model = rr.parse_markdown_report(LETTER_SAMPLE)
+        spec = rr.DOC_SPECS["attestation"]
+        real = rr.reportlab_available
+        try:
+            rr.reportlab_available = lambda: False
+            with tempfile.TemporaryDirectory() as d:
+                res = rr.render_pdf(model, pathlib.Path(d) / "attestation.pdf", rr.BrandConfig(), spec=spec)
+                self.assertFalse(res.rendered)
+                self.assertTrue(res.degraded)
+                self.assertTrue(res.fallback.endswith(".html"))
+                fb = pathlib.Path(res.fallback).read_text(encoding="utf-8")
+                # the fallback is the LETTER html (signature block, no ToC), not the report layout
+                self.assertIn('class="signature"', fb)
+                self.assertNotIn("Table of Contents", fb)
+        finally:
+            rr.reportlab_available = real
+
+
+class RoeRetestLayout(unittest.TestCase):
+    def test_roe_uses_report_layout_structured_doc(self):
+        model = rr.parse_markdown_report(ROE_SAMPLE)
+        doc = rr.render_doc_html(model, rr.BrandConfig(), spec=rr.DOC_SPECS["roe"])
+        self.assertIn("Table of Contents", doc)          # structured doc: cover + ToC
+        self.assertIn('class="cover"', doc)
+        self.assertIn("Authorization", doc)
+
+    def test_retest_docx_valid(self):
+        model = rr.parse_markdown_report(RETEST_SAMPLE)
+        data = rr.render_doc_docx_bytes(model, rr.BrandConfig(), spec=rr.DOC_SPECS["retest"])
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        self.assertIsNone(zf.testzip())
+        self.assertIn("RS-2026-001", zf.read("word/document.xml").decode("utf-8"))
+
+
+class CliSuite(unittest.TestCase):
+    def test_render_full_suite_from_engagement(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "report").mkdir()
+            (eng / "engagement-docs").mkdir()
+            (eng / "report" / "report.md").write_text(SAMPLE, encoding="utf-8")
+            (eng / "engagement-docs" / "RoE.md").write_text(ROE_SAMPLE, encoding="utf-8")
+            (eng / "engagement-docs" / "attestation.md").write_text(LETTER_SAMPLE, encoding="utf-8")
+            (eng / "engagement-docs" / "retest.md").write_text(RETEST_SAMPLE, encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPTS / "render_report.py"),
+                                "--engagement", str(eng), "--doc-type", "all",
+                                "--format", "pdf,docx", "--json"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            pkg = eng / "report" / "package"
+            for stem in ("report", "RoE", "attestation", "retest"):
+                self.assertTrue((pkg / f"{stem}.docx").is_file(), stem)
+                self.assertTrue((pkg / f"{stem}.html").is_file(), stem)  # the PDF fallback (no reportlab)
+            payload = json.loads(r.stdout)
+            self.assertEqual(payload["missing"], [])
+            types = {doc["doc_type"]: doc for doc in payload["documents"]}
+            self.assertEqual(set(types), {"report", "roe", "attestation", "retest"})
+            self.assertEqual(types["attestation"]["stem"], "attestation")
+
+    def test_single_doc_type_json_shape_backward_compatible(self):
+        # a single doc-type keeps the original {out_dir,title,sections,results} JSON shape
+        with tempfile.TemporaryDirectory() as d:
+            src = pathlib.Path(d) / "RoE.md"
+            src.write_text(ROE_SAMPLE, encoding="utf-8")
+            out = pathlib.Path(d) / "pkg"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "render_report.py"),
+                                "--input", str(src), "--doc-type", "roe",
+                                "--out-dir", str(out), "--format", "html,docx", "--json"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((out / "RoE.html").is_file())
+            self.assertTrue((out / "RoE.docx").is_file())
+            payload = json.loads(r.stdout)
+            self.assertEqual(payload["doc_type"], "roe")
+            self.assertIn("sections", payload)
+
+    def test_missing_doc_type_single_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = subprocess.run([sys.executable, str(SCRIPTS / "render_report.py"),
+                                "--engagement", d, "--doc-type", "attestation"],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+
+
 class Cli(unittest.TestCase):
     def test_selftest(self):
         rr.selftest()
