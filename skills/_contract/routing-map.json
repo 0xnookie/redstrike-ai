@@ -118,6 +118,7 @@
     "infra:proxy-chain": "a front-end/back-end proxy chain (smuggling surface)",
     "asset:dangling-dns": "a DNS record points to a claimable/unclaimed resource",
     "artifact:dependency-manifest": "a dependency manifest/lockfile was obtained (incl. recovered backups)",
+    "artifact:ci-pipeline": "a CI/CD pipeline configuration (.github/workflows, .gitlab-ci.yml, Jenkinsfile, CircleCI/Azure Pipelines) was discovered (from source-audit/osint or recovered)",
     "registry:private-scope": "private package scopes / internal registry references",
     "source:available": "application source code is available (white-box)",
     "feature:llm-chat": "an LLM / chatbot / assistant feature is reachable",
@@ -181,6 +182,7 @@
     "infra:proxy-chain": ["host-discovery"],
     "asset:dangling-dns": ["host-discovery", "osint"],
     "artifact:dependency-manifest": ["content-discovery", "source-audit", "cve-intelligence"],
+    "artifact:ci-pipeline": ["source-audit", "content-discovery", "osint"],
     "registry:private-scope": ["source-audit", "content-discovery"],
     "source:available": ["operator"],
     "feature:llm-chat": ["content-discovery", "js-analysis"],
@@ -822,6 +824,26 @@
       ],
       "skip_reason": "no dependency manifest or private-registry indicator surfaced",
       "notes": "ORPHAN-NOW-WIRED: route when a manifest/lockfile (incl. recovered backups) is found"
+    },
+    {
+      "id": "ci-cd-exploitation",
+      "session_dependence": "independent",
+      "name": "CI/CD pipeline exploitation",
+      "owasp": "A08",
+      "phase": "web",
+      "pattern": "single",
+      "feeder": null,
+      "agents": [
+        "ci-cd-exploitation"
+      ],
+      "baseline": false,
+      "triggers": [
+        "artifact:ci-pipeline",
+        "source:available"
+      ],
+      "skip_reason": "no CI/CD pipeline config (.github/workflows, .gitlab-ci.yml, Jenkinsfile) or source access surfaced",
+      "risk": "high",
+      "notes": "ORPHAN-NOW-WIRED: route when source-audit/osint surfaces a CI/CD pipeline config. The pipeline EXECUTION/IDENTITY surface (direct+indirect PPE / GitHub Actions pull_request_target|workflow_run trigger injection / self-hosted runner compromise / OIDC->cloud trust / pipeline log+env secret exfil / build-artifact & CI-cache poisoning); detection-first, benign OOB in a LAB FORK only, exploitation deferred to exploit-generator (approval). De-dup vs supply-chain (dependency/package substitution), secrets (the leaked value), cloud (actually using cloud creds), source-audit (grep leads)"
     },
     {
       "id": "code-audit",
