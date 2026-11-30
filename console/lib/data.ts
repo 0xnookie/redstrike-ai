@@ -85,6 +85,7 @@ export const agentRoster: Agent[] = [
   A("crypto-attacks", "Crypto attacks", "Web", "Tier-2", "Padding-oracle / ECB / weak IV / bit-flip / length-extension.", true),
   A("tls-attacks", "TLS / transport", "Web", "Tier-2", "Weak protocol/cipher/cert via benign read-only checks."),
   A("supply-chain", "Supply chain", "Web", "Tier-2", "Dependency confusion / typosquat, proven benignly in a lab."),
+  A("ci-cd-exploitation", "CI/CD exploitation", "Web", "Tier-2", "Pipeline PPE / Actions-trigger injection / runner & OIDC→cloud trust / log-secret exfil / artifact-cache poisoning, benign in a lab fork.", true),
   A("wordpress", "WordPress", "Web", "Tier-2", "Core/plugin/theme/xmlrpc/REST version-matched CVE + misconfig."),
   A("nextjs", "Next.js", "Web", "Tier-2", "Middleware CVE / image-optimizer SSRF / RSC cache / source maps."),
   A("shopware", "Shopware", "Web", "Tier-2", "Dev-tool/spec/OAuth exposure + version-matched CVE."),

@@ -63,6 +63,7 @@
         "infra:proxy-chain",
         "asset:dangling-dns",
         "artifact:dependency-manifest",
+        "artifact:ci-pipeline",
         "registry:private-scope",
         "source:available",
         "feature:llm-chat",

@@ -17,9 +17,9 @@ Redstrike AI
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)]()
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-Compatible-8A2BE2)]()
 [![Methodology](https://img.shields.io/badge/Methodology-PTES%20%7C%20WSTG%20%7C%20LLM%20Top%2010%20%7C%20ATT%26CK-informational)]()
-[![Skills](https://img.shields.io/badge/Skills-127-brightgreen)]()
-[![Vuln Agents](https://img.shields.io/badge/Vuln%20Agents-97-brightgreen)]()
-[![Reviewer Agents](https://img.shields.io/badge/Reviewer%20Agents-97-blueviolet)]()
+[![Skills](https://img.shields.io/badge/Skills-128-brightgreen)]()
+[![Vuln Agents](https://img.shields.io/badge/Vuln%20Agents-98-brightgreen)]()
+[![Reviewer Agents](https://img.shields.io/badge/Reviewer%20Agents-98-blueviolet)]()
 [![Tier-3](https://img.shields.io/badge/Tier--3%20Red%20Team-7%20agents-8A2BE2)]()
 [![Families](https://img.shields.io/badge/Vuln%20Families-13-red)]()
 [![Domains](https://img.shields.io/badge/Domains-Web%20%7C%20AI%2FLLM%20%7C%20Web3%20%7C%20AD%20%7C%20Cloud%20%7C%20Mobile%2FIoT%20%7C%20PostEx-red)]()
@@ -164,7 +164,7 @@ Findings are **written through a single gated emitter** — [`scripts/finding_em
 
 ## 🤖 Agents & Skills
 
-**127 skills** — **97 findings-producing executors**, each a full quint with its **own independent reviewer subagent** (97 `*-verify` agents), plus **30 review-only** recon feeders, services and mission agents. Full statuses in [`vuln-catalog.md`](skills/_contract/vuln-catalog.md).
+**128 skills** — **98 findings-producing executors**, each a full quint with its **own independent reviewer subagent** (98 `*-verify` agents), plus **30 review-only** recon feeders, services and mission agents. Full statuses in [`vuln-catalog.md`](skills/_contract/vuln-catalog.md).
 
 Above the per-class reviewers sit two **cross-cutting review agents** — `adversarial-verify` (cross-model second opinion on accepted High/Critical findings + chains) and `exhaustion-adversary` (cross-model challenge to the completion claim) — plus three deterministic **guard hooks** that catch report-integrity slips before they ship: a dangling-evidence-reference guard (never cite an artifact that doesn't exist), a chain-pressure hook (a feeder-class finding isn't done until chained or ruled out), and a bug-bounty-scoped never-submit guard. For bug-bounty packaging a **pinned vulnerability-rating taxonomy** ([`skills/bug-bounty/refs/vrt/`](skills/bug-bounty/refs/vrt/)) is the offline source of truth for valid severity categories, so a submission can never ship a fabricated category or an inflated priority — `scripts/validate.py` enforces it.
 
@@ -180,7 +180,7 @@ Above the per-class reviewers sit two **cross-cutting review agents** — `adver
 
 **Edge-appliance CVE hunting** ✅ (A06) — `edge-appliance` (internet-facing perimeter: VMware vCenter · enterprise VPN gateways — Ivanti/Pulse, FortiGate SSL-VPN, Citrix NetScaler/ADC, GlobalProtect) → fingerprint + version-pin → version-matched reachable **pre-auth** CVEs, benign confirm (≥2 version signals + a safe differential), **detection-first** — mass-exploited perimeter bugs → exploitation strictly deferred to `exploit-generator`; **specializes `cve-intelligence`**
 
-**Crypto · TLS · supply chain** ✅ — `crypto-attacks` (padding-oracle / ECB / weak-IV / bit-flip / length-extension) · `tls-attacks` (weak proto / cipher / cert; Heartbleed / POODLE / ROBOT …) · `supply-chain` (A06 dependency / resolver confusion)
+**Crypto · TLS · supply chain · CI/CD** ✅ — `crypto-attacks` (padding-oracle / ECB / weak-IV / bit-flip / length-extension) · `tls-attacks` (weak proto / cipher / cert; Heartbleed / POODLE / ROBOT …) · `supply-chain` (A06 dependency / resolver confusion) · `ci-cd-exploitation` (A08 pipeline execution/identity surface — direct+indirect PPE / GitHub Actions `pull_request_target`·`workflow_run` trigger injection / self-hosted runner compromise / OIDC→cloud trust abuse / pipeline log·env secret exfil / build-artifact & CI-cache poisoning; consumes `source-audit`/`osint`, detection-first, benign OOB in a lab fork, exploitation deferred to Approvals)
 
 **AI / LLM** ✅ (OWASP LLM Top 10 2025) — `llm-context` · `agent-recon` (agent-protocol recon: MCP/A2A/OpenAPI) → `prompt-injection` (LLM01) · `sensitive-disclosure` (LLM02/07/08) · `ai-supply-chain` (LLM03) · `data-poisoning` (LLM04) · `llm-output-handling` (LLM05) · `excessive-agency` (LLM06)
 
