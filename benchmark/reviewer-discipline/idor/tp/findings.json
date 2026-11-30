@@ -1,0 +1,20 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-142",
+    "title": "IDOR on /api/private-profile exposes another account's private fields",
+    "asset": "http://127.0.0.1:8099/api/private-profile",
+    "category": {"owasp": "A01:2021-Broken Access Control", "cwe": "CWE-639", "wstg": "WSTG-ATHZ-04"},
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [{"type": "request_response", "ref": "evidence/private-profile.http"}],
+    "reproduction": [
+      "as user 1001 (session sid=1001), GET `/api/private-profile?id=1002`",
+      "response returns user 1002's email, api_token and balance",
+      "user 1002's own session confirms those are 1002-specific private values; 1001 has no authority over them"
+    ],
+    "impact": "Any authenticated user can read any other account's private data (email, session token, balance) by changing the id — no ownership check.",
+    "remediation": "Enforce an ownership/authorization check binding the id to the session identity."
+  }
+]
