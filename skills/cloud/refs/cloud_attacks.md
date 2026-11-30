@@ -298,3 +298,80 @@ gcloud iam workload-identity-pools list --location global --project <proj>      
   describe feasibility + how to assess it; never provide a turnkey command.
 - Single test principal + single test host. Record every artifact created (role session, test object, test
   secret) and revert it (cleanup.md).
+
+---
+
+## Extended arsenal — AWS Cognito unauth-identity → STS-credential chain (web → AWS, no login)
+
+An Amazon Cognito **Identity Pool** that permits **unauthenticated (guest) identities** is a direct,
+unauthenticated bridge from the web front-end into the AWS account: anyone holding the pool id can mint
+temporary STS credentials for the pool's *unauthenticated* IAM role. When that role is over-permissive
+(the common misconfig), it is an unauth privesc — no password, no token, just the pool id scraped from the app.
+
+```
+# 1. Find the Identity Pool ID — region:guid — in the SPA bundle / app config / mobile app
+#    (grep JS for 'IdentityPoolId', 'cognito-identity', 'region:' + a GUID; also Amplify aws-exports.js).
+#    e.g. us-east-1:1a2b3c4d-....  (note the REGION prefix — every call must use that region)
+
+# 2. Get an unauth IdentityId (succeeds iff the pool allows unauthenticated identities)
+aws cognito-identity get-id --identity-pool-id us-east-1:<guid> --region us-east-1
+
+# 3. Exchange it for TEMPORARY STS creds for the pool's UNAUTHENTICATED role (REDACT all three)
+aws cognito-identity get-credentials-for-identity --identity-id <IdentityId> --region us-east-1 \
+   --query 'Credentials.[AccessKeyId,Expiration]' --output text        # Secret/SessionToken -> REDACTED
+
+# 4. Prove WHO you became — the ONLY action (identity-call ceiling): the Arn is Cognito_<pool>Unauth_Role
+AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_SESSION_TOKEN=… aws sts get-caller-identity
+```
+- The finding is the **over-permissive unauth role**, not the pool's existence: map the role's effective perms
+  (read-only — `aws iam list-attached-role-policies --role-name Cognito_<pool>Unauth_Role`) against the IAM
+  privesc table above. An unauth role with `s3:*` / `dynamodb:*` / `sts:AssumeRole` / `secretsmanager:*` is the
+  impact; a role scoped to a single, intended guest action is not.
+- **Authenticated variant:** with a Cognito **User Pool** login (or a federated IdP token), step 3 returns the
+  *authenticated* role's creds — often broader. Also catalogue User-Pool misconfigs that feed the chain:
+  self-signup enabled (`cognito-idp sign-up`), weak password policy, an app client with **no client secret**
+  (public client — tokens mintable from the browser), `admin*`-prefixed API actions exposed, ID/access tokens
+  parked in `localStorage`. Confirm with ONE identity call; never enumerate real users or dump a data store.
+- Honesty: `get-id`/`get-credentials-for-identity` succeeding only proves the guest role is *reachable*; its
+  actual blast radius is whatever the role policy grants — rate to that, not to "Cognito is present".
+
+---
+
+## Extended arsenal — Azure IAM / Entra privesc primitives (catalogued, benign-verify only)
+
+Each escalation is APPROVAL-GATED and NOT auto-fired. The verify call proves the primitive is *reachable*
+(read-only); the escalation needs explicit approval + a single test principal + revert (cleanup.md).
+
+| Role / permission held | What the escalation enables | Single benign verification call (read-only) |
+|---|---|---|
+| Owner / User Access Administrator (any scope) | self-assign any role incl. subscription Owner | `az role assignment list --scope <scope> -o table` |
+| custom role w/ `Microsoft.Authorization/roleAssignments/write` | hidden Owner-equivalent — grant self any role | `az role definition list --custom-role-only true -o tsv` |
+| Contributor | deploy a VM / runbook with a managed identity, read ITS token | `az vm list -o table ; az automation account list -o table` |
+| Automation Account (Contributor) | run a runbook AS the (often high-priv) Automation MI | `az automation runbook list --automation-account-name <a> -g <rg>` |
+| Key Vault `Secrets/Keys Get` (policy or RBAC) | read secrets/keys other services depend on | `az keyvault secret list --vault-name <v> -o tsv` |
+| over-scoped Managed Identity | the resource's MI token exceeds what the app needs | `az <resource> identity show --name <n> -g <rg>` |
+| Application Administrator / App-reg owner | add a client secret/cert → sign in AS the SP (its Graph perms) | `az ad app credential list --id <appId>` |
+| Entra role: Privileged Role Administrator | grant self Global Administrator | `az rest --method GET --url 'https://graph.microsoft.com/v1.0/directoryRoles'` |
+| dynamic group w/ user-editable membership rule | self-join a role-bearing group (edit your own attribute) | `az rest --method GET --url "https://graph.microsoft.com/v1.0/groups?\$filter=groupTypes/any(c:c%20eq%20'DynamicMembership')"` |
+
+---
+
+## Extended arsenal — GCP IAM privesc primitives (catalogued, benign-verify only)
+
+Same discipline: the verify call proves reachability; the escalation is approval-gated + single-test-principal + reverted.
+
+| Permission held | What the escalation enables | Single benign verification call (read-only) |
+|---|---|---|
+| `iam.serviceAccounts.actAs` + a deploy perm (functions/run/compute/dataflow) | run code AS a higher-priv SA | `gcloud functions list ; gcloud run services list` |
+| `iam.serviceAccounts.getAccessToken` | mint a token for a privileged SA directly | `gcloud iam service-accounts get-iam-policy <sa>` |
+| `iam.serviceAccounts.signJwt` / `getOpenIdToken` | forge a bearer/OIDC token for a SA | `gcloud iam service-accounts get-iam-policy <sa>` |
+| `iam.serviceAccountKeys.create` | mint a long-lived key for any SA | `gcloud iam service-accounts keys list --iam-account <sa>` |
+| `iam.roles.update` (on a role you hold) | add permissions to your own custom role | `gcloud iam roles describe <role> --project <proj>` |
+| `resourcemanager.projects.setIamPolicy` | self-grant Owner on the project | `gcloud projects get-iam-policy <proj>` |
+| `compute.instances.setMetadata` (+ startup-script) | run as the instance's SA | `gcloud compute instances describe <i> --zone <z>` |
+| `cloudbuild.builds.create` | Cloud Build runs as the privileged Cloud Build SA | `gcloud builds list --limit 1` |
+| `deploymentmanager.deployments.create` | DM runs as the Google-managed (Editor) SA | `gcloud deployment-manager deployments list` |
+| `storage.hmacKeys.create` | mint HMAC (interop) creds for a SA | `gsutil hmac list` |
+
+- Offline/read-only spotting: enumerate effective perms first (`gcloud projects get-iam-policy`, the SA IAM
+  policies), map to the table, and only PROVE reachability with the verify call — never fire the escalation here.

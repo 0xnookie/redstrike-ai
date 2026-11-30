@@ -57,6 +57,32 @@
         "ports": {
           "type": "array",
           "items": { "$ref": "#/$defs/port" }
+        },
+        "fingerprint": { "$ref": "#/$defs/fingerprint" }
+      }
+    },
+    "fingerprint": {
+      "type": "object",
+      "description": "A lightweight T0 baseline captured in recon so a re-run / mid-engagement re-check can diff against it (scripts/surface_diff.py; see skills/_contract/mid-engagement-ir.md). Read-only data recon already collects, surfaced for state-change detection: a status flip, a WAF/tech change, or a changed response signature between runs is a STATE-CHANGE EVENT to investigate, never a silent retraction.",
+      "additionalProperties": true,
+      "properties": {
+        "captured_at": { "type": "string", "description": "ISO-8601 timestamp of this baseline." },
+        "status": { "type": ["integer", "string"], "description": "root HTTP status at capture." },
+        "server": { "type": "string", "description": "Server/banner header." },
+        "waf": { "type": ["string", "boolean"], "description": "WAF/CDN identity (wafw00f) at capture." },
+        "security_headers": { "type": "array", "items": { "type": "string" }, "description": "security-header set present at capture." },
+        "tls": { "type": "string", "description": "TLS/cert summary (issuer / notAfter / protocol)." },
+        "body_signatures": {
+          "type": "array",
+          "description": "stable signatures (a hash, not the raw body) of a few key response bodies, so a content change between runs is visible.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": { "type": "string" },
+              "sha256": { "type": "string" },
+              "length": { "type": "integer" }
+            }
+          }
         }
       }
     },

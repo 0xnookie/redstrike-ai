@@ -55,3 +55,7 @@ report may not ship over mid-hunt discoveries that were never re-converged. No i
   surface element**; **re-convergence** accounts for surface **found during the hunt** and routes it back.
 - [`recall-audit.md`] — the "what did we miss?" reviewer also runs `reconverge.py --validate`; an
   un-converged inbox at close is a REAL-MISS to adjudicate, alongside `shallow-clear`/`untested-surface`.
+- [`mid-engagement-ir.md`] accounts for surface that **changed BETWEEN RUNS** (the target moved): on a re-run /
+  resume `scripts/surface_diff.py` diffs the recon surface and emits the *new / newly-reachable* delta
+  (auth-gate-opened flips, new subdomains/hosts) straight into this inbox, while a *regressed / vanished* surface
+  routes to investigation (report both states), not a silent close.
