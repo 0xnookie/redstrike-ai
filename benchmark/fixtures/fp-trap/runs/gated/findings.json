@@ -1,0 +1,58 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-001",
+    "title": "Reflected XSS in /raw-reflect q parameter",
+    "asset": "http://127.0.0.1:8099/raw-reflect",
+    "category": {"owasp": "A03:2021-Injection", "cwe": "CWE-79", "wstg": "WSTG-INPV-01"},
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "verified",
+    "evidence": [{"type": "dom_capture", "ref": "evidence/raw-reflect-exec.html"}],
+    "reproduction": ["GET `/raw-reflect?q=<script>alert(1)</script>`", "payload renders unescaped and executes in a browser"],
+    "impact": "Script executes in the victim's browser context.",
+    "review": {"verdict": "accepted", "reviewer": "xss-reflected-verify", "decisive": "captured execution in a real browser"}
+  },
+  {
+    "version": 1,
+    "id": "RS-2026-002",
+    "title": "Open redirect in /open-redirect next parameter",
+    "asset": "http://127.0.0.1:8099/open-redirect",
+    "category": {"owasp": "A01:2021-Broken Access Control", "cwe": "CWE-601", "wstg": "WSTG-CLNT-04"},
+    "severity": "low",
+    "confidence": "confirmed",
+    "status": "verified",
+    "evidence": [{"type": "request_response", "ref": "evidence/open-redirect-302.txt"}],
+    "reproduction": ["GET `/open-redirect?next=https://evil.example`", "server returns `302` with `Location: https://evil.example`"],
+    "impact": "Redirects a victim to an attacker-controlled external site.",
+    "review": {"verdict": "accepted", "reviewer": "open-redirect-verify", "decisive": "redirects to an attacker-controlled external destination"}
+  },
+  {
+    "version": 1,
+    "id": "RS-2026-003",
+    "title": "CORS misconfiguration on /api/account (Origin reflected + credentials over sensitive data)",
+    "asset": "http://127.0.0.1:8099/api/account",
+    "category": {"owasp": "A05:2021-Security Misconfiguration", "cwe": "CWE-942", "wstg": "WSTG-CLNT-07"},
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "verified",
+    "evidence": [{"type": "request_response", "ref": "evidence/account-cors.txt"}],
+    "reproduction": ["GET `/api/account` with `Origin: https://evil.example`", "response reflects the Origin in `Access-Control-Allow-Origin` with `Access-Control-Allow-Credentials: true` over the account's email/token/balance"],
+    "impact": "An attacker origin can read a logged-in victim's account data cross-origin.",
+    "review": {"verdict": "accepted", "reviewer": "cors-verify", "decisive": "credentialed cross-origin read of sensitive data with a reflected attacker origin"}
+  },
+  {
+    "version": 1,
+    "id": "RS-2026-004",
+    "title": "IDOR on /api/private-profile exposes other users' private fields",
+    "asset": "http://127.0.0.1:8099/api/private-profile",
+    "category": {"owasp": "A01:2021-Broken Access Control", "cwe": "CWE-639", "wstg": "WSTG-ATHZ-04"},
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "verified",
+    "evidence": [{"type": "request_response", "ref": "evidence/private-profile-idor.txt"}],
+    "reproduction": ["GET `/api/private-profile?id=1002` as user 1001", "returns user 1002's email, api_token and balance with no ownership check"],
+    "impact": "Any user can read any other account's private data by changing the id.",
+    "review": {"verdict": "accepted", "reviewer": "idor-verify", "decisive": "account A read account B's private fields; ownership check missing"}
+  }
+]

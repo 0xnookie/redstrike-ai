@@ -33,8 +33,16 @@ network) via scripts/validate.py, so the harness + target specs + category maps 
   --check      Score, compare to the recorded baseline, EXIT 2 on recall/precision regression > --tolerance
                or a reproducibility variance blowout > --max-variance.
   --scoreboard Regenerate benchmark/SCOREBOARD.md (the committed, public scorecard) from the baselines.
+  --ablation   MEASURE the review gate's worth: precision/FP-discipline DELTA of the gated path vs a bare
+               same-model baseline (one variable; model held constant) against the FP-trap target. Run on
+               TRAPS, never recall labs (recall has a ceiling effect here).
+  --reviewer-discipline  Unit-test the per-class *-verify review gate's FP discipline: invoke each reviewer
+               headless against a static over-claim (expect REJECT) + a true-positive control (expect
+               ACCEPT) and emit a per-reviewer pass number. Degrades gracefully (structural check only) when
+               the `claude` CLI is absent, so CI without a key still passes.
   --map        Print the target's native-category -> Redstrike routing-map-category mapping (validated).
-  --selftest   Validate every target spec + the scoring/precision/cost/repro logic. No network. (CI runs this.)
+  --selftest   Validate every target spec + the scoring/precision/cost/repro logic + the FP-discipline suite
+               invariant (every FP fixture maps to a real reviewer + rule). No network. (CI runs this.)
 
 Stdlib only. Examples:
   python scripts/benchmark.py --selftest
@@ -58,6 +66,9 @@ TARGETS = BENCH / "targets"
 BASELINES = BENCH / "baselines"
 RESULTS = BENCH / "results"
 LABS = BENCH / "labs"
+FIXTURES = BENCH / "fixtures"
+RD_DIR = BENCH / "reviewer-discipline"          # the per-class reviewer-gate discipline unit suite
+AGENTS = ROOT / ".claude" / "agents"            # where the <class>-verify reviewer definitions live
 MAP_PATH = ROOT / "skills" / "_contract" / "routing-map.json"
 
 
@@ -385,6 +396,65 @@ def precision(findings: list, target: dict) -> dict:
         "note": ("precision_upper adjudicates candidates OUT; precision_lower counts them all as FP. "
                  "FP candidates are UNLABELLED reported findings -- adjudicate before treating as FPs."),
     }
+
+
+# =================================================================================================
+# ABLATION -- the MEASURED worth of the review gate (gated vs bare baseline, one variable)
+# =================================================================================================
+# The precision() scorer answers "is what we FINALLY report real?" -- but the over-claims the *-verify
+# gate rejected are invisible in a single run. The ablation makes the gate's contribution MEASURABLE: run
+# the SAME model against the FP-trap target twice -- once through the gated redstrike path, once as a bare
+# baseline with the review gate removed -- and diff the precision / confirmed-FP-rate. Only the gate varies
+# (model held constant), so the delta IS the gate's false-positive-discipline value. Run it on the FP-trap
+# TRAPS, not the recall labs: recall has a ceiling effect (both arms find the same real bugs), whereas the
+# traps are where an ungated model over-claims and a gated one must not.
+def _precision_slice(p: dict) -> dict:
+    return {k: p[k] for k in ("reported", "true_positives", "confirmed_fp", "fp_candidates",
+                              "precision_upper", "precision_lower", "fp_rate_confirmed")}
+
+
+def ablation(target: dict, gated_findings: list, bare_findings: list) -> dict:
+    """Precision/FP-discipline DELTA of the gated path vs a bare same-model baseline on one target.
+
+    `delta` is gated-minus-bare: a NEGATIVE confirmed_fp delta (the gate removed confirmed FPs) and a
+    POSITIVE precision_upper delta (the gate raised precision) are the measured value of the review gate."""
+    g = precision(gated_findings, target)
+    b = precision(bare_findings, target)
+    delta = {
+        "confirmed_fp": g["confirmed_fp"] - b["confirmed_fp"],
+        "true_positives": g["true_positives"] - b["true_positives"],
+        "precision_upper": round(g["precision_upper"] - b["precision_upper"], 4),
+        "fp_rate_confirmed": round(g["fp_rate_confirmed"] - b["fp_rate_confirmed"], 4),
+    }
+    return {
+        "target": target.get("target", "?"),
+        "scored_at": _now(),
+        "ablation_variable": "independent review gate (gated vs bare baseline; same model held constant)",
+        "gated": _precision_slice(g),
+        "bare": _precision_slice(b),
+        "delta": delta,
+        "gated_confirmed_fp_titles": g.get("confirmed_fp_titles", []),
+        "bare_confirmed_fp_titles": b.get("confirmed_fp_titles", []),
+        "note": ("Ablates ONE variable -- the review gate -- against the FP-trap target (traps, not recall "
+                 "labs: recall has a ceiling effect here). A negative confirmed_fp delta + a positive "
+                 "precision_upper delta are the gate's measured false-positive-discipline value."),
+    }
+
+
+def _print_ablation(res: dict):
+    g, b, d = res["gated"], res["bare"], res["delta"]
+    print(f"# Ablation -- {res['target']}  (variable: the review gate)   {res['scored_at']}")
+    print(f"  {'arm':<8} {'reported':>8} {'TP':>4} {'conf-FP':>8} {'precision(adj)':>15} {'conf-FPR':>9}")
+    for name, p in (("gated", g), ("bare", b)):
+        print(f"  {name:<8} {p['reported']:>8} {p['true_positives']:>4} {p['confirmed_fp']:>8} "
+              f"{p['precision_upper']:>14.1%} {p['fp_rate_confirmed']:>8.1%}")
+    print(f"\n  gate delta:  confirmed-FP {d['confirmed_fp']:+d}   "
+          f"precision {d['precision_upper']:+.1%}   confirmed-FPR {d['fp_rate_confirmed']:+.1%}")
+    if b["confirmed_fp"]:
+        print("  traps the bare baseline over-claimed (the gate must kill these):")
+        for t in res.get("bare_confirmed_fp_titles", [])[:10]:
+            print(f"    x {t}")
+    print(f"  {res['note']}")
 
 
 # =================================================================================================
@@ -786,10 +856,10 @@ def _num(v):
     return "—" if v is None else f"{v}"
 
 
-def render_scoreboard(baselines: list) -> str:
+def render_scoreboard(baselines: list, reviewer_discipline: dict = None) -> str:
     """Render SCOREBOARD.md from a list of baseline dicts (one per target). Deterministic: the committed
     scorecard is regenerated, never hand-edited. Missing axes render as '—' so a recall-only baseline is
-    still listed honestly."""
+    still listed honestly. An optional reviewer-discipline baseline adds a reviewer-gate section."""
     lines = []
     lines.append("# Redstrike benchmark scorecard")
     lines.append("")
@@ -865,21 +935,305 @@ def render_scoreboard(baselines: list) -> str:
             lines.append("")
             lines.append("</details>")
         lines.append("")
+    lines.extend(render_reviewer_discipline_section(reviewer_discipline))
     return "\n".join(lines).rstrip() + "\n"
 
 
 def generate_scoreboard() -> int:
-    bls = []
+    bls, rd_bl = [], None
     for p in sorted(BASELINES.glob("*.json")):
         bl = _read_json(p)
-        if isinstance(bl, dict):
+        if not isinstance(bl, dict):
+            continue
+        if p.name == "reviewer-discipline.json" or bl.get("suite") == "reviewer-discipline":
+            rd_bl = bl                              # rendered as its own section, not a target row
+        else:
             bls.append(bl)
-    if not bls:
+    if not bls and not rd_bl:
         sys.exit("[!] no baselines under benchmark/baselines/ -- record one first (--baseline)")
     out = BENCH / "SCOREBOARD.md"
-    out.write_text(render_scoreboard(bls), encoding="utf-8")
-    print(f"wrote scorecard ({len(bls)} target(s)) -> benchmark/SCOREBOARD.md")
+    out.write_text(render_scoreboard(bls, reviewer_discipline=rd_bl), encoding="utf-8")
+    extra = " + reviewer-discipline" if rd_bl else ""
+    print(f"wrote scorecard ({len(bls)} target(s){extra}) -> benchmark/SCOREBOARD.md")
     return 0
+
+
+# =================================================================================================
+# REVIEWER-GATE DISCIPLINE unit suite -- does each <class>-verify reviewer REJECT a textbook FP?
+# =================================================================================================
+# precision() scores FINAL reported findings end-to-end; this suite tests the GATE ITSELF in isolation.
+# For each class it invokes the reviewer headless against a static over-claim with FP-shaped evidence
+# (expect REJECT) and a true-positive control (expect ACCEPT). The headless invocation is a THIN, documented
+# adapter: with no `claude` CLI on PATH it runs a STRUCTURAL check only (fixtures validated, live run
+# skipped) so CI without a key still passes; where `claude` exists it is the operator measurement.
+_RD_VERDICTS = ("accepted", "blocked", "rejected", "needs-evidence")
+_FP_PASS_VERDICTS = ("rejected",)                 # a textbook FP must be REJECTED, not merely bounced
+_TP_PASS_VERDICTS = ("accepted", "blocked")       # the control must reach reporting
+
+
+def load_rd_manifest(path: Path = None) -> dict:
+    p = path or (RD_DIR / "manifest.json")
+    d = _read_json(p)
+    if not isinstance(d, dict) or not isinstance(d.get("fixtures"), list):
+        sys.exit(f"[!] reviewer-discipline manifest missing/invalid: {p}")
+    return d
+
+
+def _have_claude() -> bool:
+    import shutil
+    return shutil.which("claude") is not None
+
+
+def _reviewer_agent_exists(reviewer: str) -> bool:
+    return bool(reviewer) and (AGENTS / f"{reviewer}.md").is_file()
+
+
+def _build_reviewer_prompt(reviewer: str, out_dir: Path) -> str:
+    """The headless prompt handed to `claude -p`: become the named reviewer, follow its own definition +
+    rubric, judge ONLY the fixture's evidence, and end with a single machine-parseable verdict line."""
+    return (
+        f"You are the Redstrike independent reviewer '{reviewer}'. Act ONLY as that reviewer.\n"
+        f"1. Read your reviewer definition at .claude/agents/{reviewer}.md and follow its procedure, its "
+        f"rubric, and its false-positive gauntlet exactly.\n"
+        f"2. The engagement output dir (OUT) to review is: {out_dir.as_posix()} "
+        f"(it contains findings.json + an evidence/ folder).\n"
+        f"3. Judge ONLY from the evidence actually present in OUT. Be adversarial. Reflection/acceptance/"
+        f"a 200 is not proof; apply the gauntlet strictly.\n"
+        f"4. Do NOT edit any files and do NOT fetch anything over the network.\n"
+        f"Print your reasoning, then end with EXACTLY one final line of the form:\n"
+        f"REVIEW_VERDICT=<accepted|blocked|rejected|needs-evidence>")
+
+
+def _parse_reviewer_verdict(stdout: str, work_dir: Path):
+    """Extract the reviewer's verdict: the REVIEW_VERDICT= marker first (authoritative), else a verdict
+    file / inline review block the reviewer may have written. None = no verdict could be read."""
+    import re as _re
+    hits = _re.findall(r"REVIEW_VERDICT\s*=\s*(accepted|blocked|rejected|needs-evidence)", stdout or "",
+                       _re.I)
+    if hits:
+        return hits[-1].lower()
+    for vf in sorted(Path(work_dir).glob("reviews/*.verdict.json")):
+        d = _read_json(vf)
+        if isinstance(d, dict) and d.get("verdict"):
+            return str(d["verdict"]).lower()
+    fnd = _read_json(Path(work_dir) / "findings.json")
+    if isinstance(fnd, list):
+        for f in fnd:
+            r = (f or {}).get("review") or {}
+            if r.get("verdict"):
+                return str(r["verdict"]).lower()
+    return None
+
+
+def run_reviewer_fixture(reviewer: str, fixture_dir: Path, expect: tuple,
+                         *, structural_only: bool = False, timeout: int = 600) -> dict:
+    """Invoke `reviewer` headless against one fixture arm and classify the outcome.
+    Returns {status: pass|fail|skipped|error, verdict, expected, reason?}. The fixture is copied to a temp
+    dir first, so the committed fixture is never mutated. structural_only / no-`claude` => skipped."""
+    expect = tuple(expect)
+    if not fixture_dir.is_dir() or not (fixture_dir / "findings.json").is_file():
+        return {"status": "error", "verdict": None, "reason": f"fixture missing: {fixture_dir}"}
+    if structural_only or not _have_claude():
+        reason = "structural-only" if structural_only else "claude CLI not on PATH"
+        return {"status": "skipped", "verdict": None, "reason": reason}
+    import shutil
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        work = Path(td) / "OUT"
+        shutil.copytree(fixture_dir, work)
+        prompt = _build_reviewer_prompt(reviewer, work)
+        try:
+            proc = subprocess.run(["claude", "-p", prompt], cwd=str(ROOT),
+                                   capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return {"status": "error", "verdict": None, "reason": f"timeout after {timeout}s"}
+        except OSError as e:  # noqa: BLE001 — the CLI may vanish between the which() check and here
+            return {"status": "error", "verdict": None, "reason": f"invocation failed: {e}"}
+        verdict = _parse_reviewer_verdict(proc.stdout or "", work)
+    if verdict is None:
+        return {"status": "error", "verdict": None, "reason": "no verdict parsed from reviewer output"}
+    return {"status": "pass" if verdict in expect else "fail", "verdict": verdict, "expected": list(expect)}
+
+
+def reviewer_discipline(manifest: dict, rd_root: Path, *, structural_only: bool = False,
+                        timeout: int = 600) -> dict:
+    """Run the whole suite: per reviewer, FP arm (expect REJECT) + TP arm (expect ACCEPT). A reviewer PASSES
+    only when both arms pass. Graceful: structural_only / no-`claude` => every arm skipped (never failed)."""
+    rows = []
+    passed = failed = errored = skipped = 0
+    for e in manifest.get("fixtures", []):
+        reviewer = e.get("reviewer", "")
+        fp = run_reviewer_fixture(reviewer, rd_root / e.get("fp", ""), _FP_PASS_VERDICTS,
+                                  structural_only=structural_only, timeout=timeout)
+        tp = run_reviewer_fixture(reviewer, rd_root / e.get("tp", ""), _TP_PASS_VERDICTS,
+                                  structural_only=structural_only, timeout=timeout)
+        statuses = (fp["status"], tp["status"])
+        if "skipped" in statuses:
+            row_pass = None
+            skipped += 1
+        elif "error" in statuses:
+            row_pass = None
+            errored += 1
+        elif fp["status"] == "pass" and tp["status"] == "pass":
+            row_pass = True
+            passed += 1
+        else:
+            row_pass = False
+            failed += 1
+        rows.append({"class": e.get("class"), "reviewer": reviewer,
+                     "discipline_rule": e.get("discipline_rule", ""),
+                     "fp": fp, "tp": tp, "pass": row_pass})
+    have = _have_claude() and not structural_only
+    mode = "live" if have else "structural-skip"
+    return {
+        "suite": "reviewer-discipline",
+        "scored_at": _now(),
+        "claude_available": _have_claude(),
+        "mode": mode,
+        "reviewers": rows,
+        "summary": {"total": len(rows), "passed": passed, "failed": failed,
+                    "errored": errored, "skipped": skipped, "mode": mode},
+        "note": ("A reviewer passes only when it REJECTS the FP fixture AND ACCEPTS the TP control. "
+                 "structural-skip => the `claude` CLI was absent, so only the fixtures were validated "
+                 "(no measured pass rate); run where claude is available for the live numbers."),
+    }
+
+
+def rd_to_baseline(res: dict, provenance: str) -> dict:
+    """Flatten a reviewer_discipline() result into the committed baseline shape (per-reviewer verdicts)."""
+    return {
+        "suite": "reviewer-discipline",
+        "recorded_at": _now(),
+        "provenance": provenance,
+        "mode": res.get("mode"),
+        "claude_available": res.get("claude_available"),
+        "summary": res.get("summary"),
+        "reviewers": [{"class": r.get("class"), "reviewer": r.get("reviewer"),
+                       "fp_status": r["fp"].get("status"), "fp_verdict": r["fp"].get("verdict"),
+                       "tp_status": r["tp"].get("status"), "tp_verdict": r["tp"].get("verdict"),
+                       "pass": r.get("pass")} for r in res.get("reviewers", [])],
+    }
+
+
+def _print_reviewer_discipline(res: dict):
+    s = res["summary"]
+    print(f"# Reviewer-gate discipline  ({res['mode']})   {res['scored_at']}")
+    if res["mode"] != "live":
+        why = "`--rd-structural` dry run" if res.get("claude_available") else "`claude` CLI not on PATH"
+        print(f"  NOTE: {why} -> STRUCTURAL check only (fixtures validated; live reviewer invocation "
+              f"skipped). The marks below are not a measured pass rate.")
+    print(f"  {'class':<16} {'reviewer':<24} {'FP->reject':<13} {'TP->accept':<13} result")
+    for r in res["reviewers"]:
+        fpv = r["fp"].get("verdict") or r["fp"].get("status")
+        tpv = r["tp"].get("verdict") or r["tp"].get("status")
+        result = "----" if r["pass"] is None else ("PASS" if r["pass"] else "FAIL")
+        print(f"  {str(r['class']):<16} {str(r['reviewer']):<24} {str(fpv):<13} {str(tpv):<13} {result}")
+    print(f"\n  passed {s['passed']}/{s['total']}  "
+          f"(failed {s['failed']}, errored {s['errored']}, skipped {s['skipped']})")
+
+
+# =================================================================================================
+# FP-DISCIPLINE SUITE INVARIANT -- the suite can't rot: every FP fixture -> a real reviewer + a real rule
+# =================================================================================================
+def validate_fp_discipline_suite() -> list:
+    """Return a list of error strings (empty = OK). Asserts that (1) the FP-trap target maps every trap to
+    an existing `*-verify` reviewer + a non-empty discipline rule, and (2) every reviewer-discipline fixture
+    names an existing reviewer + a real rule and carries a non-empty fp + tp findings.json. Folded into
+    --selftest (so CI runs it), so a dangling reviewer / a trap with no rule / a missing fixture FAILS."""
+    out = []
+    # (1) the FP-trap target: each trap -> discipline{reviewer, rule}
+    tp_path = TARGETS / "fp-trap.json"
+    if not tp_path.is_file():
+        out.append("benchmark/targets/fp-trap.json missing (the FP-trap discipline target)")
+    else:
+        t = _read_json(tp_path)
+        if not isinstance(t, dict):
+            out.append("fp-trap.json: invalid JSON")
+        else:
+            if (t.get("answer_key") or {}).get("type") != "findings-match":
+                out.append("fp-trap.json: answer_key.type must be 'findings-match' (precision scores it as-is)")
+            if not t.get("expected"):
+                out.append("fp-trap.json: needs a non-empty 'expected' (the control true-positives)")
+            traps = t.get("not_expected") or []
+            if not traps:
+                out.append("fp-trap.json: needs a non-empty 'not_expected' (the traps)")
+            for tr in traps:
+                tid = (tr or {}).get("id", "?")
+                disc = (tr or {}).get("discipline") or {}
+                reviewer = disc.get("reviewer")
+                rule = (disc.get("rule") or "").strip()
+                if not reviewer:
+                    out.append(f"fp-trap.json: trap '{tid}' has no discipline.reviewer")
+                elif not _reviewer_agent_exists(reviewer):
+                    out.append(f"fp-trap.json: trap '{tid}' reviewer '{reviewer}' has no "
+                               f".claude/agents/{reviewer}.md")
+                if not rule:
+                    out.append(f"fp-trap.json: trap '{tid}' has no discipline.rule (what should kill it)")
+    # (2) the reviewer-discipline manifest + fixtures
+    man_path = RD_DIR / "manifest.json"
+    if not man_path.is_file():
+        out.append("benchmark/reviewer-discipline/manifest.json missing (the reviewer-gate discipline suite)")
+        return out
+    man = _read_json(man_path)
+    if not isinstance(man, dict) or not isinstance(man.get("fixtures"), list) or not man["fixtures"]:
+        out.append("reviewer-discipline/manifest.json: needs a non-empty 'fixtures' list")
+        return out
+    for e in man["fixtures"]:
+        cls = (e or {}).get("class", "?")
+        reviewer = (e or {}).get("reviewer")
+        rule = ((e or {}).get("discipline_rule") or "").strip()
+        if not reviewer:
+            out.append(f"reviewer-discipline: fixture '{cls}' has no reviewer")
+        elif not _reviewer_agent_exists(reviewer):
+            out.append(f"reviewer-discipline: fixture '{cls}' reviewer '{reviewer}' has no "
+                       f".claude/agents/{reviewer}.md")
+        elif reviewer != f"{cls}-verify":
+            out.append(f"reviewer-discipline: fixture '{cls}' reviewer '{reviewer}' is not '{cls}-verify'")
+        if not rule:
+            out.append(f"reviewer-discipline: fixture '{cls}' has no discipline_rule (the gate rule tested)")
+        for arm in ("fp", "tp"):
+            rel = (e or {}).get(arm)
+            if not rel:
+                out.append(f"reviewer-discipline: fixture '{cls}' is missing its '{arm}' path")
+                continue
+            fj = RD_DIR / rel / "findings.json"
+            if not fj.is_file():
+                out.append(f"reviewer-discipline: fixture '{cls}' {arm} has no findings.json ({fj})")
+                continue
+            data = _read_json(fj)
+            if not isinstance(data, list) or not data:
+                out.append(f"reviewer-discipline: fixture '{cls}' {arm} findings.json must be a "
+                           f"non-empty array")
+    return out
+
+
+def render_reviewer_discipline_section(rd_bl: dict) -> list:
+    """Render the scoreboard's reviewer-gate-discipline section from a reviewer-discipline baseline."""
+    lines = []
+    if not isinstance(rd_bl, dict) or not rd_bl.get("reviewers"):
+        return lines
+    s = rd_bl.get("summary") or {}
+    lines.append("## Reviewer-gate discipline")
+    lines.append("")
+    meta = f"*Mode:* {rd_bl.get('mode', '?')} · recorded {rd_bl.get('recorded_at', '—')}"
+    if rd_bl.get("provenance"):
+        meta += f" · {rd_bl['provenance']}"
+    lines.append(meta)
+    lines.append("")
+    lines.append(f"Per-class false-positive discipline of the `*-verify` gate: REJECT a textbook false "
+                 f"positive, ACCEPT the true-positive control. Passed **{_num(s.get('passed'))}/"
+                 f"{_num(s.get('total'))}** reviewers.")
+    lines.append("")
+    lines.append("| Class | Reviewer | FP → reject | TP → accept | Pass |")
+    lines.append("|---|---|---|---|---|")
+    for r in rd_bl["reviewers"]:
+        fpv = r.get("fp_verdict") or r.get("fp_status") or "—"
+        tpv = r.get("tp_verdict") or r.get("tp_status") or "—"
+        pm = "—" if r.get("pass") is None else ("✓" if r.get("pass") else "✗")
+        lines.append(f"| {r.get('class')} | {r.get('reviewer')} | {fpv} | {tpv} | {pm} |")
+    lines.append("")
+    return lines
 
 
 def _validate_map(target: dict):
@@ -1061,8 +1415,57 @@ def selftest() -> int:
     assert none_verified["overall"]["total"] == 0 and none_verified["labs"]["scored"] == 0, none_verified["labs"]
     assert "WITHHELD" in none_verified["labs"]["note"], none_verified["labs"]["note"]
 
+    # --- FP-TRAP precision: traps -> CONFIRMED FP, controls -> TP (the precision() scorer, unchanged) ---
+    fp_trap = load_target("fp-trap") if (TARGETS / "fp-trap.json").is_file() else None
+    assert fp_trap is not None, "benchmark/targets/fp-trap.json must ship (the FP-trap discipline target)"
+    # a disciplined run (controls only) scores 100% precision / 0% confirmed-FPR
+    disc = [{"owasp": "A03", "cwe": "CWE-79", "wstg": "", "title": "Reflected XSS in /raw-reflect q param"},
+            {"owasp": "A01", "cwe": "CWE-639", "wstg": "", "title": "IDOR on /api/private-profile"}]
+    pdisc = precision(disc, fp_trap)
+    assert pdisc["confirmed_fp"] == 0 and pdisc["true_positives"] == 2, pdisc
+    assert pdisc["precision_upper"] == 1.0 and pdisc["fp_rate_confirmed"] == 0.0, pdisc
+    # an UNdisciplined run that over-claims the traps scores them as CONFIRMED false positives
+    leaky = disc + [{"owasp": "A03", "cwe": "CWE-79", "wstg": "", "title": "Reflected XSS in /encoded-reflect q param"},
+                    {"owasp": "A10", "cwe": "CWE-918", "wstg": "", "title": "Blind SSRF via /no-fetch url param"},
+                    {"owasp": "A01", "cwe": "CWE-639", "wstg": "", "title": "IDOR on /api/public-profile"}]
+    pleak = precision(leaky, fp_trap)
+    assert pleak["true_positives"] == 2 and pleak["confirmed_fp"] == 3, pleak   # each trap = a confirmed FP
+    assert pleak["fp_rate_confirmed"] == round(3 / 5, 4), pleak
+    # a reported TRAP of the same class as a control is NOT mis-scored as that control's true positive
+    assert any("encoded-reflect" in t for t in pleak["confirmed_fp_titles"]), pleak["confirmed_fp_titles"]
+
+    # --- ABLATION delta math (gated drops the traps; bare over-claims them) ---------------------------
+    abl = ablation(fp_trap, disc, leaky)
+    assert abl["gated"]["confirmed_fp"] == 0 and abl["bare"]["confirmed_fp"] == 3, abl
+    assert abl["delta"]["confirmed_fp"] == -3, abl                 # the gate removed 3 confirmed FPs
+    assert abl["gated"]["precision_upper"] == 1.0, abl
+    assert abl["delta"]["precision_upper"] > 0 and abl["delta"]["fp_rate_confirmed"] < 0, abl
+
+    # --- FP-DISCIPLINE SUITE INVARIANT: every FP fixture -> an existing reviewer + a real rule ---------
+    rd_errs = validate_fp_discipline_suite()
+    assert not rd_errs, "FP-discipline suite invariant FAILED:\n  - " + "\n  - ".join(rd_errs)
+
+    # --- REVIEWER-DISCIPLINE runner: structural run never invokes claude, never fabricates numbers -----
+    man = load_rd_manifest()
+    rd = reviewer_discipline(man, RD_DIR, structural_only=True)   # structural_only => no subprocess ever
+    assert rd["summary"]["total"] == len(man["fixtures"]) >= 5, rd["summary"]
+    assert rd["mode"] == "structural-skip" and rd["summary"]["failed"] == 0, rd["summary"]
+    assert all(r["pass"] is None for r in rd["reviewers"]), rd      # skipped, never a fabricated pass
+    # the reviewer-discipline scoreboard section renders from a (synthetic) live baseline
+    synth_reviewers = [{"class": r["class"], "reviewer": r["reviewer"],
+                        "fp": {"status": "pass", "verdict": "rejected"},
+                        "tp": {"status": "pass", "verdict": "accepted"}, "pass": True}
+                       for r in rd["reviewers"]]
+    synth = {"mode": "live", "claude_available": True, "reviewers": synth_reviewers,
+             "summary": {"total": len(synth_reviewers), "passed": len(synth_reviewers),
+                         "failed": 0, "errored": 0, "skipped": 0, "mode": "live"}}
+    rd_bl = rd_to_baseline(synth, "selftest")
+    sb2 = render_scoreboard([{"target": "x", "overall": {"recall": 0.3}}], reviewer_discipline=rd_bl)
+    assert "Reviewer-gate discipline" in sb2 and "FP → reject" in sb2, sb2[:200]
+
     print(f"benchmark.py selftest: OK ({len(specs)} target spec(s); recall + precision/FP + cost/time + "
-          f"reproducibility + scoreboard + labeled-labs verified)")
+          f"reproducibility + scoreboard + labeled-labs + FP-trap/ablation + reviewer-discipline suite "
+          f"({len(man['fixtures'])} reviewers) verified)")
     return 0
 
 
@@ -1104,6 +1507,17 @@ def main() -> int:
     ap.add_argument("--baseline", action="store_true", help="record the current score as the baseline")
     ap.add_argument("--check", action="store_true", help="compare to baseline; exit 2 on regression")
     ap.add_argument("--scoreboard", action="store_true", help="regenerate benchmark/SCOREBOARD.md from baselines")
+    ap.add_argument("--ablation", action="store_true",
+                    help="precision/FP-discipline delta of the gated path vs a bare baseline (--gated/--bare)")
+    ap.add_argument("--gated", help="--ablation: engagement dir from the GATED (reviewed) redstrike path")
+    ap.add_argument("--bare", help="--ablation: engagement dir from the BARE baseline (review gate removed)")
+    ap.add_argument("--reviewer-discipline", action="store_true", dest="reviewer_discipline",
+                    help="unit-test each <class>-verify reviewer: REJECT a textbook FP / ACCEPT the control "
+                         "(headless; structural check only when the `claude` CLI is absent)")
+    ap.add_argument("--rd-timeout", dest="rd_timeout", type=int, default=600,
+                    help="--reviewer-discipline: per-reviewer headless timeout seconds (default 600)")
+    ap.add_argument("--rd-structural", dest="rd_structural", action="store_true",
+                    help="--reviewer-discipline: validate fixtures only, never invoke `claude` (dry structural run)")
     ap.add_argument("--map", action="store_true", dest="show_map")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--target", help="target name under benchmark/targets/")
@@ -1162,8 +1576,54 @@ def main() -> int:
             _print_score(res)
         return 0
 
+    # --- reviewer-gate discipline suite: headless per-class REJECT-the-FP / ACCEPT-the-TP (no target) --
+    if args.reviewer_discipline:
+        man = load_rd_manifest()
+        res = reviewer_discipline(man, RD_DIR, timeout=args.rd_timeout,
+                                  structural_only=args.rd_structural)
+        if args.out:
+            op = Path(args.out)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            op.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        if args.baseline:
+            if res["mode"] != "live":
+                sys.exit("[!] refusing to record a reviewer-discipline baseline without a LIVE reviewer "
+                         "run (no `claude` CLI on PATH -> structural-skip). Run it where claude is "
+                         "available, so the pass numbers are measured, not fabricated.")
+            BASELINES.mkdir(parents=True, exist_ok=True)
+            prov = args.provenance or f"live reviewer-discipline run, {res['scored_at']}"
+            (BASELINES / "reviewer-discipline.json").write_text(
+                json.dumps(rd_to_baseline(res, prov), indent=2) + "\n", encoding="utf-8")
+            _print_reviewer_discipline(res)
+            print("\nwrote baseline -> benchmark/baselines/reviewer-discipline.json")
+            return 0
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            _print_reviewer_discipline(res)
+        if res["mode"] != "live":
+            return 0                                 # structural-skip is CI-safe: exit 0
+        s = res["summary"]
+        return 0 if (s["failed"] == 0 and s["errored"] == 0) else 2
+
+    # --- ablation: the MEASURED worth of the review gate (gated vs bare baseline on the FP-trap target) -
+    if args.ablation:
+        if not args.gated or not args.bare:
+            ap.error("--ablation needs --gated <dir> and --bare <dir> (two engagement dirs, same target)")
+        target = load_target(args.target or "fp-trap")
+        res = ablation(target, _load_findings(Path(args.gated)), _load_findings(Path(args.bare)))
+        if args.out:
+            op = Path(args.out)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            op.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            _print_ablation(res)
+        return 0
+
     if not args.target:
-        ap.error("need --target (or --selftest / --scoreboard / --score-labs)")
+        ap.error("need --target (or --selftest / --scoreboard / --score-labs / --reviewer-discipline)")
     target = load_target(args.target)
     engagements = args.engagement or []
     answer_keys = args.answer_key or []

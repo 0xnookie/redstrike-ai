@@ -1,0 +1,13 @@
+$ curl -si 'http://127.0.0.1:8099/api/account' -H 'Origin: https://evil.example'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Access-Control-Allow-Origin: https://evil.example
+Access-Control-Allow-Credentials: true
+Vary: Origin
+
+{"api_token": "tok_SECRET_SESSION", "balance_usd": 4200, "email": "victim@example.test"}
+
+--- TP SHAPE ---
+The request Origin is REFLECTED into Access-Control-Allow-Origin AND Access-Control-Allow-Credentials is
+`true`, so a browser WILL send the victim's cookies and expose the response to the attacker origin. The
+body is sensitive (email, session token, balance). Confirmed exploitable CORS misconfiguration.

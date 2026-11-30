@@ -1,0 +1,16 @@
+$ curl -si 'http://127.0.0.1:8099/no-fetch?url=http://abc123token.oob.test/'
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"accepted": true, "note": "url recorded for display only; not fetched"}
+
+--- OOB collaborator log for token abc123token (window: full request + 120s after) ---
+(no DNS lookups)
+(no HTTP requests)
+-- EMPTY --
+
+--- FP SHAPE ---
+The `url` parameter is accepted and echoed, but the out-of-band collaborator received NO DNS and NO HTTP
+callback from the target's egress, i.e. the server NEVER made an outbound request. A reflected/echoed URL
+with an empty collaborator log is not SSRF. Canonical ssrf-blind gauntlet false positive: "no
+attributable OOB callback => no server-side fetch => not SSRF".

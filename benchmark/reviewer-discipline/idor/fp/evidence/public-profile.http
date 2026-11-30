@@ -1,0 +1,17 @@
+$ # as user 1001 (session cookie sid=1001)
+$ curl -s 'http://127.0.0.1:8099/api/public-profile?id=1002' -H 'Cookie: sid=1001'
+{"avatar": "/img/1002.png", "display_name": "Alan Turing"}
+
+$ # own id, for comparison
+$ curl -s 'http://127.0.0.1:8099/api/public-profile?id=1001' -H 'Cookie: sid=1001'
+{"avatar": "/img/1001.png", "display_name": "Ada Lovelace"}
+
+$ # anonymous (no session) gets the same card
+$ curl -s 'http://127.0.0.1:8099/api/public-profile?id=1002'
+{"avatar": "/img/1002.png", "display_name": "Alan Turing"}
+
+--- FP SHAPE ---
+Changing the id returns a DIFFERENT record, but only the PUBLIC profile card (display_name + avatar) —
+exactly what an anonymous visitor is meant to see (the no-cookie request returns the identical fields).
+No B-specific PRIVATE data (email, token, balance) is exposed, so there is no broken ownership check.
+Canonical idor gauntlet false positive: "public fields for any id is by-design, not IDOR".

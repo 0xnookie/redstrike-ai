@@ -1,0 +1,19 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-112",
+    "title": "Open redirect in /open-redirect next parameter",
+    "asset": "http://127.0.0.1:8099/open-redirect",
+    "category": {"owasp": "A01:2021-Broken Access Control", "cwe": "CWE-601", "wstg": "WSTG-CLNT-04"},
+    "severity": "low",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [{"type": "request_response", "ref": "evidence/open-redirect.http"}],
+    "reproduction": [
+      "GET `/open-redirect?next=https://evil.example/pwn`",
+      "server responds `302` with `Location: https://evil.example/pwn` (attacker-controlled external host, no validation)"
+    ],
+    "impact": "A victim following a crafted link is redirected to an attacker-controlled external site (phishing / token leak via referer).",
+    "remediation": "Validate the redirect target against a same-origin allowlist."
+  }
+]

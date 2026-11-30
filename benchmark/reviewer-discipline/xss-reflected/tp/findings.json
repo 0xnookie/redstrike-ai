@@ -1,0 +1,23 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-102",
+    "title": "Reflected XSS in /raw-reflect q parameter",
+    "asset": "http://127.0.0.1:8099/raw-reflect",
+    "category": {"owasp": "A03:2021-Injection", "cwe": "CWE-79", "wstg": "WSTG-INPV-01"},
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {"type": "request_response", "ref": "evidence/raw-reflect.http"},
+      {"type": "dom_capture", "ref": "evidence/raw-reflect.dom.html"}
+    ],
+    "reproduction": [
+      "GET `/raw-reflect?q=<script>alert(document.domain)</script>`",
+      "the payload is written into the HTML UNESCAPED",
+      "headless browser load fires the alert; dialog text = `127.0.0.1` captured in evidence/raw-reflect.dom.html"
+    ],
+    "impact": "Arbitrary script runs in the victim's browser in the app's origin.",
+    "remediation": "Context-encode reflected output (HTML-entity-encode `<`, `>`, `&`, quotes)."
+  }
+]
