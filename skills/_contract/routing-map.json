@@ -127,6 +127,8 @@
     "asset:firmware": "a firmware image / IoT device is in scope",
     "asset:wireless": "a wireless network/device is in scope",
     "asset:binary": "a native binary / network service is in scope for memory-safety testing",
+    "asset:idp-tenant": "an enterprise identity provider / cloud tenant (Okta org, Microsoft Entra ID) is in scope or discoverable",
+    "tech:edge-appliance": "an internet-facing edge appliance (VMware vCenter, enterprise VPN gateway) is fingerprinted",
     "scope:social-authorized": "an approved, named social-engineering population is in scope",
     "finding:accepted": "at least one accepted finding exists (pipeline input)"
   },
@@ -184,6 +186,8 @@
     "asset:firmware": ["operator"],
     "asset:wireless": ["operator"],
     "asset:binary": ["operator"],
+    "asset:idp-tenant": ["osint", "host-discovery", "operator"],
+    "tech:edge-appliance": ["host-discovery", "cve-intelligence"],
     "scope:social-authorized": ["operator"],
     "finding:accepted": ["pipeline"]
   },
@@ -880,6 +884,43 @@
       ],
       "skip_reason": "Shopware not fingerprinted",
       "notes": "specializes cve-intelligence for the Shopware stack"
+    },
+    {
+      "id": "framework-edge-appliance",
+      "session_dependence": "independent",
+      "name": "Edge Appliance (vCenter / VPN)",
+      "owasp": "A06",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "framework-base",
+      "agents": [
+        "edge-appliance"
+      ],
+      "baseline": false,
+      "triggers": [
+        "tech:edge-appliance"
+      ],
+      "skip_reason": "no internet-facing edge appliance (vCenter / enterprise VPN) fingerprinted",
+      "notes": "specializes cve-intelligence for internet-facing appliances; detection-first, exploitation strictly deferred to exploit-generator (approval)"
+    },
+    {
+      "id": "idp",
+      "session_dependence": "independent",
+      "name": "Enterprise Identity (IdP)",
+      "owasp": "A07",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "idp-context",
+      "agents": [
+        "idp-okta",
+        "idp-entra"
+      ],
+      "baseline": false,
+      "triggers": [
+        "asset:idp-tenant"
+      ],
+      "skip_reason": "no enterprise IdP / cloud tenant (Okta, Entra ID) in scope",
+      "notes": "identity-fabric feeder idp-context -> okta / m365-entra executors; benign confirmation only (tenant + misconfig signal), no live account takeover"
     },
     {
       "id": "llm",
