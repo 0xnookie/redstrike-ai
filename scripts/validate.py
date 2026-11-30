@@ -798,6 +798,23 @@ if recp.is_file():
     except BaseException as e:  # noqa: BLE001
         err(f"reconverge.py selftest failed: {e}")
 
+# 8f3 — surface_diff self-test (recon-surface diff across runs: auth-gate flips + new-surface routing)
+sdfp = ROOT / "scripts" / "surface_diff.py"
+if sdfp.is_file():
+    try:
+        import importlib.util
+        _sdfspec = importlib.util.spec_from_file_location("rs_surface_diff_lint", sdfp)
+        _sdf = importlib.util.module_from_spec(_sdfspec)
+        sys.modules["rs_surface_diff_lint"] = _sdf
+        _sdfspec.loader.exec_module(_sdf)
+        import io
+        import contextlib
+        with contextlib.redirect_stdout(io.StringIO()):
+            _sdf.selftest()
+        checked["surface_diff"] = 1
+    except BaseException as e:  # noqa: BLE001
+        err(f"surface_diff.py selftest failed: {e}")
+
 # 8d — recall_audit self-test (the "what did we miss?" altitude stays deterministic)
 raup = ROOT / "scripts" / "recall_audit.py"
 if raup.is_file():

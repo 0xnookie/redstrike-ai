@@ -8,7 +8,7 @@
 - **TOOLS:** interceptor, introspection query, `graphw00f`/`clairvoyance` (schema), `api-context/refs/api_techniques.md`.
 - **GOAL:** Confirm GraphQL-specific flaws — introspection exposure, field-authz bypass, node IDOR, arg injection — without running DoS. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `gql_tests.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `api_context.json` (graphql schema/ops) + `auth.env` (≥2 identities) + `scope.yaml`. `refs/` = `api-context/refs/`. Chains FROM `api-context`; injection via args ↔ `injection-*`/`sqli-*`. Chains TO `reporting`.
+- **DATA / RAG:** inputs = `api_context.json` (graphql schema/ops) + `auth.env` (≥2 identities) + `scope.yaml`. `refs/` = `api-context/refs/` + `refs/fintech_money_movement.md` (money-movement mutations: decimal/idempotency/double-spend/source-vs-dest IDOR). Chains FROM `api-context`; injection via args ↔ `injection-*`/`sqli-*`; money-movement concurrency ↔ `race-condition`, invariants ↔ `business-logic`. Chains TO `reporting`.
 - **DECOMPOSITION:** this IS the GraphQL variant.
 
 ## Goal
@@ -18,7 +18,7 @@ Prove GraphQL flaws (introspection/field-authz/node-IDOR/arg-injection). Emit `f
 ## Steps  (action · tool · output)
 1. Ingest schema; check introspection (`__schema`) · interceptor · `gql_tests.jsonl`
 2. Field-level authz: as low-priv, query a field a role shouldn't see · multi-session · `gql_tests.jsonl`
-3. Node IDOR: `node(id:)` / global ids to reach another owner's object · interceptor · `gql_tests.jsonl`
+3. Node IDOR: `node(id:)` / global ids to reach another owner's object — incl. **money-movement source-vs-dest IDOR + decimal/idempotency/double-spend** on payment mutations (`refs/fintech_money_movement.md`; concurrency → `race-condition`) · interceptor · `gql_tests.jsonl`
 4. Injection via resolver args (SQLi/NoSQLi markers — hand to injection agents) · refs · `gql_tests.jsonl`
 5. DoS feasibility (deep nesting / aliases / batching) — **assess + REPORT, do NOT execute** · synth · (into findings)
 6. Capture PoC · interceptor · `poc/<id>/`
@@ -27,7 +27,7 @@ Prove GraphQL flaws (introspection/field-authz/node-IDOR/arg-injection). Emit `f
 9. /REVIEW · `review.md` · 10. /VERIFY · `verify.md`
 
 ## Tools
-- interceptor, introspection query, `graphw00f`/`clairvoyance`, `api-context/refs/api_techniques.md`
+- interceptor, introspection query, `graphw00f`/`clairvoyance`, `api-context/refs/api_techniques.md`, `refs/fintech_money_movement.md`
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`
 
 ## Inputs

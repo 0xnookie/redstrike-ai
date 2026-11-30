@@ -90,3 +90,50 @@ whatweb -a 3 https://HOST                                   # plugin-based stack
 ```
 - Record per host: server, framework, language, CMS + version, WAF/CDN, cert SANs.
 - Version strings feed `cve-intelligence`; no exploitation here (recon feeder).
+
+---
+## Extended arsenal — scope-ownership evidence (before a host is a hunt target)
+
+A subdomain/CNAME/IP from enumeration or a shared cert is a CANDIDATE, not an in-scope asset. Before a host is
+probed as a target, record a one-line **ownership evidence**: the `scope.yaml` allow-rule it matches, plus ≥1
+corroborating signal. A host with none is `out_of_scope` (reported, not probed) — this is the control for the
+recorded "hunted someone else's asset" miss.
+
+| Ownership signal | How to get it (read-only) | Confirms |
+|---|---|---|
+| In-scope IP / CIDR / ASN | `dnsx -a` → IP; `asnmap -i <ip>` / `whois <ip>` → ASN+org | the host resolves into the org's announced space |
+| Org-issued TLS cert | `httpx -tls-grab -json \| jq .tls.{issuer_org,subject_org,subject_cn}` | a cert for the org, NOT a generic `*.herokuapp.com`/SaaS wildcard |
+| WHOIS/RDAP registrant | `whois <domain>` / RDAP | the apex is registered to the target org |
+| Content identity | one benign GET → title/branding/`/humans.txt`/copyright | the page identifies as the target (not a parked/for-sale/SaaS-tenant page) |
+| CNAME target | `dnsx -cname` | a `*.target` that CNAMEs to a 3rd-party SaaS tenant is THEIRS unless scope says otherwise |
+
+- **Traps that fail the gate:** a `*.target.com` CT name pointing at a third-party SaaS tenant; a parked /
+  for-sale / sinkholed domain; a different org co-hosted on shared hosting or a shared CDN IP; a staging host
+  that belongs to a vendor. "The name contains the brand" is NOT ownership.
+- Ownership evidence **attributes what is already in scope** — it is never a basis to WIDEN scope. An apex-scoped
+  engagement cannot be stretched to a wildcard in-session (re-launch with the wildcard scope).
+
+---
+## Extended arsenal — NTLM Type-2 (CHALLENGE) topology & forest leak (read-only)
+
+A web endpoint that offers Windows Integrated auth (`WWW-Authenticate: NTLM` or `Negotiate`) leaks internal AD
+topology in the **NTLMSSP Type-2 CHALLENGE** it returns to a Type-1 NEGOTIATE — with no credentials sent. The
+Target Info (AV_PAIR) block carries the NetBIOS + DNS **domain**, the **computer** name, the **DNS tree/forest**
+name, and the server's **OS build**. Common surfaces: `/ews/`, `/rpc/`, `/mapi/`, `/oab/`, `/autodiscover/`,
+`/owa/` (Exchange), `/adfs/ls/`, `/rdweb/`, SharePoint, and any IIS vhost with Windows auth.
+
+```
+# nmap — the fastest parse of the Type-2 fields:
+nmap -p 443 --script http-ntlm-info --script-args http-ntlm-info.root=/ews/ HOST
+
+# Manual: send a canned Type-1 NEGOTIATE token, read the base64 Type-2 CHALLENGE back, decode + parse:
+curl -s -I https://HOST/ews/ -H 'Authorization: NTLM TlRMTVNTUAABAAAAB4IIAAAAAAAAAAAAAAAAAAAAAAA='
+#   -> 401 with 'WWW-Authenticate: NTLM TlRMTVNTUAAC...'  (base64 -d the token after 'NTLM ' and parse AV_PAIRs)
+```
+Fields harvested (recon only — feeds host attribution + the AD-context feeder when internal/assumed-breach):
+- **NetBIOS domain** + **NetBIOS computer** name (the short DOMAIN\\HOST),
+- **DNS domain** + **DNS computer** FQDN,
+- **DNS tree/forest** name (reveals a multi-domain forest / parent domain),
+- the server **OS version/build** (Version field) → feeds `cve-intelligence`.
+- Also note: an endpoint offering NTLM over HTTP(S) is a candidate auth-relay / password-spray surface — hand
+  that to the AD classes, not here. This step is a benign, unauthenticated INFO leak only (no auth attempted).

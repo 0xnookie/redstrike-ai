@@ -74,6 +74,7 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 4. Normalize severity/CVSS; order Critical→Info. Findings with `composite: true` (kill chains) are listed under an **Attack Chains** section and EXCLUDED from the severity counts — non-additive, they re-state already-counted components · `refs/report_template.md` · `findings_consolidated.json`
 4b. **(OPTIONAL — config-gated, default OFF)** Stamp each consolidated finding's `compliance` block by a DETERMINISTIC lookup of its `category.cwe` in `refs/compliance_crosswalk.json` (CWE → PCI-DSS v4 / SOC2 CC / ISO 27001:2022 control IDs). This is a pure dictionary lookup, NOT a model judgement; a CWE absent from the crosswalk (or a finding with no `category.cwe`) gets NO `compliance` block (a legitimate state). When the toggle is off, skip this step entirely — findings are emitted exactly as before. See §Compliance mapping · `refs/compliance_crosswalk.json` · `findings_consolidated.json`
 5. Write per-finding sections (template) + executive summary — the summary's **risk posture is gated by §0.5** (a degraded/blocked run reports as "assessment incomplete / inconclusive," never "no issues found"). When a prior-assessment baseline is supplied, add a **"changes since last assessment"** line to the executive summary (net delta + new/fixed/unchanged/severity-changed counts) sourced from the scan-diff artifact — see §Retest / scan-diff · synth · `report.md`
+5c. **Render the Coverage & Limitations section + the Disproved-candidates appendix** (see §Coverage & Limitations). The former is built from the coverage ledger + surface ledger + diagnostics (every `skipped`/`blocked`/still-`pending` category + every `untested-surface` gap + every transport-`blocked` host, each WITH its reason) and states plainly that **absence of a finding on an untested/blocked surface is NOT proof of absence**. The latter lists the `rejected` candidates (esp. `rejection_class: false-positive` disproved WITH evidence, and every `open-proof-gap`) so the report shows what was considered and ruled out — rigor, not noise · `coverage_ledger.json` + `surface_ledger.json` + per-skill `findings.json` (rejected) · `report.md`
 6. Emit a short stats summary — INCLUDING the **measured evidence-sufficiency numbers** (see §Evidence-sufficiency): run `python scripts/evidence_score.py --engagement <dir> --aggregate` and fold its output into `summary.md` + the executive summary · `scripts/evidence_score.py` · `summary.md`
 7. **Seal the evidence vault (chain of custody)** — `python scripts/evidence_seal.py --engagement <dir>`: hashes every evidence/poc artifact into `evidence/manifest.json` and populates each finding's `evidence[].sha256`. Then self-verify — `python scripts/evidence_seal.py --engagement <dir> --verify` (exit 0 required; exit 3 = a tamper signal: an altered/missing/unsealed artifact — STOP and reconcile, do not ship a report over unverifiable evidence) · `scripts/evidence_seal.py` · `evidence/manifest.json` · §Chain of custody
 7b. **OPTIONAL (config-gated) — machine-interchange exports.** When the engagement opts in (`scope.yaml` `reporting.export_formats: true`, DEFAULT off → this step is skipped and nothing else changes), emit CI/dashboard-ready exports from the consolidated findings: `python scripts/export_formats.py --engagement <dir>` writes `report/exports/findings.sarif` (SARIF 2.1.0 — reuses the js-analysis rule/result/severity→level mapping) + `report/exports/junit.xml` (one `<testcase><failure>` per accepted/blocked finding, so a pipeline can gate on "no confirmed findings"). Purely additive — the report + consolidated JSON are unchanged · `scripts/export_formats.py` · `report/exports/{findings.sarif,junit.xml}` · §Interchange exports
@@ -192,6 +193,45 @@ python scripts/export_formats.py --engagement <dir>        # writes report/expor
   (`composite:true`) are excluded from both exports — they re-state already-counted bugs.
 
 Enable it per engagement with `scope.yaml` `reporting.export_formats: true`.
+
+## Coverage & Limitations + Disproved candidates  (empty ≠ clean — make the gaps and the ruled-outs legible)
+Two mandatory report sections render honestly what the headline finding list cannot show: what was NOT reached,
+and what was considered and ruled out. Both are built deterministically from artifacts the pipeline already
+emits — no new judgement.
+
+### Coverage & Limitations — "absence of a finding is NOT proof of absence"
+A **"Coverage & Limitations"** section (methodology / before the appendices) that states, plainly, every part of
+the attack surface that was NOT fully tested, so a reader never mistakes a gap for an assurance. Source it from:
+- **`coverage_ledger.json`** — every category whose `status` is `skipped` / `blocked` / still `pending`, each
+  WITH its recorded `reason` (a `skipped` has one by contract; a `blocked` names the environment blocker; a
+  still-`pending` at report time is itself a gate failure — reconcile before shipping). For a `pattern: family`
+  category, surface the per-leg `subsurfaces[]` / `blocked_subsurfaces` / `pending_subsurfaces` so one leg's
+  block does not mask an untested sibling.
+- **`surface_ledger.json`** — every `discovered`-but-untested routed element and every `skipped`-with-reason
+  element: the `untested-surface` recall gaps, named concretely ("`param id@/api/orders` discovered by
+  content-discovery, tested by no executor"). Run `python scripts/surface.py --validate --engagement <dir>` and
+  render its gaps; `python scripts/coverage.py` for the category side.
+- **`runtime/diagnostics.json`** (latest run) — every transport-`blocked` host (§0.5): the categories tested
+  against it could not be exercised, so a clean result there is **"not assessed / inconclusive,"** not "no issues."
+- **open-proof-gaps** — every finding a reviewer closed `rejected` with `rejection_class: open-proof-gap`
+  (real-looking, undemonstrable here): listed as a known gap, never silently dropped (`counterevidence.md`).
+
+Render it as a table (Surface / category · Status · Reason · "absence ≠ assurance" note) led by the one-line
+caveat: **absence of a finding on an untested, blocked, or inconclusive surface is NOT proof that it is secure —
+it means it was not (fully) assessed; recommend a re-test of the un-reached surface.** This is also enforced:
+`verify_completion.py --engagement` HARD-FAILS a report over an unaccounted category / untested routed surface,
+so the section reflects a ledger that already passed the gate (nothing left silently open).
+
+### Disproved candidates — the ruled-out appendix
+An **appendix** listing candidates that were investigated and **ruled out WITH evidence** — the `rejected`
+findings across every `<skill>/findings.json` whose `review.rejection_class` is `false-positive` (disproved) or
+`open-proof-gap` (undemonstrable), EXCLUDING `duplicate` / `out-of-scope` (those are merge/scope bookkeeping, not
+interesting ruled-outs). For each: the candidate (class + locus), why it was raised, and the **disproof** — the
+negative control / in-path control / well-formed-re-send that ruled it out (`counterevidence.md` three closure
+states). This shows the assessment's rigor (the hunt argued the opposing case, per the executor-side
+counterevidence pass + the `*-verify` gauntlets) and distinguishes "we looked and it's safe (with evidence)"
+from "we didn't look." Keep it terse — one row per ruled-out candidate; it is an appendix, not a second report.
+Never list a `rejected` candidate as if it were a confirmed finding.
 
 ## Retest / scan-diff  (finding-level delta vs a prior assessment)
 For a retest or a recurring assessment, diff this engagement's consolidated findings against a prior baseline
