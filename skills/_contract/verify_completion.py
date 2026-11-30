@@ -682,6 +682,84 @@ def _coverage_hard_errors(eng: Path) -> list:
     return [f"coverage gate (report present → ledger must be complete): {msg}" for msg in msgs]
 
 
+# --- close-time COVERAGE-FLOOR assertion (empty ≠ complete; drive every category off `pending`) ------- #
+# `_coverage_hard_errors` delegates to coverage.py --validate and NO-OPS when coverage.py can't be imported.
+# This is the dependency-free, LOUD floor it leaves uncovered — the forcing function that converts a recorded
+# stop / a thin half-driven hunt into recovered output instead of a silent "clean". At close EVERY routed
+# category must be driven off `pending` (attempted, or explicitly WAIVED with a reason), and the diagnostics
+# `clean-tested`/complete outcome is gated on an ATTEMPTED-RATIO floor: the diagnostics classifier reads
+# `clean-tested` off a SINGLE attempted category (any positive evidence of testing), so a run with 1/50
+# attempted and 49 pending would otherwise read green. A large pending share ⇒ degraded, not clean. Mirrored
+# in scripts/close.py, which DOWNGRADES a clean-tested record that fails this floor to degraded-empty + a reason.
+_COVERAGE_ATTEMPTED_FLOOR = 0.80  # share of ROUTED (pending+attempted+blocked) categories that must be attempted
+
+
+def _coverage_tally(eng: Path) -> dict:
+    """{attempted,pending,blocked,skipped,na,routed,pending_ids} from coverage_ledger.json (routed =
+    pending+attempted+blocked; skipped/n-a are deliberate non-runs, excluded). All-zero when the ledger is
+    absent/unreadable (that absence is caught by _coverage_hard_errors/_surface_hard_errors, not here)."""
+    out = {"attempted": 0, "pending": 0, "blocked": 0, "skipped": 0, "na": 0, "routed": 0, "pending_ids": []}
+    p = eng / "coverage_ledger.json"
+    if not p.is_file():
+        return out
+    try:
+        led = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return out
+    for c in (led.get("categories") or []):
+        if not isinstance(c, dict):
+            continue
+        st = str(c.get("status", "")).lower()
+        if st == "attempted":
+            out["attempted"] += 1
+        elif st == "pending":
+            out["pending"] += 1
+            out["pending_ids"].append(str(c.get("id") or c.get("name") or "?"))
+        elif st == "blocked":
+            out["blocked"] += 1
+        elif st == "skipped":
+            out["skipped"] += 1
+        elif st in ("n/a", "na"):
+            out["na"] += 1
+    out["routed"] = out["attempted"] + out["pending"] + out["blocked"]
+    return out
+
+
+def _coverage_floor_errors(eng: Path, findings: list) -> list:
+    """HARD close-time coverage-floor assertion — active once the gates arm. LOUDLY flags every routed
+    category still `pending` (attempted:false) as INCOMPLETE/degraded (never silently 'clean'), and gates the
+    diagnostics `clean-tested`/complete outcome on the attempted-ratio floor. Dependency-free (reads the
+    ledger directly), so it still bites when coverage.py can't be imported. [] until the gates arm, or when no
+    category is routed (nothing to assert — ledger absence is handled elsewhere)."""
+    if not _gates_armed(eng, findings):
+        return []
+    t = _coverage_tally(eng)
+    if t["routed"] == 0:
+        return []
+    ratio = t["attempted"] / t["routed"]
+    errs = []
+    if t["pending_ids"]:
+        shown = ", ".join(sorted(t["pending_ids"])[:12]) + ("…" if len(t["pending_ids"]) > 12 else "")
+        errs.append("coverage-floor assertion (close → every routed category must be driven off `pending`): "
+                    f"{len(t['pending_ids'])}/{t['routed']} routed categor"
+                    f"{'y is' if len(t['pending_ids']) == 1 else 'ies are'} still pending + attempted:false — "
+                    f"INCOMPLETE/degraded, never silently 'clean' ({shown}). Attempt each (run it) or explicitly "
+                    "WAIVE it with a reason (scripts/coverage.py --mark <class> --status skipped --reason …). "
+                    f"Attempted-ratio {ratio:.0%} (floor {_COVERAGE_ATTEMPTED_FLOOR:.0%}).")
+    # clean-tested / complete gating: if the latest diagnostics run still claims a clean/complete outcome
+    # while the floor is not met, it is DEGRADED, not clean — re-run scripts/close.py (which downgrades it).
+    run = _latest_run(_load_diagnostics(eng))
+    if isinstance(run, dict) and run.get("outcome") == "clean-tested" \
+            and (t["pending_ids"] or ratio < _COVERAGE_ATTEMPTED_FLOOR):
+        errs.append("coverage-floor assertion (close → a 'clean-tested' diagnostics outcome must meet the "
+                    f"attempted-ratio floor): runtime/diagnostics.json latest run is 'clean-tested' but "
+                    f"{len(t['pending_ids'])} categor{'y is' if len(t['pending_ids']) == 1 else 'ies are'} "
+                    f"still pending and attempted-ratio is {ratio:.0%} (floor {_COVERAGE_ATTEMPTED_FLOOR:.0%}) "
+                    "— empty is not clean. Re-run scripts/close.py so the outcome is recorded as "
+                    "degraded-empty with a reason.")
+    return errs
+
+
 def _try_import_surface():
     try:
         import importlib.util
@@ -786,6 +864,32 @@ def _whitebox_shape_errors(eng: Path) -> list:
                     "files / state-ops / authz-routes) was never enumerated. Run scripts/surface.py --plan "
                     "after the source-audit + app_model so the code-audit slice is populated.")
     return errs
+
+
+# --- BLACK-BOX recon-depth gate (discovery completeness) — symmetric to _whitebox_shape_errors --------- #
+def _recon_depth_errors(eng: Path) -> list:
+    """HARD black-box recon-depth gate — active once the gates arm. The symmetric partner to the white-box
+    shape gate (`_whitebox_shape_errors`): where that proves a SOURCE-granted audit modelled the app, this
+    proves a BLACK-BOX recon actually MAPPED each live host. Recon discovery-completeness was never gated, so
+    a shallow crawl-only pass read 100% green while most of the surface went undiscovered (juice-shop: recall
+    34.5%, 65% missed). A live host is "mapped" only when content-discovery ran EACH discovery RUNG (dir/file
+    brute-force or an explicit blocker · build-artifact probe · historical-URL pull · param-mining · recursive
+    mount) with evidence, or recorded an explicit blocker/skip per rung — declared in
+    content-discovery/recon_depth.json. A rung that neither ran nor blocked is INCOMPLETE recon, not a mapped
+    host. Reuses the deterministic engine in scripts/recall_audit.py so the HARD gate and the recall altitude
+    stay ONE implementation. [] for an engagement with no live host (pure source audit / empty recon — covered
+    by the diagnostics empty-recon gate), before the gates arm, or when recall_audit can't be imported."""
+    if not _gates_armed(eng):
+        return []
+    ra = _try_import_recall_audit()
+    if not ra or not hasattr(ra, "recon_depth_gaps"):
+        return []
+    try:
+        gaps = ra.recon_depth_gaps(ra._live_host_names(eng), ra._load_recon_depth(eng))
+    except Exception:  # noqa: BLE001 — a recon-depth read must never crash the completion gate
+        return []
+    return ["recon-depth gate (close → every live host must be MAPPED, not shallow-crawled): "
+            f"{g.get('detail', '')} — {g.get('suggested_action', '')}" for g in gaps]
 
 
 def _source_candidate_ids(eng: Path) -> list:
@@ -2154,6 +2258,15 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     whitebox_errors = _whitebox_shape_errors(eng)
     candidate_errors = _candidate_reconciliation_errors(eng, findings)
 
+    # Coverage-floor assertion (close → drive every category off `pending`; gate clean-tested on the
+    # attempted-ratio floor): LOUDLY flags any pending+attempted:false category as INCOMPLETE/degraded.
+    # Dependency-free backstop to the coverage.py gate above. No-op until the gates arm.
+    coverage_floor_errors = _coverage_floor_errors(eng, findings)
+    # Black-box recon-depth gate (close → every live host MAPPED, not shallow-crawled): symmetric to the
+    # white-box shape gate; a crawl-only pass with no/shallow content-discovery recon_depth declaration is
+    # INCOMPLETE recon, not a mapped host. No-op when there is no live host / before the gates arm.
+    recon_depth_errors = _recon_depth_errors(eng)
+
     # CVSS-drift gate (R7): a finding whose declared severity != recomputed CVSS rating (no
     # potential_severity) is drift — a warning while hunting, HARD once a report exists.
     cvss_errors, cvss_warns = _cvss_drift_check(eng, findings, cvss_mod)
@@ -2237,7 +2350,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not whitebox_errors) and (not candidate_errors)
                and (not cvss_errors) and (not vrt_errors) and (not evidence_errors)
                and (not secondary_errors) and (not exhaustion_errors)
-               and (not deliverable_errors))
+               and (not deliverable_errors) and (not coverage_floor_errors)
+               and (not recon_depth_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -2257,6 +2371,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "secondary_review_errors": secondary_errors,
                           "exhaustion_review_errors": exhaustion_errors,
                           "deliverable_consistency_errors": deliverable_errors,
+                          "coverage_floor_errors": coverage_floor_errors,
+                          "recon_depth_errors": recon_depth_errors,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -2336,6 +2452,16 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "the measured recall / run health contradicts):")
             for dle in deliverable_errors:
                 print(f"  - {dle}")
+        if coverage_floor_errors:
+            print("\n✗ coverage-floor assertion FAILED (a routed category is still pending/unattempted, or a "
+                  "'clean-tested' outcome misses the attempted-ratio floor — INCOMPLETE, not clean):")
+            for cfe in coverage_floor_errors:
+                print(f"  - {cfe}")
+        if recon_depth_errors:
+            print("\n✗ recon-depth gate FAILED (a live host was shallow-crawled, not MAPPED — a discovery "
+                  "rung neither ran nor recorded a blocker):")
+            for rde in recon_depth_errors:
+                print(f"  - {rde}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -2361,6 +2487,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(evidence_errors)} independent-evidence error(s), {len(secondary_errors)} "
               f"secondary-review error(s), {len(exhaustion_errors)} exhaustion-adversary error(s), "
               f"{len(deliverable_errors)} deliverable-consistency error(s), "
+              f"{len(coverage_floor_errors)} coverage-floor error(s), "
+              f"{len(recon_depth_errors)} recon-depth error(s), "
               f"{len(all_warnings)} warning(s).")
         if failed:
             print("A failed finding is missing a required field or cites missing/empty evidence => fix before reporting.")
@@ -2420,6 +2548,16 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
             print("A deliverable narrates a clean/hardened posture the measured recall/run health "
                   "contradicts => correct the 'Assurance & Coverage' clause, or adjudicate the recall gaps / "
                   "record the real run outcome, before shipping the report/attestation.")
+        if coverage_floor_errors:
+            print("A routed category is still pending/unattempted, or a 'clean-tested' outcome misses the "
+                  "attempted-ratio floor => DRIVE every category off pending (run it, or WAIVE it with "
+                  "scripts/coverage.py --mark <class> --status skipped --reason …) and re-run "
+                  "scripts/close.py, before concluding — empty is not clean.")
+        if recon_depth_errors:
+            print("A live host was shallow-crawled, not mapped => run the missing content-discovery discovery "
+                  "rung(s) (dir/file brute-force · build-artifact probe · historical URLs · param-mining · "
+                  "recursive mount) and declare each in content-discovery/recon_depth.json (ran+evidence, or "
+                  "an explicit blocker/skip reason), before concluding.")
     return gate_ok
 
 

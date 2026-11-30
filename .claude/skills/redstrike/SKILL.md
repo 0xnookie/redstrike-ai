@@ -51,10 +51,46 @@ scope/authorization, before the first active request:
 "Launched by the `redstrike` CLI?" logic above.)
 
 ## 1. Recon (Tier 1)  → into the engagement dir, each mechanical-gated
+
+**Enablement preflight — ONE consolidated up-front ask (before the hunt; MANDATORY).** The highest-value
+surface is gated behind enablements the operator alone can grant, and asking for them *after* a class comes
+up empty wastes the whole first pass. So, right after scope/authorization, make **ONE consolidated ask**
+listing exactly what unlocks the high-value classes, and record the answer per item (provided / WAIVED with
+a reason) in the notebook:
+- **A 2nd / elevated identity (account B)** — unlocks cross-user authz: IDOR/BOLA/BFLA/privesc. (Recon may
+  self-provision it when `flow:registration` is signalled — see below.)
+- **An OOB / collaborator endpoint** (`oob.collaborator` in `scope.yaml`) — unlocks blind SSRF/XSS/XXE/SQLi
+  (no callback sink ⇒ those proofs are impossible).
+- **A real browser for write-confirmation** — unlocks the state-changing / stored-XSS / business-logic
+  classes whose proof is a *before/after* render or a committed state change.
+- **Held-probe authorization** — explicit go-ahead for the approval-gated exploitation / post-ex probes the
+  RoE holds back by default.
+
+**Until an enablement is provided OR explicitly WAIVED, the classes it gates must NOT be marked
+`attempted`/clean** — they stay **`blocked: needs-enablement`** naming the specific missing item
+(`coverage.py --mark <class> --status blocked --reason "needs-enablement: <2nd identity|OOB collaborator|
+real browser|held-probe auth>"`), so the gap is visible and recoverable, never a silent clean. An honest
+close for a genuinely-unprovided enablement routes through the recall-audit accept writer with the
+`needs-enablement` blocker (or the specific `single-identity` / `no-oob-collaborator` / `browser-declined`
+blocker). This is an ASK + a directive — the coverage-map representation is enforced by the ledger; **a
+`needs-enablement` block is never a first resort for a class an enablement WAS provided for.**
+
 `redstrike-osint` (passive) → `redstrike-host-discovery` → `redstrike-content-discovery`
 (builds the custom wordlist) → `redstrike-js-analysis` *(CONDITIONAL — only if the target serves
 client-side JS; for a pure API / JS-less target, skip it with an explicit N/A note)*.
 Run `redstrike-cve-intelligence` to prioritize.
+
+**Content-discovery MUST declare its recon DEPTH per live host (discovery-completeness floor).** A premature
+"host mapped" on the *linked/crawled* surface alone is the costly recon miss — a shallow crawl reads 100%
+green while most of the real surface goes undiscovered. So content-discovery emits
+`<engagement>/content-discovery/recon_depth.json` declaring, for EACH live host in
+`host-discovery/host_discovery.json`, that every discovery RUNG either RAN (with evidence) or recorded an
+explicit blocker/skip reason: **dir/file brute-force · build-artifact probe (asset-manifest / source-maps /
+robots / sitemap / .well-known / dir-listing) · historical-URL pull · parameter mining · recursion into each
+discovered mount.** A live host whose rungs neither ran nor blocked is INCOMPLETE recon, **not a mapped
+host** — once a report exists / the run is terminal, `verify_completion.py --engagement` HARD-fails it
+(symmetric to the white-box app-model gate), and `recall_audit.py` surfaces it as a `recon-depth-incomplete`
+gap. See `skills/content-discovery/review.md` (the rung declaration + shape).
 
 **After recon, build the surface-coverage ledger — MANDATORY, every engagement:**
 `python scripts/surface.py --plan --engagement <dir>` enumerates every discovered surface element
@@ -434,6 +470,30 @@ Optionally record the measured state in the review's additive `diversity` object
 `redstrike-reporting` consolidates accepted findings → `<engagement>/report/findings_consolidated.json`.
 Then `redstrike-engagement-docs` writes the full deliverable suite — the formal **report** + **attestation**
 + **retest** (alongside the **RoE**) → `<engagement>/docs/`. Accepted findings only.
+
+## 5. Teardown & close — AUTO-FIRE at conclusion (MANDATORY, every engagement, even info/low-only)
+The costly silent-no-op is an engagement that stops with findings on disk but no report, a coverage map still
+full of `pending`, and a stale/clean-looking diagnostics record — so a thin hunt reads as "done/clean" and
+ZERO output is recovered. The close is NOT a manual afterthought: it AUTO-FIRES as the orchestrator's last
+act, in THIS order, before you may conclude:
+
+1. **DRIVE every category off `pending` first.** You may not conclude while any routed category is `pending`:
+   attempt it (run the class), or explicitly **WAIVE** it with a reason (`scripts/coverage.py --mark <class>
+   --status skipped --reason …`, or `--status blocked --reason "needs-enablement: …"`). A still-`pending`
+   category at close is INCOMPLETE/degraded, never silently clean (§1 enablement preflight; §2b/§2c).
+2. **Run `python scripts/close.py --engagement <dir>`** (§2.6). It records THIS engagement's honest
+   diagnostics outcome AND **gates the `clean-tested`/complete outcome on the attempted-ratio floor**: a run
+   with a large share of routed categories still pending/unattempted is DOWNGRADED to `degraded-empty` with a
+   concrete reason — empty is not clean. It prints a LOUD `coverage INCOMPLETE` warning naming the pending
+   categories; **surface that to the operator**, do not swallow it.
+3. **Run the reporting aggregator EVEN FOR an info/low-only (or zero-finding) engagement.** `redstrike-reporting`
+   + `redstrike-engagement-docs` (§4) run regardless of the top severity — an info/low finding is still
+   *recovered output* that belongs in a delivered report, and a zero-finding run still ships the notebook +
+   the honest degraded/clean close. "No High/Critical" is NEVER a reason to skip the report.
+4. **Then the completion gate.** `verify_completion.py --engagement` HARD-fails the conclusion on a routed
+   category still pending / a coverage-floor shortfall / a shallow-crawled (un-MAPPED) live host — so a
+   half-driven hunt cannot be narrated "done". Clear each gate (drive the category, run the recon rung, or
+   record an explicit waiver/accept) before shipping.
 
 ## Gating & safety
 A skill is done only when its checklist is all `- [x]`, `review.md` passes (exit 0), and — for findings

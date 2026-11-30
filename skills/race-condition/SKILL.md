@@ -43,6 +43,22 @@ action autonomously (login→navigate→action), then fire that capture as a PAR
 unchanged); it hands back the proven finding (under this class) + a replay-faithful capture — de-dupe against
 this candidate. Degrade to a human capture only if no browser driver is available.
 
+**Replay-before-blocked (MANDATORY — never `blocked` while a captured session sits unused).** Before you
+may hand a race candidate back as `blocked: needs-browser` / `needs-server-action` / `needs-oob`, you MUST
+FIRST auto-attempt confirmation from any captured session. Source the captured single-use server-action from
+`proxy-context/http_history.json` (`scripts/replay_server_action.py` extracts it — the capture the live
+`session_state` in `hunt_plan.json` points at), fire THAT captured request as a BENIGN, BOUNDED parallel
+burst (bound-state part unchanged), and read the before/after state for a confirm / not-confirmed /
+unavailable verdict (`confirm_via_captured_session(...)` on the before/after count readback):
+- `confirmed` (the single-use action succeeded N>1 / the limit was overrun vs the serial baseline) → EMIT
+  the finding (still subject to the per-finding cvss + evidence_score gates in `verify.md`), NOT blocked.
+- `not-confirmed` → the finding stays a CANDIDATE (never auto-accepted); you MAY then mark it blocked.
+- `unavailable` (no captured session / no server-action entry) → ONLY THEN mark `blocked`, naming the
+  specific missing item (e.g. `browser-declined` + "no captured session to replay").
+
+SACRED here: the replay burst stays **benign + bounded** (tens, not thousands — a correctness proof, not a
+DoS) and any state it creates is **reverted** (void/refund/delete). Destructive exploitation stays approval-gated.
+
 ## Tools
 - Turbo Intruder (`Engine.BURP2`, single-packet gate), Burp Repeater parallel group, interceptor, `refs/race_techniques.md`
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`

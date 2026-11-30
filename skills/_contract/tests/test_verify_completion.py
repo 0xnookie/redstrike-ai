@@ -677,6 +677,178 @@ class TestCoverageHardGate(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# Coverage-FLOOR assertion (close → drive every category off `pending`; gate
+# the clean-tested/complete outcome on the attempted-ratio floor). Dependency-
+# free backstop to the coverage.py gate — fires even when coverage.py no-ops.
+# --------------------------------------------------------------------------- #
+class TestCoverageFloorGate(unittest.TestCase):
+    def _report(self, eng):
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme-2026", "findings": []}), encoding="utf-8")
+
+    def _ledger(self, eng, cats):
+        (eng / "coverage_ledger.json").write_text(
+            json.dumps({"categories": cats}), encoding="utf-8")
+
+    def _diag(self, eng, outcome):
+        (eng / "runtime").mkdir(parents=True, exist_ok=True)
+        (eng / "runtime" / "diagnostics.json").write_text(
+            json.dumps({"runs": [{"outcome": outcome, "findings_count": 0, "degraded_reason": None}]}),
+            encoding="utf-8")
+
+    def test_silent_without_report(self):
+        """Mid-hunt (gates not armed): a pending-heavy ledger is NOT a floor error — behavior unchanged."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._ledger(eng, [{"id": "xss", "status": "pending"}, {"id": "sqli", "status": "attempted"}])
+            self.assertEqual(vc._coverage_floor_errors(eng, []), [])
+
+    def test_pending_category_flagged_loud_with_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._ledger(eng, [{"id": "xss", "status": "attempted"},
+                               {"id": "sqli", "status": "pending"},
+                               {"id": "idor", "status": "pending"}])
+            errs = vc._coverage_floor_errors(eng, [])
+            self.assertTrue(errs)
+            joined = " ".join(errs)
+            self.assertIn("coverage-floor assertion", joined)
+            self.assertIn("sqli", joined)
+            self.assertIn("pending", joined)
+
+    def test_all_attempted_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._ledger(eng, [{"id": "xss", "status": "attempted"},
+                               {"id": "sqli", "status": "attempted"}])
+            self.assertEqual(vc._coverage_floor_errors(eng, []), [])
+
+    def test_skipped_and_na_excluded_from_routed(self):
+        """skipped / n-a are deliberate non-runs — a ledger of attempted + skipped + n/a (no pending) passes."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._ledger(eng, [{"id": "xss", "status": "attempted"},
+                               {"id": "ssti", "status": "skipped", "reason": "no sink"},
+                               {"id": "web3", "status": "n/a"}])
+            self.assertEqual(vc._coverage_floor_errors(eng, []), [])
+
+    def test_clean_tested_outcome_with_pending_is_contradiction(self):
+        """A diagnostics 'clean-tested' outcome while categories are still pending is degraded, not clean."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._ledger(eng, [{"id": "xss", "status": "attempted"},
+                               {"id": "sqli", "status": "pending"}])
+            self._diag(eng, "clean-tested")
+            errs = vc._coverage_floor_errors(eng, [])
+            self.assertTrue(any("clean-tested" in e and "attempted-ratio" in e for e in errs), errs)
+
+    def test_no_ledger_is_silent(self):
+        """Absent ledger -> nothing to assert here (the missing-ledger error is the coverage gate's job)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self.assertEqual(vc._coverage_floor_errors(eng, []), [])
+
+
+# --------------------------------------------------------------------------- #
+# Black-box RECON-DEPTH gate (close → every live host MAPPED, not shallow-
+# crawled) — symmetric to the white-box app-model shape gate.
+# --------------------------------------------------------------------------- #
+class TestReconDepthGate(unittest.TestCase):
+    RUNGS = ("dir_file_bruteforce", "build_artifact_probe", "historical_urls",
+             "param_mining", "recursive_mount")
+
+    def _report(self, eng):
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme-2026", "findings": []}), encoding="utf-8")
+
+    def _host_discovery(self, eng, hosts):
+        (eng / "host-discovery").mkdir(parents=True, exist_ok=True)
+        (eng / "host-discovery" / "host_discovery.json").write_text(
+            json.dumps({"live_hosts": [{"host": h} for h in hosts]}), encoding="utf-8")
+
+    def _recon_depth(self, eng, hosts_rungs):
+        (eng / "content-discovery").mkdir(parents=True, exist_ok=True)
+        (eng / "content-discovery" / "recon_depth.json").write_text(
+            json.dumps({"hosts": hosts_rungs}), encoding="utf-8")
+
+    def _full(self, host):
+        return {"host": host, "rungs": {r: {"ran": True, "evidence": "ran, N hits"} for r in self.RUNGS}}
+
+    def test_silent_without_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._host_discovery(eng, ["app.acme.com"])  # no recon_depth, but gates not armed
+            self.assertEqual(vc._recon_depth_errors(eng), [])
+
+    def test_no_live_host_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)  # armed, but no host_discovery at all (pure source audit / empty recon)
+            self.assertEqual(vc._recon_depth_errors(eng), [])
+
+    def test_live_host_no_declaration_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])  # no recon_depth.json at all
+            errs = vc._recon_depth_errors(eng)
+            self.assertTrue(errs)
+            self.assertIn("recon-depth gate", errs[0])
+            self.assertIn("app.acme.com", errs[0])
+
+    def test_shallow_crawl_only_fails_naming_rung(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])
+            rungs = {r: {"ran": True, "evidence": "x"} for r in self.RUNGS}
+            rungs["dir_file_bruteforce"] = {"ran": False}  # the shallow-crawl miss
+            self._recon_depth(eng, [{"host": "app.acme.com", "rungs": rungs}])
+            errs = vc._recon_depth_errors(eng)
+            self.assertTrue(errs)
+            self.assertIn("dir_file_bruteforce", errs[0])
+
+    def test_fully_mapped_host_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])
+            self._recon_depth(eng, [self._full("app.acme.com")])
+            self.assertEqual(vc._recon_depth_errors(eng), [])
+
+    def test_explicit_blocker_satisfies_a_rung(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])
+            rungs = {r: {"ran": True, "evidence": "x"} for r in self.RUNGS}
+            rungs["dir_file_bruteforce"] = {"blocked": "WAF blocked 100% of brute-force requests"}
+            self._recon_depth(eng, [{"host": "app.acme.com", "rungs": rungs}])
+            self.assertEqual(vc._recon_depth_errors(eng), [])
+
+    def test_recon_depth_folds_into_engagement_gate(self):
+        """End-to-end: an armed engagement with a shallow-crawled live host FAILS validate_engagement, and
+        the JSON payload carries recon_depth_errors."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])  # live host, no recon_depth -> incomplete
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ok = vc.validate_engagement(eng, as_json=True)
+            payload = json.loads(buf.getvalue())
+            self.assertFalse(payload["pass"])
+            self.assertTrue(payload["recon_depth_errors"])
+
+
+# --------------------------------------------------------------------------- #
 # Duplicate finding-id gate: ids must be engagement-unique once a report exists
 # --------------------------------------------------------------------------- #
 class TestDuplicateIdGate(unittest.TestCase):

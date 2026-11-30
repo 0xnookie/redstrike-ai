@@ -32,7 +32,8 @@ recall-safe floor, never a replacement for it.
 - **STEPS:** read the post-recon state (coverage ledger = what's routed, surface ledger = how much
   surface, the `*_context.json` feeders = sink richness, notebook = leads, cve_intel = version-matched
   reachable CVEs) + the session-liveness signal (`runtime/session_status.json` / `redstrike session
-  status`) and each class's `session_dependence` → score each `pending` class → rank into a hunt queue
+  status`) and each class's `session_dependence` → **surface the enablement preflight (one consolidated
+  up-front ask — see "Enablement preflight" below)** → score each `pending` class → rank into a hunt queue
   (front-loading session-independent classes + annotating the dependent queue `needs: fresh-session` when
   the session is dead/expiring) → assign a depth budget bounded BELOW by the escalation floor → write
   rationale per class → emit `hunt_plan.json` → review. On re-invocation: read the findings so far + the
@@ -148,6 +149,25 @@ orchestrator re-drives them. If you are re-invoked at that point, treat each adv
 category as a high-priority re-opened class and rank it to the FRONT of the remaining queue (with a
 depth-budget at least as deep as the gap's remediation implies) — so the re-drive hits the named gap first.
 You still never skip a class or lower the floor; you only re-order the re-opened work.
+
+## Enablement preflight (surface the up-front ask — ORDER + SURFACING only)
+The highest-value classes are gated behind enablements the operator alone can grant, and discovering that
+*after* a class comes up empty wastes the first pass. On the FIRST plan, read the recorded enablement state
+(scope `oob.collaborator`, the test-identity count, browser availability, held-probe authorization — from
+`scope.yaml` / `notebook.json`) and **surface ONE consolidated enablement ask** to the operator alongside the
+plan, listing exactly what unlocks which classes (redstrike SKILL §1 owns the authoritative ask):
+- **a 2nd / elevated identity (account B)** → cross-user authz: idor/privesc, bola-bfla, mass-assignment;
+- **an OOB / collaborator endpoint** → blind ssrf/xss/xxe/sqli (no callback sink ⇒ no blind proof);
+- **a real browser for write-confirmation** → stored-xss / state-changing / business-logic proofs;
+- **held-probe authorization** → the approval-gated exploitation / post-ex probes.
+
+Until an enablement is provided OR explicitly WAIVED, **do NOT rank its gated classes as ready-to-run-clean
+high priority** — order them behind the classes that can make real progress now, and note the missing
+enablement in each one's `rationale`. This is **ORDER + SURFACING only** — exactly like the dead-session
+front-load: the strategist NEVER marks a class `skipped`, writes a ledger, or lowers a floor. Every
+enablement-gated class is still **routed** in `coverage_ledger.json` and owed in full; the orchestrator (not
+the strategist) records the `blocked: needs-enablement` coverage status, and the class runs in full the
+moment the enablement arrives, or is caught by the §2c coverage gate + §2d recall audit if it is not.
 
 ## Session-dependence-aware ordering (dead-session reorder — ORDER + ANNOTATION only)
 The real failure this guards against: a short-lived (~1h) web user token expires mid-run, and the

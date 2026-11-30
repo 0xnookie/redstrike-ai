@@ -40,6 +40,21 @@ marks the id-swap slot. First invoke the `browser-exploit` capability (`skills/b
 identity; it hands back the proven finding (under this class) + a replay-faithful capture — de-dupe against
 this candidate. Degrade to a human capture only if no browser driver is available.
 
+**Replay-before-blocked (MANDATORY — never `blocked` while a captured session sits unused).** Before you
+may hand a BOLA/BFLA candidate back as `blocked: needs-browser` / `needs-server-action` / `needs-oob`, you
+MUST FIRST auto-attempt confirmation from any captured session. Call `scripts/replay_server_action.py` →
+`confirm_via_captured_session(...)` against `proxy-context/http_history.json` (the capture the live
+`session_state` in `hunt_plan.json` points at); it BENIGNLY replays the captured server action with only
+the object id swapped to account B's (BFLA: replay the captured privileged action as the low-priv identity)
+and reads the before/after state for a confirm / not-confirmed / unavailable verdict
+(`… --confirm --swap <id-field>=<B-id> --before "<state>" --after "<state>"`; exit 0/3/4):
+- `confirmed` (A's session returned B's object / the privileged op executed) → EMIT the finding (still
+  subject to the per-finding cvss + evidence_score gates in `verify.md`), NOT blocked.
+- `not-confirmed` → the finding stays a CANDIDATE (never auto-accepted); you MAY then mark it blocked.
+- `unavailable` (no captured session / no server-action entry) → ONLY THEN mark `blocked`, naming the
+  specific missing item (e.g. `browser-declined` + "no captured session to replay"). The replay
+  confirmation stays BENIGN (id-swap + state readback); destructive exploitation stays approval-gated.
+
 ## Tools
 - multi-session interceptor, request-diff, `api-context/refs/api_techniques.md`, `refs/auth_detection_oracles.md` (framework auth-enforced-vs-absent oracles → where to spend a two-identity test)
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`

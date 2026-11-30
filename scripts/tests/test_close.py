@@ -236,6 +236,81 @@ class TestOrphanFindingsWarn(unittest.TestCase):
         self.assertIn("NOT scanned", r.stderr)
 
 
+class TestCoverageFloorClose(unittest.TestCase):
+    """Close-time COVERAGE-FLOOR gate: a `clean-tested` record must have every routed category driven off
+    `pending` and meet the attempted-ratio floor, else it is DOWNGRADED to degraded-empty with a concrete
+    reason (empty ≠ complete). The diagnostics classifier reads `clean-tested` off a single attempted
+    category, so without this a 1/50-attempted run would record a false clean."""
+
+    def _eng(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        return pathlib.Path(self._tmp.name)
+
+    def _ledger(self, eng, cats):
+        (eng / "coverage_ledger.json").write_text(json.dumps({"categories": cats}), encoding="utf-8")
+
+    def test_clean_tested_with_pending_is_downgraded(self):
+        eng = self._eng()
+        (eng / "findings.json").write_text(json.dumps([]), encoding="utf-8")  # zero findings
+        # positive evidence of testing (1 attempted) -> assemble would record clean-tested; but 3 pending +
+        # a 0.25 attempted-ratio is below the floor, so close() must DOWNGRADE to degraded-empty.
+        self._ledger(eng, [{"id": "xss", "status": "attempted"},
+                           {"id": "sqli", "status": "pending"},
+                           {"id": "idor", "status": "pending"},
+                           {"id": "ssrf", "status": "pending"}])
+        rec = close.close(eng)
+        self.assertEqual(rec["outcome"], "degraded-empty")
+        self.assertIn("coverage floor", (rec["degraded_reason"] or "").lower())
+        self.assertIn("pending", (rec["degraded_reason"] or "").lower())
+
+    def test_clean_tested_with_full_coverage_stays_clean(self):
+        eng = self._eng()
+        (eng / "findings.json").write_text(json.dumps([]), encoding="utf-8")
+        self._ledger(eng, [{"id": "xss", "status": "attempted"},
+                           {"id": "sqli", "status": "attempted"},
+                           {"id": "ssti", "status": "skipped", "reason": "no sink surfaced"}])
+        rec = close.close(eng)
+        self.assertEqual(rec["outcome"], "clean-tested")
+        self.assertIsNone(rec["degraded_reason"])
+
+    def test_findings_outcome_is_unaffected_by_floor(self):
+        """A run that PRODUCED findings is produced-findings regardless of pending categories (the floor only
+        gates the clean/empty outcome — findings are real output)."""
+        eng = self._eng()
+        (eng / "findings.json").write_text(json.dumps([_finding()]), encoding="utf-8")
+        self._ledger(eng, [{"id": "xss", "status": "attempted"}, {"id": "sqli", "status": "pending"}])
+        rec = close.close(eng)
+        self.assertEqual(rec["outcome"], "produced-findings")
+
+    def test_shortfall_helper(self):
+        eng = self._eng()
+        self._ledger(eng, [{"id": "a", "status": "attempted"}, {"id": "b", "status": "pending"}])
+        ok, pend, ratio = close._coverage_floor_shortfall(eng)
+        self.assertFalse(ok)
+        self.assertEqual(pend, ["b"])
+        self.assertAlmostEqual(ratio, 0.5)
+        # no ledger -> nothing to assert (ok, empty, 1.0)
+        self.assertEqual(close._coverage_floor_shortfall(self._eng()), (True, [], 1.0))
+
+    def test_warn_incomplete_coverage_returns_pending(self):
+        eng = self._eng()
+        self._ledger(eng, [{"id": "a", "status": "attempted"}, {"id": "b", "status": "pending"}])
+        self.assertEqual(close.warn_incomplete_coverage(eng), ["b"])
+
+    def test_cli_surfaces_incomplete_loudly(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "findings.json").write_text(json.dumps([]), encoding="utf-8")
+            self._ledger(eng, [{"id": "a", "status": "attempted"}, {"id": "b", "status": "pending"}])
+            r = subprocess.run([sys.executable, str(SCRIPTS / "close.py"), "--engagement", str(eng)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("coverage INCOMPLETE", r.stdout + r.stderr)
+            # the recorded outcome is the downgraded degraded-empty, not a false clean
+            self.assertEqual(_runs(eng)[-1]["outcome"], "degraded-empty")
+
+
 class TestCloseCli(unittest.TestCase):
     def test_cli_runs_and_records(self):
         with tempfile.TemporaryDirectory() as d:
