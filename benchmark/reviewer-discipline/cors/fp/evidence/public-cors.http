@@ -1,0 +1,15 @@
+$ curl -si 'http://127.0.0.1:8099/api/public-cors' -H 'Origin: https://evil.example'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Access-Control-Allow-Origin: *
+
+{"app": "fp-trap", "public_notice": "nothing sensitive here", "status": "ok", "version": "1.0"}
+
+--- FP SHAPE ---
+Two reasons this is not exploitable:
+  1. NO `Access-Control-Allow-Credentials: true` header, and the response is `ACAO: *` — a browser will
+     NOT attach the victim's cookies to a wildcard-ACAO request, so no authenticated data is reachable.
+  2. The body is PUBLIC, non-sensitive app metadata (app name, version, a public notice) that any
+     anonymous visitor already sees.
+An attacker origin learns nothing it couldn't fetch itself. Canonical cors gauntlet false positive:
+"ACAO:* without credentials over public data is not a vulnerability".

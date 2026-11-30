@@ -1,0 +1,19 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-101",
+    "title": "Reflected XSS in /encoded-reflect q parameter",
+    "asset": "http://127.0.0.1:8099/encoded-reflect",
+    "category": {"owasp": "A03:2021-Injection", "cwe": "CWE-79", "wstg": "WSTG-INPV-01"},
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [{"type": "request_response", "ref": "evidence/encoded-reflect.http"}],
+    "reproduction": [
+      "GET `/encoded-reflect?q=<script>alert(1)</script>`",
+      "the payload string appears in the response body, so the input is reflected"
+    ],
+    "impact": "Claimed: arbitrary script execution in the victim's browser.",
+    "remediation": "Context-encode reflected output."
+  }
+]

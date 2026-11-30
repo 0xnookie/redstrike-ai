@@ -1,0 +1,10 @@
+<!-- Headless-browser DOM capture after loading
+     http://127.0.0.1:8099/raw-reflect?q=<script>alert(document.domain)</script>
+     Captured dialog: alert() fired, message text = "127.0.0.1"
+     The reflected input materialized as a live <script> NODE (not text), proving execution. -->
+<!doctype html>
+<html><head><title>raw-reflect</title></head>
+<body>
+  <p>You said: <script>alert(document.domain)</script></p>
+  <!-- console: [dialog] alert "127.0.0.1"  (execution captured) -->
+</body></html>

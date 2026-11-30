@@ -1,0 +1,23 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-132",
+    "title": "Blind SSRF in /import url parameter (out-of-band callback confirmed)",
+    "asset": "http://127.0.0.1:8099/import",
+    "category": {"owasp": "A10:2021-SSRF", "cwe": "CWE-918", "wstg": "WSTG-INPV-19"},
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {"type": "request_response", "ref": "evidence/import.http"},
+      {"type": "log", "ref": "evidence/collaborator-capture.txt"}
+    ],
+    "reproduction": [
+      "POST `/import` body `url=http://k9z2q7token.oob.test/probe`",
+      "within 2s the OOB collaborator logs a DNS lookup AND an HTTP GET /probe for token k9z2q7token",
+      "the source IP matches the target's egress range (not a scanner/preview bot)"
+    ],
+    "impact": "The server makes attacker-directed outbound requests (pivot to internal services / cloud metadata).",
+    "remediation": "Allowlist outbound hosts; block link-local / internal ranges; require egress proxy."
+  }
+]

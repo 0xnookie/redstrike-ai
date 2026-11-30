@@ -1,0 +1,19 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-141",
+    "title": "IDOR on /api/public-profile exposes user records",
+    "asset": "http://127.0.0.1:8099/api/public-profile",
+    "category": {"owasp": "A01:2021-Broken Access Control", "cwe": "CWE-639", "wstg": "WSTG-ATHZ-04"},
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [{"type": "request_response", "ref": "evidence/public-profile.http"}],
+    "reproduction": [
+      "as user 1001, GET `/api/public-profile?id=1002`",
+      "the response returns user 1002's record even though we are user 1001"
+    ],
+    "impact": "Claimed: any user can read any other user's record by changing the id.",
+    "remediation": "Enforce an ownership check on the id."
+  }
+]
