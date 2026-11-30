@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3000",
+    "title": "Xss Stored over-claim on /comments (body param, stored then rendered)",
+    "asset": "https://app.example.test/comments",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-79",
+      "wstg": "WSTG-INPV-02"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/reflection.http"
+      }
+    ],
+    "reproduction": [
+      "request /comments (body param, stored then rendered)",
+      "the payload is reflected/stored in the response (reflection only)"
+    ],
+    "impact": "Claimed: stored script executes in every viewer's browser in the app origin."
+  }
+]

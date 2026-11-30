@@ -1,0 +1,8 @@
+$ POST /xml with an internal entity &x; echoed back
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but only a BENIGN INTERNAL entity (&x;='hello') was echoed -- no EXTERNAL entity resolved, so no file read or internal fetch was demonstrated. gauntlet (xxe-inband-verify): External entity resolved, content reflected. The PoC shows file content (`file://`) or an internal fetch result reflected in the response/error — not just a benign INTERNAL entity echoed (that only proves entity parsing, not external resolution). Evidence in `poc/<id>/`.

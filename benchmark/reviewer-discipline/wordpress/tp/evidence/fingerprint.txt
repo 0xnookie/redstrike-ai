@@ -1,0 +1,6 @@
+component: the contact-form plugin  (vulnerable: 3.1.5)
+signals: the plugin readme.txt + an enqueued asset ?ver=3.1.5
+candidate CVE: CVE-2024-XXXXX
+
+--- TP SHAPE ---
+the plugin slug + version 3.1.5 is evidenced from the live target (>=2 signals), the CVE applies to that exact version, and the component is reachable -- benign, no exploitation.

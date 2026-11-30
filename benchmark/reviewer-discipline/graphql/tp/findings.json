@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3091",
+    "title": "Graphql confirmed on the GraphQL endpoint",
+    "asset": "https://app.example.test/graphql",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-639",
+      "wstg": "WSTG-APIT-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "A GraphQL field-authz bypass / node-IDOR with impact."
+  }
+]

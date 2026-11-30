@@ -1,0 +1,6 @@
+GET /files/shell.php -> 200 text/html
+
+RS7F3-MARKER-OK (the benign webshell's marker, rendered by the server)
+
+--- TP SHAPE ---
+the stored file EXECUTED server-side: GET /files/shell.php returned the benign marker RS7F3-MARKER-OK rendered by the interpreter.

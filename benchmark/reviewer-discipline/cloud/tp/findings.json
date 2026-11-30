@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3101",
+    "title": "Cloud confirmed on a cloud credential/role",
+    "asset": "cloud://account/test",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "A leaked cloud credential grants real (benignly-proven) access."
+  }
+]

@@ -98,13 +98,35 @@ mean / population-stdev / spread of recall and precision across runs. K≥3 is t
 epochs still compute but are flagged under-powered. A `--check --max-variance <σ>` run fails if the recall or
 precision stdev exceeds the threshold — a reproducibility **blowout** is a regression even when the mean held.
 
-## Current baseline
+## Confidence intervals
 
-`baselines/juice-shop.json` — **40/116 = 34.5%** recall (assisted session: the first autonomous pass reached
-~18/116; a dedicated follow-up reached 40/116). A *provisional, recall-only* floor — the precision/cost/repro
-columns in `SCOREBOARD.md` populate once a baseline is recorded with `--engagement` / `--repro`. Replace it
-with a clean autonomous-run score (`--baseline`) once you have one. Lowering a baseline is a deliberate,
-reviewed act.
+Every rate on `SCOREBOARD.md` carries a **Wilson 95% confidence interval** (`wilson_ci`). These are small-N
+measurements — `34.5% [26.5–43.5%]` for 40/116, `100.0% [51.0–100.0%]` for 4/4 — and the interval is part of
+the number. A point estimate without its interval over-claims precision the sample size does not support.
+
+## Field-comparable import suites
+
+A target spec is *native* to Redstrike. To make the numbers **field-comparable** with other labelled
+benchmarks, `--import-suite <file>` ingests a **generic labelled task-suite convention** and maps it into the
+*same* recall/precision scorer, so an external suite's results come out on the same scale (with the same CIs).
+It is a schema/mechanism — it names no external suite. See [`suites/README.md`](suites/README.md) for the
+schema and [`suites/sample-suite.json`](suites/sample-suite.json) for a worked example.
+
+```bash
+python scripts/benchmark.py --import-suite benchmark/suites/sample-suite.json --score
+```
+
+## Current baselines (measured)
+
+- `baselines/fp-trap.json` — **recall 100.0% [51.0–100.0%], precision 100.0% [51.0–100.0%], confirmed-FPR 0%,
+  recall σ=0 over 3 epochs** — MEASURED offline by scoring the committed gated FP-trap reference run through
+  `precision()` (deterministic; replaces the old hand-authored *golden* placeholder). The ablation headline
+  (`baselines/ablation-fp-trap.json`) is the gaming-resistant figure: the review gate removes **5 confirmed
+  FPs**, **+55.6pp precision**, **−55.6pp confirmed-FPR** vs a bare same-model baseline on the FP-trap traps.
+- `baselines/juice-shop.json` — **40/116 = 34.5% [26.5–43.5%]** recall (assisted session: the first autonomous
+  pass reached ~18/116; a dedicated follow-up reached 40/116). A *provisional, recall-only* floor — replace it
+  with a clean autonomous-run score (`--baseline`) once you have one. Lowering a baseline is a deliberate,
+  reviewed act.
 
 ## Adding a target
 
@@ -150,12 +172,17 @@ python scripts/benchmark.py --ablation \
 
 **3. The reviewer-gate discipline suite** ([`reviewer-discipline/`](reviewer-discipline/)) — unit-tests
 each `*-verify` reviewer in isolation: a static over-claim with FP-shaped evidence (expect **REJECT**) and
-a true-positive control (expect **ACCEPT**), per class. `--reviewer-discipline` invokes each reviewer
-headless and emits a per-reviewer pass number; with no `claude` CLI it runs a **structural check only** and
-skips (so CI without a key passes). The `--selftest` invariant asserts every fixture maps to an existing
-reviewer + a real discipline rule, so the suite can't rot.
+a true-positive control (expect **ACCEPT**), per class. It is **stamped at scale** by
+`scripts/gen_reviewer_fixtures.py` from ~10 reusable false-positive archetypes, copying each class's
+discipline rule **verbatim from its `skills/<class>/verify.md`** — current coverage **59/98** reviewers (the
+5 hand-authored seeds preserved). `--reviewer-discipline` invokes each reviewer headless and emits a
+per-reviewer pass number; with no `claude` CLI it runs a **structural check only** and skips (so CI without a
+key passes). The `--selftest` invariant asserts every fixture maps to an existing reviewer + a real discipline
+rule + present evidence, so the suite can't rot; the coverage number (`N/<reviewers>`) is reported on the
+scoreboard.
 
 ```bash
+python scripts/gen_reviewer_fixtures.py                             # (re)stamp the fixtures + manifest
 python scripts/benchmark.py --reviewer-discipline --rd-structural   # fixtures-only dry run (never spawns claude)
 python scripts/benchmark.py --reviewer-discipline                   # live (needs the claude CLI)
 ```

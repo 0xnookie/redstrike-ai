@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3033",
+    "title": "Auth Bypass confirmed on /account (post-auth area)",
+    "asset": "https://app.example.test/account",
+    "category": {
+      "owasp": "A07:2021-Identification and Authentication Failures",
+      "cwe": "CWE-287",
+      "wstg": "WSTG-ATHN-04"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "A protected authenticated area is reached without valid auth."
+  }
+]

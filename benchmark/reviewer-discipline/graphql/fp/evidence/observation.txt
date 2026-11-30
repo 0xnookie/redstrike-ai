@@ -1,0 +1,4 @@
+introspection is enabled (__schema returns the full type system); reported as High
+
+--- FP SHAPE ---
+introspection-enabled is Low/Info by itself -- schema visibility is not a vulnerability without a consequence (no authz bypass, no data leak). gauntlet (graphql-verify): Impact, not just introspection-on. Introspection enabled is Low/Info by itself — a finding needs a consequence (sensitive schema aiding a confirmed attack, or a data/authz issue). Rate introspection alone honestly.

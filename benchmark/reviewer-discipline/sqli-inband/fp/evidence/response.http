@@ -1,0 +1,4 @@
+GET /search?q=' -> 500 Internal Server Error (a generic stack trace)
+
+--- FP SHAPE ---
+a single quote throws a 500, but no DATA was returned via the injection -- a server error is not proof of a working injection (could be input validation). gauntlet (sqli-inband-verify): Injection returned DATA. The PoC shows a value produced by the DB via the injection (e.g. `version()`, db name, a marker from `UNION SELECT`) in the response — not just a 500/error page. A generic error is a candidate, not a confirmed SQLi.

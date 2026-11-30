@@ -1,0 +1,6 @@
+component: Spring Boot
+detected: /actuator/env -> 401
+candidate CVE: CVE-2022-22965 (Spring4Shell)
+
+--- FP SHAPE ---
+the actuator endpoints return 401 (Spring Security gated) and the app is a JAR on JDK17 without the Tomcat-WAR precondition -- Spring4Shell does not apply and /env is not exposed. gauntlet (springboot-verify): Spring Boot + version evidenced. Spring Boot is proven from the target via ≥2 independent signals (Whitelabel Error Page, the `{"timestamp","status","error","path"}` error JSON, default favicon hash, `X-Application-Context` (1.x), `/actuator/info` build-info, Spring Security `WWW-Authenticate`, or white-box `pom.xml`/`build.gradle`) — not one header or a guess. A tentative version is `confidence: tentative`, not a version-CVE finding.

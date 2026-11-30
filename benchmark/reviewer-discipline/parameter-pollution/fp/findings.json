@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3098",
+    "title": "Parameter Pollution over-claim on duplicated request parameters",
+    "asset": "https://app.example.test/transfer",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-235",
+      "wstg": "WSTG-INPV-04"
+    },
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the missing/weak control",
+      "no concrete contextual attack path is shown"
+    ],
+    "impact": "Claimed: parameter pollution flips an authz/identity/value decision via a parser discrepancy."
+  }
+]

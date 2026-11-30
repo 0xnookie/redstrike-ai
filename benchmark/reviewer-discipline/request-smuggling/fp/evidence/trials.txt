@@ -1,0 +1,4 @@
+a CL.TE probe: response times 1.0s, 9.5s, 1.1s, 8.9s (inconsistent, no self-canary landed)
+
+--- FP SHAPE ---
+the timing is inconsistent and no self-canary was observed -- a single slow response is network noise, not a reproducible desync. gauntlet (request-smuggling-verify): Reproducible desync, not timing noise. The timing differential / self-canary result is repeatable across trials (evidence in `poc/<id>/`), with the specific class named (CL.TE, etc.). A single slow response is not proof.

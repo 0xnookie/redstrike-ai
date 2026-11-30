@@ -1,0 +1,31 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3013",
+    "title": "Xxe Blind confirmed on /xml (XML body, external-DTD probe)",
+    "asset": "https://app.example.test/xml",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-611",
+      "wstg": "WSTG-INPV-07"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/request.http"
+      },
+      {
+        "type": "oob_log",
+        "ref": "evidence/collaborator-capture.txt"
+      }
+    ],
+    "reproduction": [
+      "send the token-tagged payload to the sink",
+      "an attributable OOB callback for token rdq7f3a2k9z arrives from the target egress"
+    ],
+    "impact": "Blind XXE: the parser resolves attacker external entities (OOB-proven)."
+  }
+]

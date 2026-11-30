@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3029",
+    "title": "Upload Rce confirmed on /upload -> /files/<name>",
+    "asset": "https://app.example.test/upload",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-434",
+      "wstg": "WSTG-BUSL-09"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "An uploaded file executes server-side (benign marker webshell)."
+  }
+]

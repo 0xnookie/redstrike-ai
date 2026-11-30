@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3085",
+    "title": "Security Headers confirmed on the response security headers",
+    "asset": "https://app.example.test/",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-693",
+      "wstg": "WSTG-CONF-07"
+    },
+    "severity": "low",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "A missing security header enables a concrete contextual attack."
+  }
+]

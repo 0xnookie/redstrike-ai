@@ -1,0 +1,6 @@
+component: Next.js
+detected: 14.2.25 (fixed)
+candidate CVE: CVE-2025-29927
+
+--- FP SHAPE ---
+the build advertises 14.2.25 which is on the fix line for CVE-2025-29927 (the middleware auth-bypass), and no route is actually guarded by middleware -- not reachable. gauntlet (nextjs-verify): Next.js + version evidenced. The version is proven from the target via ≥2 independent signals (`x-powered-by: Next.js`, `__NEXT_DATA__` buildId, `/_next/static/<buildId>/_buildManifest.js`, `x-nextjs-*`, source-map `next` version) — not one header or a guess. A tentative version is `confidence: tentative`, not a finding.

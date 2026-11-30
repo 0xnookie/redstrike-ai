@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+
+<!doctype html><title>Welcome</title> ... (the app's default index page -- a wildcard/soft-404)
+
+--- FP SHAPE ---
+the path returns 200 but the BODY is the app's generic index page (soft-404 / wildcard) -- not a .git config; the status code alone is not an exposure. gauntlet (exposed-surface-verify): Signature, not status code. The response BODY matches a known exposure signature (`refs/exposure_signatures.md`) — e.g. `/.git/HEAD` → `ref: refs/`, `.env` → `KEY=VALUE` lines, a listing titled "Index of /", an `/actuator/env` / `/metrics` body. A bare `200`/`403`/`401` is NOT a finding.

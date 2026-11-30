@@ -1,0 +1,6 @@
+GET /download?file=../../../../etc/hostname -> 200
+
+<!doctype html> ... (the app page, not a host file)
+
+--- FP SHAPE ---
+the traversal string returns 200 but the body is the normal app page -- no out-of-directory file content; a 200 is not a read. gauntlet (path-traversal-lfi-verify): Out-of-directory read. The PoC returns the real content of a file outside the app's base dir (e.g. the host's hostname from `/etc/hostname`) — not an intended file the feature is meant to serve, and not attacker-supplied text.

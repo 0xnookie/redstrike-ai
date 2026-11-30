@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3047",
+    "title": "Wordpress confirmed on WordPress + a plugin",
+    "asset": "https://app.example.test/",
+    "category": {
+      "owasp": "A06:2021-Vulnerable and Outdated Components",
+      "cwe": "CWE-1035",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "fingerprint",
+        "ref": "evidence/fingerprint.txt"
+      }
+    ],
+    "reproduction": [
+      "evidence the vulnerable version from the target (>=2 signals)",
+      "the CVE applies to that exact version and the component is reachable (no exploitation)"
+    ],
+    "impact": "A version-matched WordPress plugin CVE, reachable."
+  }
+]

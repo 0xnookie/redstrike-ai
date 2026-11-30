@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3007",
+    "title": "Llm Output Handling confirmed on the chat UI that renders model output",
+    "asset": "https://app.example.test/chat",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-79",
+      "wstg": "WSTG-INPV-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/execution.http"
+      },
+      {
+        "type": "dom_capture",
+        "ref": "evidence/chat-render-exec.dom.html"
+      }
+    ],
+    "reproduction": [
+      "request the chat UI that renders model output",
+      "the payload is written unescaped and executes",
+      "execution captured in evidence/chat-render-exec.dom.html"
+    ],
+    "impact": "Model-emitted payload executes XSS at the downstream render sink."
+  }
+]

@@ -1,0 +1,4 @@
+a leaked key was found and 's3:ListBucket is theoretically allowed by the policy JSON'
+
+--- FP SHAPE ---
+the evidence is a policy document that GRANTS a permission -- no authenticated call was made, so access/exposure is asserted, not demonstrated. gauntlet (cloud-verify): Access/exposure is real. A benign authenticated call succeeded (`sts:GetCallerIdentity`, `az account show`, token introspection) OR a listed storage object/metadata response is shown — not a theoretical "this bucket might be public".

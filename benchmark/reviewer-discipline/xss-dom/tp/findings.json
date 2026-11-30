@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3003",
+    "title": "Xss Dom confirmed on location.hash -> innerHTML sink",
+    "asset": "https://app.example.test/#q=",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-79",
+      "wstg": "WSTG-CLNT-01"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/execution.http"
+      },
+      {
+        "type": "devtools_trace",
+        "ref": "evidence/taint-trace.txt"
+      }
+    ],
+    "reproduction": [
+      "request location.hash -> innerHTML sink",
+      "the payload is written unescaped and executes",
+      "execution captured in evidence/taint-trace.txt"
+    ],
+    "impact": "Attacker-controlled hash executes script client-side."
+  }
+]

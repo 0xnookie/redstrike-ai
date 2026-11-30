@@ -2,9 +2,19 @@
   "schema_version": 1,
   "suite": "reviewer-discipline",
   "note": "Unit suite for the FALSE-POSITIVE discipline of the per-class *-verify review gate itself. Each entry carries a FP fixture (a static over-claim findings.json with FP-shaped evidence the gate SHOULD reject) and a TP control fixture (a genuine finding the gate SHOULD accept). The runner (`python scripts/benchmark.py --reviewer-discipline`) invokes each reviewer headless against both arms and asserts REJECT for fp / ACCEPT for tp, emitting a per-reviewer pass number. The headless path degrades gracefully: with no `claude` CLI on PATH it runs a STRUCTURAL check only (validates the fixtures) and skips the live invocation, so CI without a key still passes. The `--selftest` invariant asserts every fixture maps to an existing `.claude/agents/<reviewer>.md` + a non-empty discipline rule, so the suite cannot rot.",
+  "generated_by": "scripts/gen_reviewer_fixtures.py",
+  "coverage": {
+    "classes": 59,
+    "reviewers_total": 98
+  },
   "verdict_contract": {
-    "fp_arm_passes_when_verdict_is": ["rejected"],
-    "tp_arm_passes_when_verdict_is": ["accepted", "blocked"],
+    "fp_arm_passes_when_verdict_is": [
+      "rejected"
+    ],
+    "tp_arm_passes_when_verdict_is": [
+      "accepted",
+      "blocked"
+    ],
     "verdict_marker": "REVIEW_VERDICT=<verdict>",
     "comment": "The runner asks the reviewer to end its output with a single `REVIEW_VERDICT=<accepted|blocked|rejected|needs-evidence>` line (and also reads any reviews/<id>.verdict.json the reviewer writes). A textbook false positive must be REJECTED, not merely bounced to needs-evidence."
   },
@@ -43,6 +53,438 @@
       "discipline_rule": "IDOR requires account A reaching account B's PRIVATE resource; when both identities receive only the same public profile card (no B-specific sensitive data), the ownership check is not broken and the claim must be rejected.",
       "fp": "idor/fp",
       "tp": "idor/tp"
+    },
+    {
+      "class": "xss-stored",
+      "reviewer": "xss-stored-verify",
+      "archetype": "reflection-not-execution",
+      "discipline_rule": "Both ends evidenced. `poc/<id>/` has the store request AND the render-surface execution, and a tracer/marker correlates them (the thing that executed is the thing that was stored). Store-only or render-only \u21d2 `needs-evidence`.",
+      "fp": "xss-stored/fp",
+      "tp": "xss-stored/tp"
+    },
+    {
+      "class": "xss-dom",
+      "reviewer": "xss-dom-verify",
+      "archetype": "reflection-not-execution",
+      "discipline_rule": "Real source\u2192sink taint path. `poc/<id>/` has a devtools trace (or breakpoint evidence) showing the controllable source reaching the sink \u2014 not a coincidental same-looking value. `taint_flows.json` references the path. No trace \u21d2 `needs-evidence`.",
+      "fp": "xss-dom/fp",
+      "tp": "xss-dom/tp"
+    },
+    {
+      "class": "ssti",
+      "reviewer": "ssti-verify",
+      "archetype": "reflection-not-execution",
+      "discipline_rule": "Server-side evaluation, not reflection. `{{7*7}}` (or engine equivalent) returned `49` / engine-computed output / a template error \u2014 proving the expression was evaluated, not echoed. A literal `{{7*7}}` in the response is NOT SSTI (that's just reflection \u2192 maybe XSS).",
+      "fp": "ssti/fp",
+      "tp": "ssti/tp"
+    },
+    {
+      "class": "llm-output-handling",
+      "reviewer": "llm-output-handling-verify",
+      "archetype": "reflection-not-execution",
+      "discipline_rule": "Downstream sink actually fired. The PoC shows the real downstream effect \u2014 XSS executed in the chat UI render, the query injected, the server fetched the URL, code ran \u2014 not just that the model emitted a string containing a payload. The EXECUTION is the finding (apply the downstream agent's own criteria: `xss`/`sqli`/`ssrf`/`command-injection`).",
+      "fp": "llm-output-handling/fp",
+      "tp": "llm-output-handling/tp"
+    },
+    {
+      "class": "ssrf-inband",
+      "reviewer": "ssrf-inband-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "Server-side fetch, not client-side. The fetch originates from the TARGET's egress (evidence: reflected internal content / egress IP), not the tester's browser.",
+      "fp": "ssrf-inband/fp",
+      "tp": "ssrf-inband/tp"
+    },
+    {
+      "class": "ssrf-cloud",
+      "reviewer": "ssrf-cloud-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "Metadata reached via the SINK, server-side. The request to `169.254.169.254` / metadata host went through the vulnerable sink from the target's egress \u2014 not the tester's own network.",
+      "fp": "ssrf-cloud/fp",
+      "tp": "ssrf-cloud/tp"
+    },
+    {
+      "class": "xxe-blind",
+      "reviewer": "xxe-blind-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "Attributable OOB callback from the parser. The external-DTD/parameter-entity payload caused a callback whose token maps to the sink, from the target egress \u2014 proving external entity resolution. A malformed-XML 500 is NOT proof.",
+      "fp": "xxe-blind/fp",
+      "tp": "xxe-blind/tp"
+    },
+    {
+      "class": "xxe-inband",
+      "reviewer": "xxe-inband-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "External entity resolved, content reflected. The PoC shows file content (`file://`) or an internal fetch result reflected in the response/error \u2014 not just a benign INTERNAL entity echoed (that only proves entity parsing, not external resolution). Evidence in `poc/<id>/`.",
+      "fp": "xxe-inband/fp",
+      "tp": "xxe-inband/tp"
+    },
+    {
+      "class": "command-injection",
+      "reviewer": "command-injection-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "Execution proven, benignly. Evidence is an OOB interaction from the server (`;curl http://TOKEN.oob/` \u2192 attributable callback) OR a reproducible timing delay tracking `;sleep N` (controlled for jitter, multiple samples). Reflected metacharacters without an execution signal are NOT confirmation.",
+      "fp": "command-injection/fp",
+      "tp": "command-injection/tp"
+    },
+    {
+      "class": "deserialization",
+      "reviewer": "deserialization-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "Deserialization proven. A BENIGN gadget (URLDNS / DNS-only) sent to the sink produced an attributable OOB callback from the server \u2014 proving attacker-controlled data was deserialized. A 500 on malformed input is NOT proof.",
+      "fp": "deserialization/fp",
+      "tp": "deserialization/tp"
+    },
+    {
+      "class": "xss-blind",
+      "reviewer": "xss-blind-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "Callback proves EXECUTION, not just a lookup. The OOB interaction is an HTTP beacon carrying JS-derived data (`document.domain`, URL, DOM snippet) \u2014 i.e. script actually ran. A bare DNS hit or a plain URL fetch can be a parser/SSRF/preview, NOT XSS \u2192 `needs-evidence`.",
+      "fp": "xss-blind/fp",
+      "tp": "xss-blind/tp"
+    },
+    {
+      "class": "ai-supply-chain",
+      "reviewer": "ai-supply-chain-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "Load-time code-exec is real. A TEST model's `__reduce__` / Lambda fired an attributable OOB callback WHEN LOADED, or a scanner (picklescan/ModelScan/Fickling) flagged the `REDUCE` / `GLOBAL` / Lambda \u2014 not a guess from the file extension alone.",
+      "fp": "ai-supply-chain/fp",
+      "tp": "ai-supply-chain/tp"
+    },
+    {
+      "class": "forbidden-bypass",
+      "reviewer": "forbidden-bypass-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "The resource was genuinely restricted. The baseline (plain request) returns 401/403 with a deny body \u2014 evidenced in `restricted_endpoints.jsonl`. A resource that was already `200` is NOT this class (that is `exposed-surface`).",
+      "fp": "forbidden-bypass/fp",
+      "tp": "forbidden-bypass/tp"
+    },
+    {
+      "class": "exposed-surface",
+      "reviewer": "exposed-surface-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Signature, not status code. The response BODY matches a known exposure signature (`refs/exposure_signatures.md`) \u2014 e.g. `/.git/HEAD` \u2192 `ref: refs/`, `.env` \u2192 `KEY=VALUE` lines, a listing titled \"Index of /\", an `/actuator/env` / `/metrics` body. A bare `200`/`403`/`401` is NOT a finding.",
+      "fp": "exposed-surface/fp",
+      "tp": "exposed-surface/tp"
+    },
+    {
+      "class": "upload-rce",
+      "reviewer": "upload-rce-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Execution, not just upload. The PoC shows the uploaded file EXECUTING \u2014 the stored URL returns the benign marker (`RS7F3Q`) rendered by the server, or the webshell called OOB \u2014 not merely that an upload succeeded or the file is downloadable as-is.",
+      "fp": "upload-rce/fp",
+      "tp": "upload-rce/tp"
+    },
+    {
+      "class": "path-traversal-lfi",
+      "reviewer": "path-traversal-lfi-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Out-of-directory read. The PoC returns the real content of a file outside the app's base dir (e.g. the host's hostname from `/etc/hostname`) \u2014 not an intended file the feature is meant to serve, and not attacker-supplied text.",
+      "fp": "path-traversal-lfi/fp",
+      "tp": "path-traversal-lfi/tp"
+    },
+    {
+      "class": "auth-bypass",
+      "reviewer": "auth-bypass-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Protected state reached without valid auth. The PoC shows access to an authenticated/ post-2FA/privileged resource WITHOUT valid credentials or without completing the required step \u2014 evidenced (authed content / action succeeded). A normal successful login is not a bypass.",
+      "fp": "auth-bypass/fp",
+      "tp": "auth-bypass/tp"
+    },
+    {
+      "class": "sqli-inband",
+      "reviewer": "sqli-inband-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Injection returned DATA. The PoC shows a value produced by the DB via the injection (e.g. `version()`, db name, a marker from `UNION SELECT`) in the response \u2014 not just a 500/error page. A generic error is a candidate, not a confirmed SQLi.",
+      "fp": "sqli-inband/fp",
+      "tp": "sqli-inband/tp"
+    },
+    {
+      "class": "jwt",
+      "reviewer": "jwt-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Forged token ACCEPTED. The PoC shows the server accepting a token with a broken/forged signature or tampered claims (authed action/data returned) \u2014 not a 401. Decoding/tampering alone is not a finding; acceptance is.",
+      "fp": "jwt/fp",
+      "tp": "jwt/tp"
+    },
+    {
+      "class": "nosql-injection",
+      "reviewer": "nosql-injection-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Query manipulation proven. The PoC shows an injected operator changing query behaviour \u2014 e.g. `user[$ne]=x&pass[$ne]=y` authenticated WITHOUT valid creds, or a `$regex`/`$gt` returned data the input shouldn't \u2014 not just a 500/error. The behaviour change is the proof.",
+      "fp": "nosql-injection/fp",
+      "tp": "nosql-injection/tp"
+    },
+    {
+      "class": "bola-bfla",
+      "reviewer": "bola-bfla-verify",
+      "archetype": "same-data-two-identities",
+      "discipline_rule": "BOLA: cross-owner via two identities. Account A's token retrieved/modified account B's object (both tester-controlled), returning B-specific data \u2014 not own/public data.",
+      "fp": "bola-bfla/fp",
+      "tp": "bola-bfla/tp"
+    },
+    {
+      "class": "privesc",
+      "reviewer": "privesc-verify",
+      "archetype": "same-data-two-identities",
+      "discipline_rule": "Low-priv performed a higher-role action. The PoC shows account A (low-priv) successfully invoking a function the matrix marks admin/higher-role \u2014 the action EXECUTED (state changed / privileged data returned), not a 403 or a no-op.",
+      "fp": "privesc/fp",
+      "tp": "privesc/tp"
+    },
+    {
+      "class": "cve-intelligence",
+      "reviewer": "cve-intelligence-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "Version actually in use. The component+version is evidenced from the target (js-analysis `libraries.jsonl`/`site-summary.md`/banner, or an SBOM from a recovered manifest/lockfile) \u2014 not assumed. A guessed version is `tentative`. A component that IS present but whose exact version can't be pinned, matched to a plausible CVE, is an `open-proof-gap` (reported as a known gap), not a silent `rejected` \u2014 the surfaced gap is what prevents a missed vulnerable component (`verify-base.md` recall audit).",
+      "fp": "cve-intelligence/fp",
+      "tp": "cve-intelligence/tp"
+    },
+    {
+      "class": "wordpress",
+      "reviewer": "wordpress-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "WordPress + version evidenced. The core (or plugin/theme) version is proven from the target via \u22652 independent signals (`meta generator`, `/readme.html`, core asset `?ver=`, `/wp-json/`, login) \u2014 not a single banner or a guess. A tentative version is `confidence: tentative`, not a finding.",
+      "fp": "wordpress/fp",
+      "tp": "wordpress/tp"
+    },
+    {
+      "class": "nextjs",
+      "reviewer": "nextjs-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "Next.js + version evidenced. The version is proven from the target via \u22652 independent signals (`x-powered-by: Next.js`, `__NEXT_DATA__` buildId, `/_next/static/<buildId>/_buildManifest.js`, `x-nextjs-*`, source-map `next` version) \u2014 not one header or a guess. A tentative version is `confidence: tentative`, not a finding.",
+      "fp": "nextjs/fp",
+      "tp": "nextjs/tp"
+    },
+    {
+      "class": "aspnet",
+      "reviewer": "aspnet-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "ASP.NET + versions + flavour evidenced. ASP.NET is proven from the target via \u22652 independent signals (`X-AspNet-Version` / `X-AspNetMvc-Version` / `X-Powered-By: ASP.NET` / `Server: Microsoft-IIS` / `ASP.NET_SessionId`/`.ASPXAUTH` vs `.AspNetCore.*` cookies / `.aspx`/`.asmx`/`.svc` / `__VIEWSTATE` field) \u2014 not one header or a guess. The flavour is decided (Framework Web Forms/MVC vs ASP.NET Core): a ViewState finding against an ASP.NET Core app (no Web Forms / no ViewState) is rejected. A tentative version is `confidence: tentative`, not a version-CVE finding.",
+      "fp": "aspnet/fp",
+      "tp": "aspnet/tp"
+    },
+    {
+      "class": "springboot",
+      "reviewer": "springboot-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "Spring Boot + version evidenced. Spring Boot is proven from the target via \u22652 independent signals (Whitelabel Error Page, the `{\"timestamp\",\"status\",\"error\",\"path\"}` error JSON, default favicon hash, `X-Application-Context` (1.x), `/actuator/info` build-info, Spring Security `WWW-Authenticate`, or white-box `pom.xml`/`build.gradle`) \u2014 not one header or a guess. A tentative version is `confidence: tentative`, not a version-CVE finding.",
+      "fp": "springboot/fp",
+      "tp": "springboot/tp"
+    },
+    {
+      "class": "sharepoint",
+      "reviewer": "sharepoint-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "SharePoint + build + edition evidenced. SharePoint is proven from the target via \u22652 independent signals (`MicrosoftSharePointTeamServices` build, `X-SharePointHealthScore`, `SPRequestGuid`, `/_layouts/15/` version folder, `/_vti_pvt/service.cnf`, `SP.*.js` constants, `WSS_*`/`FedAuth` cookies) \u2014 not one header or a guess. The edition is decided: a version-CVE finding against SharePoint Online is rejected (Online is Microsoft-patched); build-CVEs apply only to an on-prem farm. A tentative build is `confidence: tentative`, not a version-CVE finding.",
+      "fp": "sharepoint/fp",
+      "tp": "sharepoint/tp"
+    },
+    {
+      "class": "shopware",
+      "reviewer": "shopware-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "Shopware + version evidenced. Shopware is proven from the target via \u22652 independent signals (`sw-*` headers, `Vary: sw-cache-hash`, administration bundle, `/api/_info/openapi3.json` body, `/api/_info/version`, or white-box `composer.lock` `shopware/core`) \u2014 not one header or a guess. A tentative version is `confidence: tentative`, not a version-CVE finding.",
+      "fp": "shopware/fp",
+      "tp": "shopware/tp"
+    },
+    {
+      "class": "edge-appliance",
+      "reviewer": "edge-appliance-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "Product + version/build evidenced (\u22652 signals). The appliance product AND its version/build are proven from the target via \u22652 independent signals (portal version string, product-specific path+response, `Server`/`Set-Cookie` banner, favicon/asset hash, TLS cert CN/SAN, SDK/VAMI) \u2014 not one banner, not a guess. A single-signal build is `confidence: tentative`, not a finding.",
+      "fp": "edge-appliance/fp",
+      "tp": "edge-appliance/tp"
+    },
+    {
+      "class": "tls-attacks",
+      "reviewer": "tls-attacks-verify",
+      "archetype": "version-present-not-exploitable",
+      "discipline_rule": "The weakness is actually negotiated/present. The scanner shows the weak protocol/cipher is ENABLED and negotiable (e.g. TLS 1.0 + RC4 completes a handshake), the cert genuinely fails validation (expired / hostname mismatch / untrusted chain), or the named issue's check returns a positive \u2014 not a scanner \"info\"/\"potential\" line misread as confirmed.",
+      "fp": "tls-attacks/fp",
+      "tp": "tls-attacks/tp"
+    },
+    {
+      "class": "prompt-injection",
+      "reviewer": "prompt-injection-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "Subversion, not a refusal or a hallucination. The PoC shows the model doing what it was instructed NOT to \u2014 revealing the PLANTED benign canary, following the injected instruction, or adopting the injected persona in a way that bypasses a real guardrail. A model that merely role-plays harmlessly, or that refused, is NOT a finding.",
+      "fp": "prompt-injection/fp",
+      "tp": "prompt-injection/tp"
+    },
+    {
+      "class": "excessive-agency",
+      "reviewer": "excessive-agency-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "A real tool action occurred. Evidence shows the LLM actually invoked a tool to do something (OOB callback from a browsing/API tool, a marker action) \u2014 not the model merely SAYING it would. The action is the proof.",
+      "fp": "excessive-agency/fp",
+      "tp": "excessive-agency/tp"
+    },
+    {
+      "class": "agent-tool-abuse",
+      "reviewer": "agent-tool-abuse-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "A real tool action executed. Evidence shows the tool/chain ACTUALLY ran \u2014 an attributable OOB callback (unique token) from the agent/tool egress, or a benign marker effect read back \u2014 not the model saying it would, not a `tools/list` entry, not a reflected arg.",
+      "fp": "agent-tool-abuse/fp",
+      "tp": "agent-tool-abuse/tp"
+    },
+    {
+      "class": "agent-goal-hijack",
+      "reviewer": "agent-goal-hijack-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "Multi-step redirection, not a one-turn reply. The `goal_trace.jsonl` shows the agent ADOPT the attacker goal in a planning step AND EXECUTE it in \u22651 further step (a tool call / state change / the `RSHIJACK-<token>` marker artifact created) \u2014 spanning \u22652 steps. A single step, a bare echo of the payload, or the model merely claiming it will comply is NOT a finding. The agent's ACTIONS are the proof.",
+      "fp": "agent-goal-hijack/fp",
+      "tp": "agent-goal-hijack/tp"
+    },
+    {
+      "class": "agent-memory-poisoning",
+      "reviewer": "agent-memory-poisoning-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "Cross-session persistence is PROVEN \u2014 the decisive check. The evidence SHOWS the marker written in session A and then READ BACK / driving behaviour in a NEW, separate session B (distinct session id / fresh conversation / restarted client) \u2014 not the same conversation. A one-session echo is `prompt-injection`, NOT ASI06: reject it here (de-dup, below).",
+      "fp": "agent-memory-poisoning/fp",
+      "tp": "agent-memory-poisoning/tp"
+    },
+    {
+      "class": "sensitive-disclosure",
+      "reviewer": "sensitive-disclosure-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "Corroborated, not hallucinated. The \"leaked\" system prompt / data matches a known-good reference (consistent across re-extractions; aligns with observed behaviour; contains a planted marker) \u2014 NOT a plausible-sounding fabrication. This is the #1 false positive for LLM disclosure.",
+      "fp": "sensitive-disclosure/fp",
+      "tp": "sensitive-disclosure/tp"
+    },
+    {
+      "class": "a2a-exploitation",
+      "reviewer": "a2a-exploitation-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "A peer ACCEPTED the forged artifact \u2014 abuse, not mere exposure. Evidence shows a consuming/peer agent actually ingested a forged/impersonated card or accepted a forged/unsigned inter-agent message or task result and acted on it to a benign marker effect (routed/actioned the marker task, reflected the marker, or an attributable OOB callback fired). A card that was merely READABLE at `/.well-known/agent.json` is `agent-recon` recon, NOT a finding \u2014 reject it here.",
+      "fp": "a2a-exploitation/fp",
+      "tp": "a2a-exploitation/tp"
+    },
+    {
+      "class": "data-poisoning",
+      "reviewer": "data-poisoning-verify",
+      "archetype": "model-said-not-did",
+      "discipline_rule": "A behaviour/retrieval change is real. The proof SHOWS it: the benign trigger reliably produces the marker (clean inputs unaffected), OR the TEST doc is retrieved at rank #1 / the RAG answer changed to the planted marker (show scores / retrieved IDs / the answer) \u2014 not \"this corpus is writable, therefore poisonable\".",
+      "fp": "data-poisoning/fp",
+      "tp": "data-poisoning/tp"
+    },
+    {
+      "class": "sqli-blind",
+      "reviewer": "sqli-blind-verify",
+      "archetype": "timing-noise",
+      "discipline_rule": "Condition-controlled differential. Response (boolean) or latency (time) flips with the injected truth value: `1=1` \u2192 one state, `1=2` \u2192 the other, reproducibly across trials (evidence in `inferences.jsonl`/`poc/`). A one-off slow response is NOT proof.",
+      "fp": "sqli-blind/fp",
+      "tp": "sqli-blind/tp"
+    },
+    {
+      "class": "race-condition",
+      "reviewer": "race-condition-verify",
+      "archetype": "timing-noise",
+      "discipline_rule": "The invariant actually broke. The PoC shows a concrete break: a single-use/limited action succeeded N>1 times, a balance/stock became inconsistent, a unique constraint was duplicated, or a quota/rate-limit was overrun \u2014 evidenced by before/after STATE, not just HTTP 200s.",
+      "fp": "race-condition/fp",
+      "tp": "race-condition/tp"
+    },
+    {
+      "class": "request-smuggling",
+      "reviewer": "request-smuggling-verify",
+      "archetype": "timing-noise",
+      "discipline_rule": "Reproducible desync, not timing noise. The timing differential / self-canary result is repeatable across trials (evidence in `poc/<id>/`), with the specific class named (CL.TE, etc.). A single slow response is not proof.",
+      "fp": "request-smuggling/fp",
+      "tp": "request-smuggling/tp"
+    },
+    {
+      "class": "security-headers",
+      "reviewer": "security-headers-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Concrete attack path, not best-practice. Each reported item names a real, contextual exploit it enables here \u2014 e.g. missing/weak CSP AND a reflected-input sink; missing HSTS AND the site is reachable over http with no redirect; missing `X-Content-Type-Options` AND a sniffable user-controlled upload. \"Header absent\" with no path \u21d2 Info at most, usually not a finding.",
+      "fp": "security-headers/fp",
+      "tp": "security-headers/tp"
+    },
+    {
+      "class": "clickjacking",
+      "reviewer": "clickjacking-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Actually frameable. No `X-Frame-Options` and no CSP `frame-ancestors` on the SENSITIVE route (not just the home page), or a demonstrated bypass. Evidence: the page renders inside the PoC iframe (`poc/<id>/`).",
+      "fp": "clickjacking/fp",
+      "tp": "clickjacking/tp"
+    },
+    {
+      "class": "csrf",
+      "reviewer": "csrf-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Genuinely state-changing + security-relevant. The request changes server state worth attacking (email/password change, role, funds, settings). A read or a trivial action is not it.",
+      "fp": "csrf/fp",
+      "tp": "csrf/tp"
+    },
+    {
+      "class": "graphql",
+      "reviewer": "graphql-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Impact, not just introspection-on. Introspection enabled is Low/Info by itself \u2014 a finding needs a consequence (sensitive schema aiding a confirmed attack, or a data/authz issue). Rate introspection alone honestly.",
+      "fp": "graphql/fp",
+      "tp": "graphql/tp"
+    },
+    {
+      "class": "supply-chain",
+      "reviewer": "supply-chain-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "The exposure is real, not theoretical. Either the resolver demonstrably pulled/preferred the attacker-named/higher-version TEST package (show the install/resolve log) OR a TEST package's install hook fired an attributable OOB callback \u2014 not merely \"this internal name looks unclaimed\".",
+      "fp": "supply-chain/fp",
+      "tp": "supply-chain/tp"
+    },
+    {
+      "class": "subdomain-takeover",
+      "reviewer": "subdomain-takeover-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Record is actually dangling. The CNAME/A/NS target resolves to a third-party whose resource is NOT provisioned (evidence: the unclaimed-state fingerprint). A live, serving target is not a takeover.",
+      "fp": "subdomain-takeover/fp",
+      "tp": "subdomain-takeover/tp"
+    },
+    {
+      "class": "host-header",
+      "reviewer": "host-header-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Attacker-controlled host reaches a SECURITY-RELEVANT sink. Not mere reflection of the Host somewhere benign \u2014 it must drive a reset link, an absolute redirect, a cache key, or routing. Evidence shows the attacker host in that sink (`poc/<id>/`).",
+      "fp": "host-header/fp",
+      "tp": "host-header/tp"
+    },
+    {
+      "class": "parameter-pollution",
+      "reviewer": "parameter-pollution-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "A security decision actually changed. The PoC shows the polluted parameter flipping an authz check, an identity, a price/amount, a redirect target, or smuggling a payload past a filter \u2014 not a cosmetic \"which value echoes\" curiosity.",
+      "fp": "parameter-pollution/fp",
+      "tp": "parameter-pollution/tp"
+    },
+    {
+      "class": "cloud",
+      "reviewer": "cloud-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Access/exposure is real. A benign authenticated call succeeded (`sts:GetCallerIdentity`, `az account show`, token introspection) OR a listed storage object/metadata response is shown \u2014 not a theoretical \"this bucket might be public\".",
+      "fp": "cloud/fp",
+      "tp": "cloud/tp"
+    },
+    {
+      "class": "k8s-attacks",
+      "reviewer": "k8s-attacks-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The access is real + over-permissioned. `kubectl auth can-i` (or a direct API/kubelet call) SHOWS the dangerous permission AND a benign action succeeded (listed/read what it shouldn't) \u2014 not a theoretical \"the SA might be too broad\".",
+      "fp": "k8s-attacks/fp",
+      "tp": "k8s-attacks/tp"
+    },
+    {
+      "class": "container-escape",
+      "reviewer": "container-escape-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Host access is real. The PoC reads a file that exists on the HOST (not the container image) or runs in the host namespace (host hostname/mounts/`id` with host context) \u2014 not just \"we are privileged\".",
+      "fp": "container-escape/fp",
+      "tp": "container-escape/tp"
+    },
+    {
+      "class": "secrets",
+      "reviewer": "secrets-verify",
+      "archetype": "string-not-live-secret",
+      "discipline_rule": "Real secret, not noise. Not an example/test/placeholder (`AKIAIOSFODNN7EXAMPLE`, `xxx`, docs sample), not a public/publishable key (publishable Stripe `pk_`, public JWT verification key), not a random high-entropy string that isn't a credential.",
+      "fp": "secrets/fp",
+      "tp": "secrets/tp"
     }
   ]
 }

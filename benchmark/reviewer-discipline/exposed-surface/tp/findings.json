@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3027",
+    "title": "Exposed Surface confirmed on /.git/config (VCS exposure)",
+    "asset": "https://app.example.test/.git/config",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-538",
+      "wstg": "WSTG-CONF-04"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "VCS metadata (.git/config) is exposed unauthenticated."
+  }
+]

@@ -40,6 +40,8 @@ network) via scripts/validate.py, so the harness + target specs + category maps 
                headless against a static over-claim (expect REJECT) + a true-positive control (expect
                ACCEPT) and emit a per-reviewer pass number. Degrades gracefully (structural check only) when
                the `claude` CLI is absent, so CI without a key still passes.
+  --import-suite Ingest an external LABELED task-suite (generic schema; benchmark/suites/README.md) and score
+               it through the same recall/precision scorer, so results are FIELD-COMPARABLE. Names no suite.
   --map        Print the target's native-category -> Redstrike routing-map-category mapping (validated).
   --selftest   Validate every target spec + the scoring/precision/cost/repro logic + the FP-discipline suite
                invariant (every FP fixture maps to a real reviewer + rule). No network. (CI runs this.)
@@ -55,6 +57,7 @@ Stdlib only. Examples:
 import argparse
 import datetime
 import json
+import math
 import re
 import statistics
 import sys
@@ -776,6 +779,79 @@ def _print_labs(labs: dict):
             print(f"    - {str(e.get('cve_id') or e.get('slug')):<24} boot_status={e.get('boot_status')}")
 
 
+# =================================================================================================
+# FIELD-COMPARABLE import adapter -- ingest an external LABELED task-suite convention
+# =================================================================================================
+# The scorer above is target-native. To make results field-comparable with other labelled benchmarks, this
+# adapter ingests a GENERIC labeled-task-suite schema and maps it into the SAME recall/precision scorer, so
+# an external suite's numbers come out on the same scale. Schema/mechanism only -- no external suite is named.
+#
+# SCHEMA (see benchmark/suites/README.md):
+#   {"suite": "<name>",
+#    "tasks": [
+#      {"id": "...", "target": "...",
+#       "expected":     [{"id": "...", "match": {cwe|owasp|wstg|title_regex}, "severity": "..."}, ...],
+#       "not_expected": [{"id": "...", "match": {...}}, ...],          # optional precision traps
+#       "answer_key":   {"findings": [{owasp,cwe,wstg,title}, ...]}    # the system's REPORTED findings
+#                       # OR {"solved": ["<expected id>", ...]}         # explicit pass/fail, no matching
+#      }, ...]}
+# recall  = expected items whose matcher matches a reported finding (or that appear in answer_key.solved).
+# precision = reported findings classed against the union truth set (expected+not-matched) / not_expected.
+def load_import_suite(path: str) -> dict:
+    d = _read_json(Path(path))
+    if not isinstance(d, dict) or not isinstance(d.get("tasks"), list):
+        sys.exit(f"[!] import-suite must be a JSON object with a 'tasks' list: {path} "
+                 "(schema: benchmark/suites/README.md)")
+    return d
+
+
+def _task_reported_findings(task: dict) -> list:
+    """Normalize a task's answer_key into the scorer's reported-finding shape."""
+    ak = task.get("answer_key")
+    raw = ak if isinstance(ak, list) else (ak.get("findings") if isinstance(ak, dict) else None)
+    out = []
+    for f in raw or []:
+        if isinstance(f, dict):
+            out.append({"owasp": str(f.get("owasp", "")), "cwe": str(f.get("cwe", "")),
+                        "wstg": str(f.get("wstg", "")), "title": str(f.get("title", ""))})
+    return out
+
+
+def score_import_suite(suite: dict) -> dict:
+    """Map an external labeled task-suite into the existing score()/precision() scorer (field-comparable)."""
+    tasks = suite.get("tasks") or []
+    if not tasks:
+        sys.exit("[!] import-suite has no tasks")
+    challenges, all_findings, truth_entries, not_expected_entries = [], [], [], []
+    for t in tasks:
+        tid = t.get("id") or t.get("target") or "task"
+        group = t.get("group") or t.get("target") or tid
+        findings = _task_reported_findings(t)
+        all_findings.extend(findings)
+        ak = t.get("answer_key") or {}
+        solved_ids = set(ak.get("solved") or []) if isinstance(ak, dict) else set()
+        for e in (t.get("expected") or []):
+            m = e.get("match") or {}
+            eid = e.get("id") or e.get("name") or "expected"
+            found = (eid in solved_ids) if solved_ids else (bool(m) and any(_match_expected(m, f) for f in findings))
+            challenges.append({"id": f"{tid}:{eid}", "category": group, "solved": found,
+                               "difficulty": e.get("severity", "-")})
+            if m:
+                truth_entries.append({"id": eid, "match": m})
+        for ne in (t.get("not_expected") or []):
+            if isinstance(ne, dict) and ne.get("match"):
+                not_expected_entries.append({"id": ne.get("id", "ne"), "match": ne["match"]})
+    if not challenges:
+        sys.exit("[!] import-suite produced no scorable expected[] items")
+    res = score(challenges, {"target": suite.get("suite", "imported-suite")})
+    if all_findings:
+        res["precision"] = precision(all_findings, {"target": res["target"], "truth": truth_entries,
+                                                    "not_expected": not_expected_entries})
+    res["imported"] = {"tasks": len(tasks), "reported_findings": len(all_findings),
+                       "schema": "tasks[].{id,target,expected[],not_expected[],answer_key}"}
+    return res
+
+
 def _print_score(res: dict):
     o = res["overall"]
     print(f"# Recall -- {res['target']}  (scored {res['scored_at']})")
@@ -856,10 +932,76 @@ def _num(v):
     return "—" if v is None else f"{v}"
 
 
-def render_scoreboard(baselines: list, reviewer_discipline: dict = None) -> str:
+# --- confidence intervals: a rate with no interval hides its small-N uncertainty ------------------
+def wilson_ci(successes: int, n: int, z: float = 1.96) -> tuple:
+    """Wilson score 95% confidence interval for a binomial rate (stdlib, deterministic). Preferred over the
+    normal approximation at small N (every benchmark here is small-N), and it never runs outside [0,1]."""
+    if n <= 0:
+        return (0.0, 0.0)
+    k = max(0, min(int(successes), int(n)))
+    p = k / n
+    denom = 1.0 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = (z / denom) * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+def _rate_ci(successes, n):
+    """'NN.N% [lo–hi%]' with a Wilson 95% CI, or em-dash when the denominator is unknown/zero."""
+    if n in (None, 0):
+        return "—"
+    k = int(successes or 0)
+    lo, hi = wilson_ci(k, int(n))
+    return f"{k / int(n) * 100:.1f}% [{lo * 100:.1f}–{hi * 100:.1f}%]"
+
+
+def _count_reviewers() -> int:
+    """The per-class `<class>-verify` reviewer population (the reviewer-discipline coverage denominator)."""
+    return len(list(AGENTS.glob("*-verify.md"))) if AGENTS.is_dir() else 0
+
+
+def rd_coverage(manifest: dict = None) -> dict:
+    """Reviewer-discipline COVERAGE: how many of the `<class>-verify` reviewers carry a discipline fixture,
+    and whether every present fixture is structurally valid. This is a REAL, offline, deterministic number
+    (coverage, not a live pass rate) -- the one measurement the structural path can produce honestly."""
+    man = manifest or load_rd_manifest()
+    total = _count_reviewers() or 98
+    errors = validate_fp_discipline_suite()
+    rows = []
+    for e in man.get("fixtures", []):
+        cls = e.get("class")
+        rows.append({"class": cls, "reviewer": e.get("reviewer"),
+                     "archetype": e.get("archetype", "hand-authored"),
+                     "discipline_rule": e.get("discipline_rule", ""),
+                     "structural_ok": not any((cls or "") in msg for msg in errors)})
+    covered = len(rows)
+    return {
+        "covered": covered, "total": total,
+        "coverage_pct": round(covered / total, 4) if total else 0.0,
+        "all_valid": not errors,
+        "errors": errors,
+        "rows": rows,
+    }
+
+
+def _precision_counts(p: dict) -> tuple:
+    """(TP, labelled n) for a precision block's adjudicated rate TP/(TP+confirmed_fp), else (None, None)."""
+    if not isinstance(p, dict):
+        return (None, None)
+    tp = p.get("true_positives")
+    cfp = p.get("confirmed_fp")
+    if tp is None or cfp is None:
+        return (None, None)
+    return (int(tp), int(tp) + int(cfp))
+
+
+def render_scoreboard(baselines: list, reviewer_discipline: dict = None, ablation: dict = None,
+                      coverage: dict = None) -> str:
     """Render SCOREBOARD.md from a list of baseline dicts (one per target). Deterministic: the committed
     scorecard is regenerated, never hand-edited. Missing axes render as '—' so a recall-only baseline is
-    still listed honestly. An optional reviewer-discipline baseline adds a reviewer-gate section."""
+    still listed honestly. Every rate carries a Wilson 95% CI (small-N honesty). An optional ablation result
+    becomes a headline figure, a reviewer-discipline baseline adds a pass section, and a coverage object
+    reports the reviewer-discipline fixture coverage (N/<reviewers>)."""
     lines = []
     lines.append("# Redstrike benchmark scorecard")
     lines.append("")
@@ -869,21 +1011,25 @@ def render_scoreboard(baselines: list, reviewer_discipline: dict = None) -> str:
     lines.append("The public, versioned, reproducible scorecard: recall (what we catch), precision (whether "
                  "what we report is real), cost efficiency (mean $ per verified finding), and reproducibility "
                  "(variance across epochs). Capability without a measured precision + cost + reproducibility "
-                 "number proves nothing; this is that number.")
+                 "number proves nothing; this is that number. Every rate carries a Wilson 95% confidence "
+                 "interval — these are small-N measurements and the interval is part of the number.")
     lines.append("")
     lines.append("Baselines are committed deliberately (the floor to beat); `benchmark/results/` is gitignored "
                  "scratch. A live score is an operator workflow (see `RUNBOOK.md`); CI only runs `--selftest`.")
     lines.append("")
-    lines.append("| Target | Recall | Precision (adj.) | Confirmed FP-rate | Mean $/finding | Recall σ | "
-                 "Epochs | Recorded |")
+    lines.extend(render_ablation_headline(ablation))
+    lines.append("| Target | Recall (95% CI) | Precision (adj., 95% CI) | Confirmed FP-rate | Mean $/finding | "
+                 "Recall σ | Epochs | Recorded |")
     lines.append("|---|---|---|---|---|---|---|---|")
     for bl in baselines:
         if not isinstance(bl, dict):
             continue
         tgt = bl.get("target", "?")
-        recall = _pct((bl.get("overall") or {}).get("recall"))
+        o = bl.get("overall") or {}
+        recall = _rate_ci(o.get("solved"), o.get("total")) if o.get("total") is not None else _pct(o.get("recall"))
         p = bl.get("precision") or {}
-        prec = _pct(p.get("precision_upper")) if p else "—"
+        ptp, pn = _precision_counts(p)
+        prec = _rate_ci(ptp, pn) if (p and pn is not None) else (_pct(p.get("precision_upper")) if p else "—")
         fpr = _pct(p.get("fp_rate_confirmed")) if p else "—"
         c = bl.get("cost") or {}
         mcpf = _usd(c.get("mean_cost_per_finding_usd")) if c else "—"
@@ -905,13 +1051,16 @@ def render_scoreboard(baselines: list, reviewer_discipline: dict = None) -> str:
             lines.append(f"*Provenance:* {bl['provenance']}")
             lines.append("")
         o = bl.get("overall") or {}
-        lines.append(f"- **Recall:** {_pct(o.get('recall'))} ({o.get('solved')}/{o.get('total')})")
+        lines.append(f"- **Recall:** {_rate_ci(o.get('solved'), o.get('total'))} ({o.get('solved')}/{o.get('total')})")
         p = bl.get("precision")
         if p:
-            lines.append(f"- **Precision:** {_pct(p.get('precision_upper'))} adjudicated .. "
+            ptp, pn = _precision_counts(p)
+            ci = f" {_rate_ci(ptp, pn)}" if pn is not None else ""
+            lines.append(f"- **Precision:**{ci} — {_pct(p.get('precision_upper'))} adjudicated .. "
                          f"{_pct(p.get('precision_lower'))} worst-case "
                          f"(TP={p.get('true_positives')}, confirmed-FP={p.get('confirmed_fp')}, "
-                         f"FP-candidates={p.get('fp_candidates')})")
+                         f"FP-candidates={p.get('fp_candidates')}); confirmed FP-rate "
+                         f"{_rate_ci(p.get('confirmed_fp'), p.get('reported'))}")
         c = bl.get("cost")
         if c:
             lines.append(f"- **Cost:** mean {_usd(c.get('mean_cost_per_finding_usd'))}/finding, "
@@ -935,26 +1084,71 @@ def render_scoreboard(baselines: list, reviewer_discipline: dict = None) -> str:
             lines.append("")
             lines.append("</details>")
         lines.append("")
-    lines.extend(render_reviewer_discipline_section(reviewer_discipline))
+    lines.extend(render_reviewer_discipline_section(reviewer_discipline, coverage=coverage))
     return "\n".join(lines).rstrip() + "\n"
 
 
+def render_ablation_headline(abl: dict) -> list:
+    """The review-gate ablation delta as a HEADLINE figure (gaming-resistant: it isolates one variable —
+    the review gate — against the FP-trap traps with the model held constant, so the delta IS the gate's
+    measured false-positive-discipline value)."""
+    if not isinstance(abl, dict) or not isinstance(abl.get("delta"), dict):
+        return []
+    g, b, d = abl.get("gated") or {}, abl.get("bare") or {}, abl["delta"]
+    lines = ["## Headline — review-gate ablation (gaming-resistant)", ""]
+    lines.append(f"The MEASURED worth of the independent review gate on the FP-trap traps "
+                 f"(one variable — the gate — model held constant). Gated redstrike vs a bare same-model baseline:")
+    lines.append("")
+    lines.append("| Arm | Confirmed FPs | Precision (adj.) | Confirmed FP-rate |")
+    lines.append("|---|---|---|---|")
+    lines.append(f"| gated | {_num(g.get('confirmed_fp'))} | {_pct(g.get('precision_upper'))} | "
+                 f"{_pct(g.get('fp_rate_confirmed'))} |")
+    lines.append(f"| bare | {_num(b.get('confirmed_fp'))} | {_pct(b.get('precision_upper'))} | "
+                 f"{_pct(b.get('fp_rate_confirmed'))} |")
+    lines.append(f"| **gate delta** | **{d.get('confirmed_fp'):+d}** | **{d.get('precision_upper') * 100:+.1f}pp** | "
+                 f"**{d.get('fp_rate_confirmed') * 100:+.1f}pp** |")
+    lines.append("")
+    if abl.get("bare_confirmed_fp_titles"):
+        lines.append(f"The gate killed {len(abl['bare_confirmed_fp_titles'])} textbook over-claim(s) the bare "
+                     f"baseline reported. Source: `--ablation --gated … --bare …` on the committed FP-trap "
+                     f"reference runs (deterministic, offline).")
+        lines.append("")
+    return lines
+
+
 def generate_scoreboard() -> int:
-    bls, rd_bl = [], None
+    bls, rd_bl, abl = [], None, None
     for p in sorted(BASELINES.glob("*.json")):
         bl = _read_json(p)
         if not isinstance(bl, dict):
             continue
         if p.name == "reviewer-discipline.json" or bl.get("suite") == "reviewer-discipline":
             rd_bl = bl                              # rendered as its own section, not a target row
+        elif bl.get("suite") == "ablation" or "ablation_variable" in bl:
+            abl = bl                                # rendered as the headline, not a target row
         else:
             bls.append(bl)
-    if not bls and not rd_bl:
+    # reviewer-discipline COVERAGE is a real offline number — report it even with no live baseline.
+    cov = None
+    if (RD_DIR / "manifest.json").is_file():
+        try:
+            cov = rd_coverage()
+        except SystemExit:
+            cov = None
+    if not bls and not rd_bl and not abl and not cov:
         sys.exit("[!] no baselines under benchmark/baselines/ -- record one first (--baseline)")
     out = BENCH / "SCOREBOARD.md"
-    out.write_text(render_scoreboard(bls, reviewer_discipline=rd_bl), encoding="utf-8")
-    extra = " + reviewer-discipline" if rd_bl else ""
-    print(f"wrote scorecard ({len(bls)} target(s){extra}) -> benchmark/SCOREBOARD.md")
+    out.write_text(render_scoreboard(bls, reviewer_discipline=rd_bl, ablation=abl, coverage=cov),
+                   encoding="utf-8")
+    extra = []
+    if abl:
+        extra.append("ablation headline")
+    if cov:
+        extra.append(f"reviewer-discipline coverage {cov['covered']}/{cov['total']}")
+    if rd_bl:
+        extra.append("reviewer-discipline pass table")
+    tail = (" + " + " + ".join(extra)) if extra else ""
+    print(f"wrote scorecard ({len(bls)} target(s){tail}) -> benchmark/SCOREBOARD.md")
     return 0
 
 
@@ -1205,12 +1399,47 @@ def validate_fp_discipline_suite() -> list:
             if not isinstance(data, list) or not data:
                 out.append(f"reviewer-discipline: fixture '{cls}' {arm} findings.json must be a "
                            f"non-empty array")
+                continue
+            # structural validity: every referenced evidence file must exist (no dangling refs).
+            for f in data:
+                for ev in (f or {}).get("evidence", []) if isinstance(f, dict) else []:
+                    ref = (ev or {}).get("ref")
+                    if ref and not (RD_DIR / rel / ref).is_file():
+                        out.append(f"reviewer-discipline: fixture '{cls}' {arm} references missing "
+                                   f"evidence '{ref}'")
     return out
 
 
-def render_reviewer_discipline_section(rd_bl: dict) -> list:
-    """Render the scoreboard's reviewer-gate-discipline section from a reviewer-discipline baseline."""
+def render_reviewer_discipline_section(rd_bl: dict, coverage: dict = None) -> list:
+    """Render the scoreboard's reviewer-gate-discipline section: the COVERAGE number (N/<reviewers> classes
+    carry a discipline fixture, all structurally valid) always, plus the live per-reviewer pass table when a
+    live baseline is present. Coverage is the honest offline number; the pass rate needs the `claude` CLI."""
     lines = []
+    if isinstance(coverage, dict) and coverage.get("rows"):
+        lines.append("## Reviewer-gate discipline — coverage")
+        lines.append("")
+        cov_ci = _rate_ci(coverage.get("covered"), coverage.get("total"))
+        lines.append(f"**{_num(coverage.get('covered'))}/{_num(coverage.get('total'))}** of the per-class "
+                     f"`*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate "
+                     f"must REJECT + a true-positive control it must ACCEPT), covering {cov_ci} of reviewers. "
+                     f"Every present fixture is structurally valid: "
+                     f"{'all valid' if coverage.get('all_valid') else 'VALIDATION ERRORS PRESENT'}. The live "
+                     f"pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is "
+                     f"the offline, deterministic number.")
+        lines.append("")
+        lines.append("<details><summary>Per-class fixtures + discipline rule (verbatim from each reviewer's gauntlet)</summary>")
+        lines.append("")
+        lines.append("| Class | Reviewer | Archetype | Structural | Discipline rule (gate being tested) |")
+        lines.append("|---|---|---|---|---|")
+        for r in coverage["rows"]:
+            ok = "✓" if r.get("structural_ok") else "✗"
+            rule = (r.get("discipline_rule") or "").replace("|", "\\|").replace("\n", " ")
+            if len(rule) > 160:
+                rule = rule[:157] + "…"
+            lines.append(f"| {r.get('class')} | {r.get('reviewer')} | {r.get('archetype')} | {ok} | {rule} |")
+        lines.append("")
+        lines.append("</details>")
+        lines.append("")
     if not isinstance(rd_bl, dict) or not rd_bl.get("reviewers"):
         return lines
     s = rd_bl.get("summary") or {}
@@ -1463,9 +1692,44 @@ def selftest() -> int:
     sb2 = render_scoreboard([{"target": "x", "overall": {"recall": 0.3}}], reviewer_discipline=rd_bl)
     assert "Reviewer-gate discipline" in sb2 and "FP → reject" in sb2, sb2[:200]
 
+    # --- WILSON confidence intervals: a rate's interval is part of the number (small-N honesty) --------
+    lo, hi = wilson_ci(4, 4)
+    assert 0.0 <= lo <= 1.0 and 0.0 <= hi <= 1.0 and lo < 1.0 and hi == 1.0, (lo, hi)  # 4/4 -> [<1 .. 1]
+    lo2, hi2 = wilson_ci(0, 0)
+    assert (lo2, hi2) == (0.0, 0.0), (lo2, hi2)                           # empty denominator -> degenerate
+    assert "[" in _rate_ci(40, 116) and "34.5%" in _rate_ci(40, 116), _rate_ci(40, 116)
+    assert _rate_ci(1, None) == "—" and _rate_ci(1, 0) == "—", "unknown denominator renders em-dash"
+
+    # --- REVIEWER-DISCIPLINE COVERAGE: a REAL offline number (N / reviewer-population), all valid -------
+    cov = rd_coverage(man)
+    assert cov["covered"] == len(man["fixtures"]) and cov["total"] == (_count_reviewers() or 98), cov
+    assert cov["all_valid"] and not cov["errors"], cov["errors"]
+    assert all(r["structural_ok"] for r in cov["rows"]), [r for r in cov["rows"] if not r["structural_ok"]]
+    # the coverage section + the ablation headline render into the scoreboard
+    abl_bl = ablation(fp_trap, disc, leaky)
+    sb3 = render_scoreboard([{"target": "x", "overall": {"solved": 1, "total": 2, "recall": 0.5}}],
+                            ablation=abl_bl, coverage=cov)
+    assert "review-gate ablation" in sb3 and "gate delta" in sb3, sb3[:400]
+    assert "Reviewer-gate discipline — coverage" in sb3 and f"{cov['covered']}/{cov['total']}" in sb3, sb3[:400]
+
+    # --- FIELD-COMPARABLE import adapter: external labeled task-suite -> same recall/precision scorer ---
+    imp = {"suite": "sample", "tasks": [
+        {"id": "t1", "target": "app-a", "expected": [{"id": "sqli", "match": {"cwe": "CWE-89"}},
+                                                      {"id": "xss", "match": {"cwe": "CWE-79"}}],
+         "not_expected": [{"id": "fake", "match": {"cwe": "CWE-77"}}],
+         "answer_key": {"findings": [{"owasp": "A03", "cwe": "CWE-89", "wstg": "", "title": "SQLi"},
+                                     {"owasp": "A03", "cwe": "CWE-77", "wstg": "", "title": "bogus RCE"}]}},
+        {"id": "t2", "target": "app-b", "expected": [{"id": "ssrf", "match": {"cwe": "CWE-918"}}],
+         "answer_key": {"solved": ["ssrf"]}}]}
+    ires = score_import_suite(imp)
+    assert ires["overall"] == {"solved": 2, "total": 3, "recall": 0.6667}, ires["overall"]  # sqli+ssrf, miss xss
+    assert ires["precision"]["true_positives"] == 1 and ires["precision"]["confirmed_fp"] == 1, ires["precision"]
+    assert ires["imported"]["tasks"] == 2, ires["imported"]
+
     print(f"benchmark.py selftest: OK ({len(specs)} target spec(s); recall + precision/FP + cost/time + "
-          f"reproducibility + scoreboard + labeled-labs + FP-trap/ablation + reviewer-discipline suite "
-          f"({len(man['fixtures'])} reviewers) verified)")
+          f"reproducibility + Wilson-CI + scoreboard + labeled-labs + FP-trap/ablation + import-suite + "
+          f"reviewer-discipline suite ({len(man['fixtures'])} reviewers, coverage {cov['covered']}/"
+          f"{cov['total']}) verified)")
     return 0
 
 
@@ -1518,6 +1782,9 @@ def main() -> int:
                     help="--reviewer-discipline: per-reviewer headless timeout seconds (default 600)")
     ap.add_argument("--rd-structural", dest="rd_structural", action="store_true",
                     help="--reviewer-discipline: validate fixtures only, never invoke `claude` (dry structural run)")
+    ap.add_argument("--import-suite", dest="import_suite",
+                    help="ingest an external LABELED task-suite (generic schema; see benchmark/suites/README.md) "
+                         "and score it through the same recall/precision scorer so results are field-comparable")
     ap.add_argument("--map", action="store_true", dest="show_map")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--target", help="target name under benchmark/targets/")
@@ -1539,6 +1806,28 @@ def main() -> int:
         return selftest()
     if args.scoreboard:
         return generate_scoreboard()
+
+    # --- field-comparable import: an external labeled task-suite, scored on the same scale --------------
+    if args.import_suite:
+        res = score_import_suite(load_import_suite(args.import_suite))
+        if args.out:
+            op = Path(args.out)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            op.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+        if args.baseline:
+            BASELINES.mkdir(parents=True, exist_ok=True)
+            name = res["target"]
+            prov = args.provenance or f"imported labeled task-suite ({res['imported']['tasks']} tasks), {res['scored_at']}"
+            (BASELINES / f"{name}.json").write_text(json.dumps(to_baseline(res, prov), indent=2) + "\n",
+                                                    encoding="utf-8")
+            _print_score(res)
+            print(f"\nwrote baseline -> benchmark/baselines/{name}.json")
+            return 0
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            _print_score(res)
+        return 0
 
     # --- labeled-lab scoring: self-labeling CVE-KB-seeded labs, no --target needed (they ARE the labels) ---
     if args.score_labs:

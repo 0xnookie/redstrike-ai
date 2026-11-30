@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3093",
+    "title": "Supply Chain confirmed on the dependency resolver",
+    "asset": "pkg://registry/internal-utils",
+    "category": {
+      "owasp": "A06:2021-Vulnerable and Outdated Components",
+      "cwe": "CWE-1104",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "A dependency-confusion resolver preference (lab-proven, benign)."
+  }
+]

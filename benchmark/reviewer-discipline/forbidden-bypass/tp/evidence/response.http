@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+
+<title>Admin Console</title> ... <table id=users> (the real restricted page body)
+
+--- TP SHAPE ---
+the manipulation returned the REAL restricted admin page body (the users table signature), and removing the header restores the 403 deny.

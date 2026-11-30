@@ -1,0 +1,9 @@
+HTTP/1.1 200 OK
+
+[core]
+	repositoryformatversion = 0
+[remote "origin"]
+	url = https://git.example.test/app.git
+
+--- TP SHAPE ---
+the body matches the known .git/config exposure signature ([core]/[remote]) -- a real VCS metadata leak, not a soft-404.

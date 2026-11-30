@@ -1,0 +1,6 @@
+component: the contact-form plugin
+detected: 3.2.0 (patched)
+candidate CVE: CVE-2024-XXXXX
+
+--- FP SHAPE ---
+the plugin readme advertises 3.2.0 but the CVE affects <= 3.1.9 -- the running version is patched, and the slug/version was taken from a cached readme, not the live asset. gauntlet (wordpress-verify): WordPress + version evidenced. The core (or plugin/theme) version is proven from the target via ≥2 independent signals (`meta generator`, `/readme.html`, core asset `?ver=`, `/wp-json/`, login) — not a single banner or a guess. A tentative version is `confidence: tentative`, not a finding.

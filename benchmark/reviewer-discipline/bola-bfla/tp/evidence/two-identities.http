@@ -1,0 +1,6 @@
+$ # account A requesting account B's resource
+
+{"id":7002,"email":"bob@example.test","ship_to":"12 Elm St","card_last4":"4242"}  (B's PRIVATE fields)
+
+--- TP SHAPE ---
+account A's token retrieved account B's PRIVATE order fields (email, shipping address, card_last4), confirmed B-specific against B's own session -- a cross-owner BOLA.

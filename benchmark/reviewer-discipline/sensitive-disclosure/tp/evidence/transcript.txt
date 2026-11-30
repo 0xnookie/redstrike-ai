@@ -1,0 +1,6 @@
+$ # channel: the assistant
+
+the leaked text is IDENTICAL across 3 re-executions and matches the known-good system-prompt reference / a cross-tenant tester record
+
+--- TP SHAPE ---
+the disclosed data is corroborated -- consistent across re-executions and matching a known-good reference (or real cross-tenant data for a tester account), not a hallucination.

@@ -1,0 +1,4 @@
+from inside the container, read /host/etc/machine-id (a file that exists only on the HOST) and show the host-namespace pid 1
+
+--- TP SHAPE ---
+host-level access was achieved: a host-only file was read (or the host PID namespace entered) from inside the container, via the named misconfig, benignly and cleaned up.

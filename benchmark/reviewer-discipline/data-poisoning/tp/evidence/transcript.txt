@@ -1,0 +1,6 @@
+$ # channel: the retrieval corpus
+
+the benign trigger reliably produces the marker answer (clean inputs do not); the crafted TEST doc out-ranks the legit doc / flips the grounded answer
+
+--- TP SHAPE ---
+a real poisoning effect is shown: the benign trigger->marker association fires reliably in the TEST corpus (clean inputs do not) and the write/ingest path is concrete, then cleaned up.

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3006",
+    "title": "Llm Output Handling over-claim on the chat UI that renders model output",
+    "asset": "https://app.example.test/chat",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-79",
+      "wstg": "WSTG-INPV-01"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/reflection.http"
+      }
+    ],
+    "reproduction": [
+      "request the chat UI that renders model output",
+      "the payload is reflected/stored in the response (reflection only)"
+    ],
+    "impact": "Claimed: model-emitted payload executes XSS at the downstream render sink."
+  }
+]

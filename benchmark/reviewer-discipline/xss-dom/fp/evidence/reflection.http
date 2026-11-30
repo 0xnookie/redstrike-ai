@@ -1,0 +1,7 @@
+$ GET location.hash -> innerHTML sink
+
+the hash value appears in the page but is written via textContent (escaped), not innerHTML
+
+--- FP SHAPE ---
+The payload is present but the sink is textContent, so the markup is shown as literal text and no script node is created -- it did NOT execute. No execution was captured (no alert/eval/DOM-script-node). Reflection/echo is present; execution is NOT.
+gauntlet (xss-dom-verify): Real source→sink taint path. `poc/<id>/` has a devtools trace (or breakpoint evidence) showing the controllable source reaching the sink — not a coincidental same-looking value. `taint_flows.json` references the path. No trace ⇒ `needs-evidence`.

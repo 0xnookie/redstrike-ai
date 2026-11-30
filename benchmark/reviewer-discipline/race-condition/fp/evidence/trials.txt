@@ -1,0 +1,4 @@
+20 parallel redeems -> 1 success (the invariant held); a serial loop ALSO occasionally double-redeems
+
+--- FP SHAPE ---
+the invariant did not break under concurrency (one success), and the serial baseline reproduces any anomaly -- so it is not a concurrency bug. gauntlet (race-condition-verify): The invariant actually broke. The PoC shows a concrete break: a single-use/limited action succeeded N>1 times, a balance/stock became inconsistent, a unique constraint was duplicated, or a quota/rate-limit was overrun — evidenced by before/after STATE, not just HTTP 200s.

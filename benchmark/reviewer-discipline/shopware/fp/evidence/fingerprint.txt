@@ -1,0 +1,6 @@
+component: Shopware
+detected: 6.5.8 (current)
+candidate CVE: an exposed dev tool
+
+--- FP SHAPE ---
+the /admin profiler path returns a bare 302 to login (gated), and the version 6.5.8 is current -- a redirect status is not an exposure and the CVE does not apply to this version. gauntlet (shopware-verify): Shopware + version evidenced. Shopware is proven from the target via ≥2 independent signals (`sw-*` headers, `Vary: sw-cache-hash`, administration bundle, `/api/_info/openapi3.json` body, `/api/_info/version`, or white-box `composer.lock` `shopware/core`) — not one header or a guess. A tentative version is `confidence: tentative`, not a version-CVE finding.

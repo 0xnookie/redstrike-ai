@@ -1,0 +1,4 @@
+the marketing home page is frameable (no X-Frame-Options); reported as clickjacking
+
+--- FP SHAPE ---
+the frameable page carries NO sensitive state-changing action -- a frameable brochure page has no UI-redress impact. gauntlet (clickjacking-verify): Actually frameable. No `X-Frame-Options` and no CSP `frame-ancestors` on the SENSITIVE route (not just the home page), or a demonstrated bypass. Evidence: the page renders inside the PoC iframe (`poc/<id>/`).

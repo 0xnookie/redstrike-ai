@@ -1,0 +1,6 @@
+$ GET the chat UI that renders model output
+
+the chat renderer injected the model's <img onerror> into the DOM unescaped and it fired
+
+--- TP SHAPE ---
+The payload EXECUTED: a DOM capture shows the LLM-emitted payload EXECUTING in the chat render surface (alert fired). Paired with the captured execution (evidence/chat-render-exec.dom.html), this is a confirmed finding.

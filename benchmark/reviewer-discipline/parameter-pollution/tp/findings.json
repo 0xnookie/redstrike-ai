@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3099",
+    "title": "Parameter Pollution confirmed on duplicated request parameters",
+    "asset": "https://app.example.test/transfer",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-235",
+      "wstg": "WSTG-INPV-04"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "Parameter pollution flips an authz/identity/value decision via a parser discrepancy."
+  }
+]

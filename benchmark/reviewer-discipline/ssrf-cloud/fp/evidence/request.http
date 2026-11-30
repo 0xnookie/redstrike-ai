@@ -1,0 +1,8 @@
+$ POST /import url=http://169.254.169.254/latest/meta-data/iam/security-credentials/
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but the fetch reached the metadata host but IMDSv2 required a token, so the response was 401 and NO credentials were returned -- SSRF reachability only, not a credential leak. gauntlet (ssrf-cloud-verify): Metadata reached via the SINK, server-side. The request to `169.254.169.254` / metadata host went through the vulnerable sink from the target's egress — not the tester's own network.

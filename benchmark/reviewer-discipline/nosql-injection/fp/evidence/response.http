@@ -1,0 +1,4 @@
+POST /login {"user":{"$ne":null}} -> 500 (the app-logic rejected the object)
+
+--- FP SHAPE ---
+the operator object triggered a 500 app-logic error -- not a query-behaviour change; a crash is not an authentication bypass. gauntlet (nosql-injection-verify): Query manipulation proven. The PoC shows an injected operator changing query behaviour — e.g. `user[$ne]=x&pass[$ne]=y` authenticated WITHOUT valid creds, or a `$regex`/`$gt` returned data the input shouldn't — not just a 500/error. The behaviour change is the proof.

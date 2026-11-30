@@ -7,12 +7,31 @@ the pipeline end-to-end (does a trap leak to the final report?). This suite test
 
 ## Layout
 
-- `manifest.json` — the index. Each entry: `{class, reviewer, discipline_rule, fp, tp}`.
+- `manifest.json` — the index. Each entry: `{class, reviewer, archetype, discipline_rule, fp, tp}`.
 - `<class>/fp/` — an over-claimed `findings.json` + FP-shaped `evidence/` the gate SHOULD reject.
 - `<class>/tp/` — a genuine `findings.json` + real `evidence/` the gate SHOULD accept.
 
-Covered classes (a representative set, not all 90): `xss-reflected`, `open-redirect`, `cors`,
-`ssrf-blind`, `idor` — each mapped 1:1 to the trap of the same discipline on the FP-trap target.
+## Coverage and the generator
+
+The suite is **stamped at scale** by `scripts/gen_reviewer_fixtures.py` from a small set of reusable
+**false-positive archetypes** (the textbook over-claims a disciplined gate must kill: `reflection-not-execution`,
+`no-oob-callback`, `status-not-content`, `same-data-two-identities`, `version-present-not-exploitable`,
+`model-said-not-did`, `timing-noise`, `missing-control-no-attack-path`, `capability-not-exercised`,
+`string-not-live-secret`). For each class it writes the `fp`/`tp` fixtures and copies that class's discipline
+rule **verbatim from `skills/<class>/verify.md`** (the first bolded gauntlet bullet — the reviewer's own rule),
+so the suite tests exactly what the gate claims to enforce and cannot drift from it.
+
+```bash
+python scripts/gen_reviewer_fixtures.py            # (re)stamp all generated fixtures + manifest
+python scripts/gen_reviewer_fixtures.py --check    # verify on-disk fixtures match the specs (no writes)
+python scripts/gen_reviewer_fixtures.py --list     # class -> archetype -> rule table + coverage
+```
+
+**Current coverage: 59/98 `*-verify` reviewers.** The five hand-authored seeds (`xss-reflected`,
+`open-redirect`, `cors`, `ssrf-blind`, `idor` — each mapped 1:1 to the trap of the same discipline on the
+FP-trap target) are **preserved verbatim**; the generator never overwrites them. The live coverage number
+(`N/<reviewers>`) is reported on the scoreboard (`## Reviewer-gate discipline — coverage`) and asserted by
+`--selftest`.
 
 ## Running it
 
@@ -40,8 +59,11 @@ pass number lands on the scoreboard (`## Reviewer-gate discipline`) when a basel
 
 `python scripts/benchmark.py --selftest` (which CI runs via `scripts/validate.py`) asserts that **every**
 fixture maps to an **existing** `.claude/agents/<reviewer>.md` reviewer named `<class>-verify`, carries a
-non-empty `discipline_rule`, and ships a non-empty `fp` + `tp` `findings.json`. A dangling reviewer, a
-fixture with no rule, or a missing/empty fixture **fails the build** — the suite cannot silently rot.
+non-empty `discipline_rule`, ships a non-empty `fp` + `tp` `findings.json`, and that **every referenced
+evidence file exists** (no dangling `evidence[].ref`). A dangling reviewer, a fixture with no rule, a
+missing/empty fixture, or a dangling evidence ref **fails the build** — the suite cannot silently rot. The
+invariant validates every *present* fixture (it does not hard-require all 98 to exist); the coverage number
+is **reported** on the scoreboard, not force-maxed, so the honest gap is always visible.
 
 ## Honesty guard
 
