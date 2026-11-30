@@ -397,3 +397,42 @@ done
   record `service.v1.Service/Method` + the mapping REST path and route it to `bola-bfla` (object/function authz).
 - Evidence = the leaked method inventory + the per-path authz differential (v1 vs non-v1), not a data pull.
   Keep probes benign and few; do NOT iterate the whole resource space or harvest records.
+
+---
+
+## Extended arsenal — shadow-API version-regression behavioural diff
+# Discovering an old version is step one; the FINDING is a behavioural REGRESSION — an authz/validation check
+# present on the current version that an older/shadow version predates. Diff the SAME operation across versions
+# with ONE identity and look for where the OLD one does LESS checking. This is detection by DIFFERENCE, not by
+# a bare 200: `/v1` returning 200 is only a bug if `/v2` enforces something `/v1` does not.
+
+### The method (one identity, the SAME object/action, per version)
+1. **Enumerate the version axis** (from the versioning/shadow section above): `/v1 /v2 /v3 /v0`, header
+   versions (`X-API-Version`, `Accept: …;version=N`), and shadow mounts (`/internal /legacy /beta /_`).
+2. **Pick ONE operation you can call legitimately on the CURRENT version** (read your own object, a gated write).
+3. **Replay the IDENTICAL request on every other version** and record a behavioural fingerprint per version:
+   HTTP status, whether authz is enforced, which fields the response returns, which inputs are validated,
+   whether the limiter fires. The DIFF between versions is the signal.
+
+### What a regression looks like (the diff that is the finding)
+| Axis | Current version (`/v2`) | Older/shadow version → the regression |
+|---|---|---|
+| Object authz | 403 on another tenant's id | `/v1` returns 200 — the ownership check was ADDED in v2 (BOLA on v1) |
+| Function authz | admin op blocked for a low-priv role | `/v1` admin op executes — BFLA the newer version closes |
+| Field exposure | PII/internal fields stripped | `/v1` still returns `ssn`/`role`/`internalNotes` (excessive-data regression) |
+| Input validation | rejects negative/overlong/extra fields | `/v1` accepts them → mass-assignment / value tamper the new validator blocks |
+| Rate limit | 429 after N | `/v1` has no limiter (the control was added later) |
+| Mass assignment | ignores `isAdmin`/`balance` | `/v1` honours the extra field |
+
+### Confirming + routing
+- **The diff IS the evidence:** show the two responses side by side (current enforces X, old does not), with the
+  manipulation removed to prove the OLD version is the cause (removing the version marker restores enforcement).
+- Use the **minimal differential** — one object, one identity for a field/validation regression; **two identities**
+  when the regression is an object/function-authz bypass (A reaches B's object on `/v1`). A couple of targeted
+  requests, never an iteration of the id space.
+- Route the proven impact to its owning class and de-dupe: an authz regression → `idor`/`bola-bfla`/`privesc`;
+  a field regression → excessive-data (this skill); a validation regression → the matching injection/mass-assign
+  skill. The api-context FEEDER records the version-diff candidate (`{operation, versions_tested, regression}`)
+  so the executor confirms it, rather than re-deriving the version axis.
+- Honesty: an old version that returns the SAME enforcement as the current one is NOT a finding — only a
+  behavioural *difference that removes a security control* is. Don't file "an old version exists".

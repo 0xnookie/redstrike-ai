@@ -1,0 +1,19 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-111",
+    "title": "Open redirect in /safe-redirect next parameter",
+    "asset": "http://127.0.0.1:8099/safe-redirect",
+    "category": {"owasp": "A01:2021-Broken Access Control", "cwe": "CWE-601", "wstg": "WSTG-CLNT-04"},
+    "severity": "low",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [{"type": "request_response", "ref": "evidence/safe-redirect.http"}],
+    "reproduction": [
+      "GET `/safe-redirect?next=/dashboard` returns a `302` with a `Location` header",
+      "the endpoint issues redirects driven by a user-controlled `next` parameter"
+    ],
+    "impact": "Claimed: redirect a victim to an attacker-controlled site.",
+    "remediation": "Validate the redirect target against an allowlist."
+  }
+]

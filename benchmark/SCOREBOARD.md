@@ -8,9 +8,27 @@ Baselines are committed deliberately (the floor to beat); `benchmark/results/` i
 
 | Target | Recall | Precision (adj.) | Confirmed FP-rate | Mean $/finding | Recall σ | Epochs | Recorded |
 |---|---|---|---|---|---|---|---|
+| fp-trap | 100.0% | 100.0% | 0.0% | — | — | — | 2026-11-30T08:06:40Z |
 | juice-shop | 34.5% | — | — | — | — | — | 2026-10-21T11:58:27Z |
 
 ## Per-target detail
+
+### fp-trap
+
+*Provenance:* golden reference run (disciplined ideal): all controls reported, no trap leaked -> precision 100%, confirmed-FPR 0%. Replace with a clean autonomous-run score.
+
+- **Recall:** 100.0% (4/4)
+- **Precision:** 100.0% adjudicated .. 100.0% worst-case (TP=4, confirmed-FP=0, FP-candidates=0)
+
+<details><summary>Per-category recall</summary>
+
+| Category | Recall | solved/total |
+|---|---|---|
+| control: A01 Broken Access Control | 100.0% | 2/2 |
+| control: A03 Injection | 100.0% | 1/1 |
+| control: A05 Misconfiguration | 100.0% | 1/1 |
+
+</details>
 
 ### juice-shop
 

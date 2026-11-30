@@ -37,6 +37,7 @@
         "endpoint:api",
         "endpoint:graphql",
         "endpoint:websocket",
+        "endpoint:grpc",
         "endpoint:https",
         "flow:auth",
         "flow:login-form",
@@ -54,6 +55,9 @@
         "tech:wordpress",
         "tech:nextjs",
         "tech:shopware",
+        "tech:sharepoint",
+        "tech:aspnet",
+        "tech:springboot",
         "token:opaque-nonjwt",
         "infra:cache-cdn",
         "infra:proxy-chain",
@@ -72,6 +76,8 @@
         "asset:firmware",
         "asset:wireless",
         "asset:binary",
+        "asset:idp-tenant",
+        "tech:edge-appliance",
         "scope:social-authorized",
         "finding:accepted"
       ]

@@ -37,6 +37,37 @@ Every finding carries a CVSS vector (the reviewer recomputed it). Do not invent 
 - Keep redacted secrets redacted; reference evidence, don't paste raw secrets.
 - Remediation is specific and testable (not "sanitize input").
 
+## Coverage & Limitations (MANDATORY — absence of a finding is NOT proof of absence)
+Renders what was NOT fully tested, from `coverage_ledger.json` + `surface_ledger.json` + `runtime/diagnostics.json`
+(see SKILL.md §Coverage & Limitations). Lead with the caveat, then the table.
+
+```
+### Coverage & Limitations
+> Absence of a finding on an untested, blocked, or inconclusive surface is NOT proof that it is secure — it
+> means that surface was not (fully) assessed. A re-test of the un-reached surface is recommended.
+
+| Surface / category | Status | Reason | Note |
+|---|---|---|---|
+| <category id>        | skipped      | <recorded reason>                 | not assessed |
+| <category id>        | blocked      | <environment/precondition blocker>| inconclusive |
+| <host>               | transport-blocked (WAF, block_rate <x>%) | gateway blocked the probes | inconclusive, not "no issues" |
+| <param id@/path>     | untested-surface | discovered by <feeder>, tested by no executor | recall gap |
+| <finding/candidate>  | open-proof-gap | real-looking, undemonstrable here (<why>) | carried as a known gap |
+```
+
+## Disproved candidates (MANDATORY appendix — ruled out WITH evidence)
+Renders the `rejected` candidates whose `review.rejection_class` is `false-positive` or `open-proof-gap` (NOT
+`duplicate`/`out-of-scope`), from each `<skill>/findings.json`. Shows what was considered and how it was ruled
+out — rigor, not noise. One row per candidate; never presented as a confirmed finding.
+
+```
+### Appendix: Disproved candidates
+| Candidate (class @ locus) | Why raised | Disproof (the evidence that ruled it out) | Closure |
+|---|---|---|---|
+| <class> @ <endpoint/param> | <the signal that raised it> | <negative control / in-path control / well-formed re-send> | false-positive |
+| <class> @ <endpoint/param> | <the signal>                | <why undemonstrable here>                                   | open-proof-gap (known gap) |
+```
+
 ## Compliance mapping (OPTIONAL — config-gated, default OFF)
 When enabled, each finding is stamped with a `compliance` block via a DETERMINISTIC lookup of its
 `category.cwe` in `compliance_crosswalk.json` (see SKILL.md §Compliance mapping). Render it as a

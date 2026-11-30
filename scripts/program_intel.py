@@ -5,12 +5,24 @@ WHY THIS EXISTS
   Redstrike's bug-bounty mission (skills/bug-bounty) currently HAND-PARSES a program's
   scope + rules into scope.yaml and de-dupes submissions against nothing structured. This
   module is the missing feeder: given a platform + a program handle it pulls the program's
-  SCOPE (in/out-of-scope assets), its POLICY (bounty/rules), and its disclosed-report
-  HISTORY, and emits three artifacts into the engagement dir:
+  PUBLIC SCOPE (in/out-of-scope assets), its POLICY (bounty/rules), and its disclosed-report
+  HISTORY, and emits these artifacts into the engagement dir:
 
-    <eng>/program_scope.json   structured scope + policy (the canonical intel record)
+    <eng>/program_scope.json   structured scope + policy + manual-review bucket (canonical record)
     <eng>/scope.yaml           MERGED in/out-of-scope targets (operator-owned keys kept)
     <eng>/hacktivity.md        a duplicate-reference list of disclosed reports
+    <eng>/precedent.json       the READ-ONLY de-dup oracle (disclosed reports) the submission path reads
+    <eng>/program_review.md    the operator action list: manual-review assets + extracted conduct rules
+
+SCOPE DISCIPLINES (why a scope importer can't silently broaden the authorized surface)
+  The named-platform adapters classify every candidate in-scope asset:
+    * ANCHORED EXACT HOST — a clean, fully-qualified host is admitted as an EXACT entry (a bare
+      host in scope.yaml is matched host==pattern by the gate, i.e. `^host$`; it never silently
+      admits a subdomain).
+    * NEEDS MANUAL REVIEW — a WILDCARD (`*.x`) or a non-host asset (mobile app / source repo /
+      hardware / ambiguous) is NEVER auto-admitted; it lands in a review bucket for the operator.
+  Policy prose is mined into conduct rules (rate limit + forbidden actions) for the operator to
+  fold into scope.yaml `rules:` (which stays operator-owned — the merge never edits it).
 
 WHERE IT RUNS (and why that preserves --strict-mcp-config)
   Fetching from a live platform is an OUTWARD-FACING OPERATOR ACTION, run at SCOPE-SETUP
@@ -33,11 +45,15 @@ SAFETY INVARIANTS
   * Stdlib only (urllib for the operator-run fetch). Provider HTTP is injectable, so TESTS
     MOCK every response and make NO live network call.
 
-The provider seam (`Provider` ABC + one concrete `GenericJsonProvider`) proves the shape;
-named platforms (HackerOne / Bugcrowd / Intigriti) are documented stubs — a platform name is
-the operator's engagement surface, like a target URL, so naming it is fine.
+PROVIDERS
+  `GenericJsonProvider` maps operator-supplied JSON endpoints. The named read-only adapters
+  (HackerOne / Bugcrowd / Intigriti / YesWeHack) translate that platform's PUBLIC program document
+  (keyless) into the dataclasses, applying the disciplines above. Each reads ONE document — fetched
+  from the platform's public URL built from the handle, or (preferred) a LOCAL `--source` dump the
+  operator downloaded out-of-band — via a plain GET. A platform name is the operator's engagement
+  surface, like a target URL, so naming it is fine.
 
-CLI:  python scripts/program_intel.py <platform> <handle> --engagement <dir> [--scope-url ...]
+CLI:  python scripts/program_intel.py <platform> <handle> --engagement <dir> [--source <file|url>]
 Selftest:  python scripts/program_intel.py --selftest
 """
 from __future__ import annotations
@@ -99,25 +115,188 @@ def _bucket_for(identifier: str, asset_type: Optional[str]) -> str:
     return "domains"
 
 
+# --------------------------------------------------------------------------- scope disciplines
+# Two dispositions a fetched asset can take. The named-platform adapters classify every candidate
+# in-scope asset into one of these; the GENERIC provider (operator-supplied JSON) is trusted as-is.
+DISPOSITION_ADMIT = "admit"      # a clean exact host/url/cidr — safe to auto-admit into in_scope
+DISPOSITION_REVIEW = "review"    # a wildcard / non-host / ambiguous asset — NEVER auto-admit
+
+# asset_type tokens that are NEVER a plain web host/url/cidr (a mobile app id, source repo, hardware,
+# a smart contract, …). An asset carrying one of these is routed to the manual-review bucket so it is
+# never silently admitted as a web target — it belongs to a different skill/surface.
+_REVIEW_ASSET_TOKENS = (
+    "source", "code", "repo", "other", "mobile", "android", "ios", "play", "apple", "appstore",
+    "app_store", "testflight", "apk", "ipa", "binary", "executable", "download", "desktop",
+    "hardware", "device", "iot", "firmware", "smart_contract", "contract", "model", "package",
+)
+# asset_type tokens that DO denote a web host/url/cidr (so a label like "web_application" wins over a
+# stray "application" match, and "api"/"domain"/"wildcard" are recognised as host-ish).
+_HOSTISH_ASSET_TOKENS = (
+    "url", "uri", "domain", "wildcard", "api", "endpoint", "website", "web", "cidr", "ip",
+    "ip_range", "ip_address", "host", "subdomain",
+)
+
+
+def _is_wildcard(identifier) -> bool:
+    """A scope entry that would match more than one exact host (any `*`)."""
+    return "*" in (identifier or "")
+
+
+def scope_disposition(identifier: str, asset_type: Optional[str] = None):
+    """Classify a candidate IN-SCOPE asset into (disposition, reason).
+
+    The ported discipline (fail-safe scope ingestion):
+      * ANCHORED-EXACT-HOST — a clean, fully-qualified host is admitted as an EXACT entry. In
+        redstrike's scope model a bare host in scope.yaml matches ONLY itself (the gate uses
+        host == pattern), i.e. it is already `^host$`-anchored and never silently admits a
+        subdomain. So an exact host is safe to auto-admit.
+      * NEEDS-MANUAL-REVIEW — a WILDCARD (`*.x`) would broaden scope to every subdomain, and a
+        non-host asset (mobile app, source repo, hardware, …) or an otherwise ambiguous identifier
+        is not a web target at all. These are NEVER auto-admitted; they go to the review bucket for
+        an operator to confirm and place by hand.
+    """
+    ident = (identifier or "").strip()
+    at = (asset_type or "").strip().lower()
+    if not ident:
+        return DISPOSITION_REVIEW, "empty identifier"
+    if _is_wildcard(ident):
+        return (DISPOSITION_REVIEW,
+                "wildcard entry — would admit every subdomain; confirm the authorized breadth "
+                "before adding it to in_scope")
+    if at and any(tok in at for tok in _REVIEW_ASSET_TOKENS) and \
+            not any(tok in at for tok in _HOSTISH_ASSET_TOKENS):
+        return (DISPOSITION_REVIEW,
+                f"asset_type {asset_type!r} is not a web host/url/cidr — route to the owning skill")
+    bucket = _bucket_for(ident, asset_type)
+    if bucket == "domains":
+        host = ident.rstrip(".")
+        if " " in host or "/" in host:
+            return DISPOSITION_REVIEW, "identifier is not a clean host (contains a space or path)"
+        if "." not in host:
+            return DISPOSITION_REVIEW, "single-label / non-FQDN identifier — ambiguous"
+    return DISPOSITION_ADMIT, ""
+
+
+# --------------------------------------------------------------------------- policy -> conduct rules
+# Phrase families in a program's policy prose -> a normalized conduct-rule token. The extraction is
+# conservative + additive: a rule we DON'T recognise simply isn't emitted (fail-safe), so a surfaced
+# rule is always something the policy text actually said.
+_CONDUCT_PHRASES = (
+    (("denial of service", "denial-of-service", " dos ", "ddos", "resource exhaustion"), "no_dos"),
+    (("automated scan", "automatic scan", "automated tool", "scanner", "brute force", "brute-force",
+      "bruteforce", "mass automated", "aggressive scan"), "no_automated_scanning"),
+    (("social engineering", "phishing", "vishing", "smishing", "pretexting"), "no_social_engineering"),
+    (("physical attack", "physical access", "physical security", "tailgating"), "no_physical"),
+    (("spam", "mass mail", "unsolicited mail"), "no_spam"),
+    (("exfiltrat", "mass download", "download data", "data destruction", "delete data",
+      "modify data", "data manipulation"), "no_data_tampering_or_exfiltration"),
+    (("other users", "another user", "pivot", "lateral movement", "access accounts you do not own"),
+     "no_pivoting_to_other_users"),
+    (("do not disrupt", "no disruption", "degrade service", "service availability"), "no_service_disruption"),
+)
+# "N requests per second", "N req/s", "rate limit of N", "N rps", "max N requests/second".
+_RPS_RE = re.compile(
+    r"(\d{1,5})\s*(?:requests?|reqs?|calls?)?\s*(?:/|per|a)\s*(second|sec|s)\b", re.IGNORECASE)
+_RPM_RE = re.compile(
+    r"(\d{1,6})\s*(?:requests?|reqs?|calls?)?\s*(?:/|per|a)\s*(minute|min|m)\b", re.IGNORECASE)
+_RATE_LIMIT_RE = re.compile(r"rate[\s-]*limit(?:ed)?\s*(?:of|to|:)?\s*(\d{1,5})", re.IGNORECASE)
+
+
+def _extract_rate_limit(text: str) -> Optional[int]:
+    """A requests-per-second ceiling parsed from policy prose, or None. 'per minute' is converted to a
+    (floor-1) rps so the operator inherits a conservative cap."""
+    t = text or ""
+    m = _RPS_RE.search(t)
+    if m:
+        try:
+            return max(1, int(m.group(1)))
+        except ValueError:
+            pass
+    m = _RATE_LIMIT_RE.search(t)
+    if m:
+        try:
+            return max(1, int(m.group(1)))
+        except ValueError:
+            pass
+    m = _RPM_RE.search(t)
+    if m:
+        try:
+            return max(1, int(m.group(1)) // 60) or 1
+        except ValueError:
+            pass
+    return None
+
+
+def derive_conduct_rules(text: str, extra=None):
+    """Return (conduct_rules, rate_limit_rps) extracted from a program's policy prose.
+
+    conduct_rules is an ordered, de-duplicated list of normalized tokens (e.g. 'no_dos',
+    'no_automated_scanning', 'rate_limit_rps:5'); rate_limit_rps is the parsed numeric cap or None.
+    `extra` folds in any already-structured disallowed tokens the platform JSON carried.
+    """
+    raw = (text or "").lower()
+    # Normalize punctuation to spaces (and pad) so a space-anchored needle like " dos " still matches
+    # "no DoS." — phrase matching runs on this; rate-limit parsing keeps the raw text ("/" / "per").
+    t = " " + re.sub(r"[^a-z0-9]+", " ", raw) + " "
+    rules: List[str] = []
+
+    def _add(tok: str) -> None:
+        if tok and tok not in rules:
+            rules.append(tok)
+
+    for x in (extra or []):
+        s = str(x).strip().lower().replace(" ", "_").replace("-", "_")
+        if s:
+            _add(s if s.startswith("no_") else "no_" + s)
+    for needles, token in _CONDUCT_PHRASES:
+        if any(n in t for n in needles):
+            _add(token)
+    rps = _extract_rate_limit(raw)
+    if rps is not None:
+        _add(f"rate_limit_rps:{rps}")
+    return rules, rps
+
+
 @dataclass
 class ScopeTarget:
-    """One in/out-of-scope asset. `bucket` is derived from asset_type/identifier if omitted."""
+    """One in/out-of-scope asset. `bucket` is derived from asset_type/identifier if omitted.
+
+    `disposition` records the scope-discipline verdict (admit vs needs-manual-review) the named
+    adapters stamp; `review_reason` explains a review verdict. The generic/operator path leaves
+    disposition at the default 'admit'.
+    """
     identifier: str
     asset_type: str = ""
     bucket: str = ""
     eligible_for_submission: bool = True
     eligible_for_bounty: bool = True
     instruction: str = ""
+    disposition: str = DISPOSITION_ADMIT
+    review_reason: str = ""
 
     def __post_init__(self) -> None:
         if not self.bucket:
             self.bucket = _bucket_for(self.identifier, self.asset_type)
+
+    @property
+    def match(self) -> str:
+        """How this entry matches: 'wildcard' (admits subdomains), 'exact' (anchored `^host$`),
+        'url' or 'cidr'. An exact host is anchored by the gate — it never admits a subdomain."""
+        if self.bucket == "cidrs":
+            return "cidr"
+        if self.bucket == "urls":
+            return "url"
+        return "wildcard" if _is_wildcard(self.identifier) else "exact"
 
     def to_dict(self) -> dict:
         return {
             "identifier": self.identifier,
             "asset_type": self.asset_type,
             "bucket": self.bucket,
+            "match": self.match,
+            "anchored": self.match == "exact",
+            "disposition": self.disposition,
+            "review_reason": self.review_reason,
             "eligible_for_submission": self.eligible_for_submission,
             "eligible_for_bounty": self.eligible_for_bounty,
             "instruction": self.instruction,
@@ -126,12 +305,18 @@ class ScopeTarget:
 
 @dataclass
 class ProgramScope:
-    """A program's in/out-of-scope asset lists + the fail-closed scope_mode sentinel."""
+    """A program's in/out-of-scope asset lists + the fail-closed scope_mode sentinel.
+
+    `needs_review` is the manual-review bucket: wildcard / non-host / ambiguous assets that are
+    NEVER auto-admitted into in_scope. They are recorded for the operator to confirm and place by
+    hand, so a scope importer can never silently broaden the authorized surface.
+    """
     platform: str
     handle: str
     name: str = ""
     in_scope: List[ScopeTarget] = field(default_factory=list)
     out_of_scope: List[ScopeTarget] = field(default_factory=list)
+    needs_review: List[ScopeTarget] = field(default_factory=list)
     scope_mode: str = SCOPE_MODE_FETCHED
     placeholder_reason: str = ""
 
@@ -140,9 +325,15 @@ class ProgramScope:
         return self.scope_mode == SCOPE_MODE_PLACEHOLDER
 
     @classmethod
-    def placeholder(cls, platform: str, handle: str, reason: str) -> "ProgramScope":
-        """A fail-closed sentinel: fetch failed/empty, so NOTHING is authoritative here."""
-        return cls(platform=platform, handle=handle, scope_mode=SCOPE_MODE_PLACEHOLDER,
+    def placeholder(cls, platform: str, handle: str, reason: str, *, name: str = "",
+                    out_of_scope: Optional[List[ScopeTarget]] = None,
+                    needs_review: Optional[List[ScopeTarget]] = None) -> "ProgramScope":
+        """A fail-closed sentinel: fetch failed, or produced NOTHING auto-admissible. in_scope is
+        empty by construction (nothing is admitted), but any parsed out_of_scope / needs_review is
+        retained for the written record so the operator still sees what was found."""
+        return cls(platform=platform, handle=handle, name=name,
+                   out_of_scope=list(out_of_scope or []), needs_review=list(needs_review or []),
+                   scope_mode=SCOPE_MODE_PLACEHOLDER,
                    placeholder_reason=reason or "scope fetch failed or returned empty")
 
     def buckets(self, targets: List[ScopeTarget]) -> dict:
@@ -152,7 +343,8 @@ class ProgramScope:
             out.setdefault(t.bucket, out["domains"]).append(t.identifier)
         return {k: _dedup(v) for k, v in out.items()}
 
-    def to_dict(self, policy: Optional["ProgramPolicy"] = None, hacktivity_count: int = 0) -> dict:
+    def to_dict(self, policy: Optional["ProgramPolicy"] = None, hacktivity_count: int = 0,
+                disclosed_reports: Optional[List[dict]] = None) -> dict:
         return {
             "version": 1,
             "platform": self.platform,
@@ -164,8 +356,11 @@ class ProgramScope:
             "source": "program-intel feeder (offline, operator-run; engine never fetches)",
             "in_scope": [t.to_dict() for t in self.in_scope],
             "out_of_scope": [t.to_dict() for t in self.out_of_scope],
+            "needs_review": [t.to_dict() for t in self.needs_review],
+            "needs_review_count": len(self.needs_review),
             "policy": policy.to_dict() if policy else None,
             "hacktivity_count": hacktivity_count,
+            "disclosed_reports": list(disclosed_reports or []),
         }
 
 
@@ -179,6 +374,8 @@ class ProgramPolicy:
     disallowed: List[str] = field(default_factory=list)   # e.g. ["no_dos", "no_automated_scanning"]
     safe_harbor: bool = False
     notes: str = ""
+    rate_limit_rps: Optional[int] = None                  # a parsed requests/second ceiling, if any
+    conduct_rules: List[str] = field(default_factory=list)  # normalized tokens extracted from policy
 
     def to_dict(self) -> dict:
         return {
@@ -187,6 +384,8 @@ class ProgramPolicy:
             "disallowed": list(self.disallowed),
             "safe_harbor": self.safe_harbor,
             "notes": self.notes,
+            "rate_limit_rps": self.rate_limit_rps,
+            "conduct_rules": list(self.conduct_rules),
         }
 
 
@@ -232,6 +431,7 @@ def scope_to_yaml(scope: ProgramScope) -> str:
     out = scope.buckets(scope.out_of_scope)
     lines = [
         f"# program scope for {scope.platform}:{scope.handle} (scope_mode: fetched)",
+        "# in_scope domains are EXACT hosts (anchored ^host$ — a bare host never admits a subdomain).",
         "scope_mode: fetched",
         "in_scope:",
         f"  domains:{_yaml_list(ins['domains'], '    ')}",
@@ -242,6 +442,12 @@ def scope_to_yaml(scope: ProgramScope) -> str:
         f"  cidrs:{_yaml_list(out['cidrs'], '    ')}",
         f"  urls:{_yaml_list(out['urls'], '    ')}",
     ]
+    if scope.needs_review:
+        lines.append("# needs_manual_review — NOT auto-admitted (wildcard/non-host/ambiguous). An")
+        lines.append("# operator must confirm each is authorized before moving it into in_scope:")
+        for t in scope.needs_review:
+            reason = t.review_reason or "manual review"
+            lines.append(f'#   - "{t.identifier}"  ({reason})')
     return "\n".join(lines) + "\n"
 
 
@@ -268,11 +474,20 @@ def scope_to_markdown(scope: ProgramScope) -> str:
                      f"{'yes' if t.eligible_for_submission else 'no'} | {t.instruction} |")
         return "\n".join(r) + "\n"
 
-    return (
+    body = (
         f"{head}\n\n(scope_mode: fetched)\n\n"
         f"## In scope ({len(scope.in_scope)})\n\n{_rows(scope.in_scope)}\n"
         f"## Out of scope ({len(scope.out_of_scope)})\n\n{_rows(scope.out_of_scope)}"
     )
+    if scope.needs_review:
+        rows = ["| asset | type | reason |", "| --- | --- | --- |"]
+        for t in scope.needs_review:
+            rows.append(f"| `{t.identifier}` | {t.asset_type or t.bucket} | "
+                        f"{t.review_reason or 'manual review'} |")
+        body += (f"\n\n## Needs manual review ({len(scope.needs_review)})\n\n"
+                 "_NOT auto-admitted — confirm each is authorized before adding it to in_scope._\n\n"
+                 + "\n".join(rows) + "\n")
+    return body
 
 
 def hacktivity_to_markdown(entries: List[HacktivityEntry], platform: str, handle: str) -> str:
@@ -513,49 +728,388 @@ class GenericJsonProvider(Provider):
         return [t for t in out if t.identifier]
 
 
-class _PlatformStub(Provider):
-    """Documented stub for a named platform. A real adapter would translate the platform's own
-    API shape into the dataclasses (likely subclassing GenericJsonProvider and overriding the
-    URL construction + field mapping). Left unimplemented on purpose: wiring a live platform
-    endpoint + auth is an operator decision, not something shipped-and-forgotten in the repo.
+_UNSET = object()
+
+
+class _PublicProgramProvider(Provider):
+    """Base for a named platform's PUBLIC-program adapter — READ-ONLY, keyless.
+
+    It reads ONE public artifact: a platform's public program page/dump, either fetched from the
+    platform's own public URL (built from the handle) or — preferred — a LOCAL FILE the operator
+    already downloaded (``source``). A single document is cached and re-used for scope/policy/
+    hacktivity, so at most one network read happens, and it is a plain GET (no auth, no body, no
+    submission). Every subclass only TRANSLATES the platform's JSON shape; nothing here writes.
+
+    The scope disciplines are enforced centrally in ``_place``: a wildcard / non-host / ambiguous
+    asset is routed to the manual-review bucket (never auto-admitted), an exact host is admitted as
+    an anchored entry, and out-of-scope assets (exclusions) are recorded verbatim. On ANY parse
+    problem a subclass returns an empty in_scope, which the collector turns into a fail-closed
+    placeholder — admit nothing.
     """
     _PLATFORM_NAME = "platform"
 
-    def _todo(self):
-        raise NotImplementedError(
-            f"{self._PLATFORM_NAME} adapter is a stub. Point --platform generic at the program's "
-            f"API/JSON via --scope-url/--policy-url/--hacktivity-url, or implement this adapter by "
-            f"subclassing GenericJsonProvider."
-        )
+    def __init__(self, platform: str, handle: str, source: Optional[str] = None,
+                 http_get: Optional[Callable[[str], str]] = None):
+        super().__init__(platform, handle, http_get=http_get)
+        self.source = source
+        self._doc = _UNSET
 
+    # --- fetch plumbing (one read, cached) ---
+    def _default_url(self) -> str:
+        raise NotImplementedError
+
+    def _read_text(self) -> str:
+        """Read the public program document. A local-file ``source`` is read directly (the operator
+        downloaded it out-of-band); otherwise ``source`` (a URL) or the platform's default public URL
+        is fetched read-only. Never writes."""
+        src = self.source
+        if src:
+            try:
+                p = Path(src)
+                if p.is_file():
+                    return p.read_text(encoding="utf-8")
+            except OSError:
+                pass
+            return self._http_get(src)
+        return self._http_get(self._default_url())
+
+    def _doc_json(self):
+        if self._doc is _UNSET:
+            self._doc = json.loads(self._read_text())
+        return self._doc
+
+    # --- discipline-enforcing placement ---
+    def _place(self, buckets: dict, identifier, asset_type="", *, in_scope: bool = True,
+               eligible_for_submission: bool = True, eligible_for_bounty: bool = True,
+               instruction: str = "") -> None:
+        ident = str(identifier or "").strip()
+        if not ident:
+            return
+        t = ScopeTarget(
+            identifier=ident, asset_type=str(asset_type or ""),
+            eligible_for_submission=bool(eligible_for_submission),
+            eligible_for_bounty=bool(eligible_for_bounty),
+            instruction=str(instruction or ""))
+        if (not in_scope) or (not eligible_for_submission):
+            t.disposition = "out"
+            buckets["out"].append(t)
+            return
+        disp, reason = scope_disposition(ident, asset_type)
+        # anchored-exact-host normalization for the urls bucket: a BARE host labelled api/url is really
+        # an EXACT host (the gate matches a bare host in `domains`, but NOT a scheme-less entry in
+        # `urls` — which would silently drop it). A scheme-less host+PATH can't be cleanly anchored at
+        # host granularity without over-broadening, so it is routed to manual review instead.
+        if disp == DISPOSITION_ADMIT and t.bucket == "urls" and "://" not in ident:
+            if "/" in ident:
+                disp = DISPOSITION_REVIEW
+                reason = "scheme-less host+path — confirm the exact target to admit (no silent widening)"
+            else:
+                t.bucket = "domains"
+        t.disposition = disp
+        t.review_reason = reason
+        (buckets["in"] if disp == DISPOSITION_ADMIT else buckets["review"]).append(t)
+
+    @staticmethod
+    def _mk_buckets() -> dict:
+        return {"in": [], "out": [], "review": []}
+
+    def _scope(self, buckets: dict, name: str = "") -> ProgramScope:
+        return ProgramScope(
+            platform=self.platform, handle=self.handle, name=str(name or ""),
+            in_scope=buckets["in"], out_of_scope=buckets["out"], needs_review=buckets["review"])
+
+    # --- Provider API ---
     def fetch_scope(self) -> ProgramScope:
-        self._todo()
+        return self._parse_scope(self._doc_json())
 
     def fetch_policy(self) -> Optional[ProgramPolicy]:
-        self._todo()
+        try:
+            return self._parse_policy(self._doc_json())
+        except Exception:  # noqa: BLE001 - policy is advisory; absence is non-fatal
+            return None
 
     def fetch_hacktivity(self) -> List[HacktivityEntry]:
-        self._todo()
+        try:
+            return self._parse_hacktivity(self._doc_json())
+        except Exception:  # noqa: BLE001 - dup-reference is best-effort
+            return []
+
+    # --- subclass hooks ---
+    def _parse_scope(self, data) -> ProgramScope:
+        raise NotImplementedError
+
+    def _parse_policy(self, data) -> Optional[ProgramPolicy]:
+        return _generic_policy(self.platform, self.handle, data)
+
+    def _parse_hacktivity(self, data) -> List[HacktivityEntry]:
+        return _generic_hacktivity(data)
 
 
-class HackerOneProvider(_PlatformStub):
+def _policy_text(data) -> str:
+    """Concatenate the common free-text policy fields a public program document may carry."""
+    if not isinstance(data, dict):
+        return ""
+    parts = []
+    for k in ("policy", "rules", "rules_of_engagement", "description", "brief", "scope_description",
+              "out_of_scope_instructions", "disclosure_policy", "safe_harbor", "guidelines"):
+        v = data.get(k)
+        if isinstance(v, str):
+            parts.append(v)
+        elif isinstance(v, dict):
+            parts.extend(str(x) for x in v.values() if isinstance(x, str))
+    return "\n".join(parts)
+
+
+def _as_bool(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    return str(v or "").strip().lower() in ("true", "yes", "1", "on")
+
+
+def _generic_policy(platform: str, handle: str, data) -> Optional[ProgramPolicy]:
+    """Best-effort policy extraction from a public program document, with conduct-rule derivation."""
+    if not isinstance(data, dict):
+        return None
+    text = _policy_text(data)
+    offers = _as_bool(data.get("offers_bounties") or data.get("bounty") or data.get("bounties")
+                      or data.get("offers_rewards") or data.get("rewards"))
+    submission_allowed = True
+    if "submission_allowed" in data:
+        submission_allowed = _as_bool(data.get("submission_allowed"))
+    elif "accepts_submissions" in data:
+        submission_allowed = _as_bool(data.get("accepts_submissions"))
+    safe_harbor = _as_bool(data.get("safe_harbor")) or ("safe harbor" in (text or "").lower())
+    extra = [str(x) for x in (data.get("disallowed") or data.get("forbidden") or [])]
+    conduct_rules, rps = derive_conduct_rules(text, extra)
+    if not (text or conduct_rules or offers or safe_harbor or extra):
+        return None
+    disallowed = [r for r in conduct_rules if r.startswith("no_")]
+    return ProgramPolicy(
+        platform=platform, handle=handle, offers_bounties=offers,
+        submission_allowed=submission_allowed, disallowed=disallowed, safe_harbor=safe_harbor,
+        notes=(text or "")[:2000], rate_limit_rps=rps, conduct_rules=conduct_rules)
+
+
+def _generic_hacktivity(data) -> List[HacktivityEntry]:
+    """Best-effort disclosed-report extraction (most public SCOPE dumps carry none -> [])."""
+    if isinstance(data, dict):
+        rows = (data.get("hacktivity") or data.get("disclosed_reports") or data.get("reports")
+                or data.get("entries") or [])
+    elif isinstance(data, list):
+        rows = data
+    else:
+        rows = []
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        out.append(HacktivityEntry(
+            title=str(r.get("title", "") or ""),
+            severity=str(r.get("severity", "") or ""),
+            weakness=str(r.get("weakness") or r.get("vulnerability_type") or "") or "",
+            state=str(r.get("state", "") or ""),
+            disclosed_at=str(r.get("disclosed_at") or r.get("disclosed") or "") or "",
+            url=str(r.get("url", "") or ""),
+        ))
+    return [e for e in out if e.title]
+
+
+def _first_list(data, *keys):
+    """Return the first value under `keys` (dot-nav supported) that is a non-empty list, else []."""
+    for key in keys:
+        cur = data
+        ok = True
+        for part in key.split("."):
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            else:
+                ok = False
+                break
+        if ok and isinstance(cur, list) and cur:
+            return cur
+    return []
+
+
+class HackerOneProvider(_PublicProgramProvider):
+    """HackerOne public program policy — its structured-scopes shape.
+
+    Accepts the structured-scope list wherever a public dump places it; each scope carries
+    ``asset_type`` (URL / WILDCARD / CIDR / DOMAIN / API / SOURCE_CODE / *_APP_ID / OTHER …),
+    ``asset_identifier``, ``eligible_for_submission`` and ``eligible_for_bounty``. A scope that is
+    not eligible for submission is treated as out-of-scope.
+    """
     _PLATFORM_NAME = "HackerOne"
 
+    def _default_url(self) -> str:
+        return f"https://hackerone.com/{self.handle}.json"
 
-class BugcrowdProvider(_PlatformStub):
+    def _rows(self, data):
+        if not isinstance(data, dict):
+            return []
+        return _first_list(
+            data,
+            "relationships.structured_scopes.data",
+            "structured_scopes.data", "structured_scopes", "assets", "scopes", "data")
+
+    def _parse_scope(self, data) -> ProgramScope:
+        buckets = self._mk_buckets()
+        for r in self._rows(data):
+            if not isinstance(r, dict):
+                continue
+            a = r.get("attributes") if isinstance(r.get("attributes"), dict) else r
+            self._place(
+                buckets,
+                a.get("asset_identifier") or a.get("identifier") or a.get("asset"),
+                a.get("asset_type") or a.get("type"),
+                in_scope=True,
+                eligible_for_submission=a.get("eligible_for_submission", True),
+                eligible_for_bounty=a.get("eligible_for_bounty", True),
+                instruction=a.get("instruction") or "")
+        name = ""
+        if isinstance(data, dict):
+            name = str(data.get("name") or (data.get("attributes") or {}).get("name") or "")
+        return self._scope(buckets, name)
+
+
+class BugcrowdProvider(_PublicProgramProvider):
+    """Bugcrowd public engagement brief — its target/target-group shape.
+
+    Accepts a flat ``targets`` list or ``target_groups`` with per-group in/out-of-scope; each target
+    carries a ``category`` (website / api / android / ios / other / hardware …) and a name/uri.
+    """
     _PLATFORM_NAME = "Bugcrowd"
 
+    def _default_url(self) -> str:
+        return f"https://bugcrowd.com/{self.handle}/target_groups.json"
 
-class IntigritiProvider(_PlatformStub):
+    def _parse_scope(self, data) -> ProgramScope:
+        buckets = self._mk_buckets()
+        if isinstance(data, dict) and isinstance(data.get("target_groups"), list):
+            for grp in data["target_groups"]:
+                if not isinstance(grp, dict):
+                    continue
+                grp_in = _as_bool(grp.get("in_scope", True)) if "in_scope" in grp else True
+                for tgt in grp.get("targets") or []:
+                    self._place_bc_target(buckets, tgt, grp_in)
+        else:
+            rows = []
+            if isinstance(data, dict):
+                rows = (data.get("targets") or data.get("in_scope") or [])
+                for tgt in data.get("out_of_scope") or []:
+                    self._place_bc_target(buckets, tgt, False)
+            elif isinstance(data, list):
+                rows = data
+            for tgt in rows:
+                self._place_bc_target(buckets, tgt, None)
+        name = str(data.get("name", "")) if isinstance(data, dict) else ""
+        return self._scope(buckets, name)
+
+    def _place_bc_target(self, buckets, tgt, group_in):
+        if isinstance(tgt, str):
+            ident, cat, in_scope = tgt, "", (group_in if group_in is not None else True)
+        elif isinstance(tgt, dict):
+            ident = tgt.get("name") or tgt.get("uri") or tgt.get("target") or tgt.get("identifier")
+            cat = tgt.get("category") or tgt.get("type") or ""
+            if "in_scope" in tgt:
+                in_scope = _as_bool(tgt.get("in_scope"))
+            else:
+                in_scope = group_in if group_in is not None else True
+        else:
+            return
+        self._place(buckets, ident, cat, in_scope=in_scope)
+
+
+class IntigritiProvider(_PublicProgramProvider):
+    """Intigriti public program — its domains/endpoints shape.
+
+    Accepts a ``domains`` (or ``content.domains``) list; each entry carries an ``endpoint`` and a
+    ``type`` (url / android / ios / other …, numeric or label) and a ``tier``. An out-of-scope tier
+    (or a false in-scope flag) is recorded as an exclusion.
+    """
     _PLATFORM_NAME = "Intigriti"
+    _TYPE_CODES = {1: "url", 2: "android", 3: "ios", 4: "other", 5: "device",
+                   6: "other", 7: "ip", 8: "wildcard"}
+
+    def _default_url(self) -> str:
+        return f"https://app.intigriti.com/programs/{self.handle}.json"
+
+    def _parse_scope(self, data) -> ProgramScope:
+        buckets = self._mk_buckets()
+        rows = []
+        if isinstance(data, dict):
+            rows = _first_list(data, "domains", "content.domains", "scope.domains", "targets", "assets")
+        elif isinstance(data, list):
+            rows = data
+        for d in rows:
+            if not isinstance(d, dict):
+                continue
+            ident = d.get("endpoint") or d.get("url") or d.get("domain") or d.get("identifier")
+            atype = d.get("type")
+            if isinstance(atype, (int, float)):
+                atype = self._TYPE_CODES.get(int(atype), "other")
+            in_scope = True
+            tier = str(d.get("tier") or d.get("tier_name") or "").strip().lower()
+            if tier in ("out_of_scope", "out-of-scope", "no_scope", "none"):
+                in_scope = False
+            if "isInScope" in d:
+                in_scope = _as_bool(d.get("isInScope"))
+            elif "in_scope" in d:
+                in_scope = _as_bool(d.get("in_scope"))
+            self._place(buckets, ident, atype, in_scope=in_scope,
+                        eligible_for_bounty=not str(tier).startswith("no_reward"))
+        name = str(data.get("name", "")) if isinstance(data, dict) else ""
+        return self._scope(buckets, name)
 
 
-# registry: platform name -> provider class. `generic` is the one wired reference provider.
+class YesWeHackProvider(_PublicProgramProvider):
+    """YesWeHack public program — its scopes shape.
+
+    Accepts a ``scopes`` list; each entry carries a ``scope`` identifier and a ``scope_type``
+    (web-application / api / ip-address / mobile-application-* / source-code / other …). A separate
+    out-of-scope list (``out_of_scope`` / ``out_of_scopes``) is recorded as exclusions.
+    """
+    _PLATFORM_NAME = "YesWeHack"
+
+    def _default_url(self) -> str:
+        return f"https://api.yeswehack.com/programs/{self.handle}"
+
+    def _parse_scope(self, data) -> ProgramScope:
+        buckets = self._mk_buckets()
+        in_rows = []
+        if isinstance(data, dict):
+            in_rows = _first_list(data, "scopes", "scope", "assets", "targets")
+            for s in (data.get("out_of_scope") or data.get("out_of_scopes") or []):
+                self._place_ywh(buckets, s, in_scope=False)
+        elif isinstance(data, list):
+            in_rows = data
+        for s in in_rows:
+            self._place_ywh(buckets, s, in_scope=True)
+        name = str(data.get("title") or data.get("name") or "") if isinstance(data, dict) else ""
+        return self._scope(buckets, name)
+
+    def _place_ywh(self, buckets, s, *, in_scope):
+        if isinstance(s, str):
+            self._place(buckets, s, "", in_scope=in_scope)
+            return
+        if not isinstance(s, dict):
+            return
+        ident = s.get("scope") or s.get("asset") or s.get("target") or s.get("identifier")
+        atype = s.get("scope_type") or s.get("type") or ""
+        self._place(buckets, ident, atype, in_scope=in_scope,
+                    eligible_for_bounty=_as_bool(s.get("eligible_for_bounty", True))
+                    if "eligible_for_bounty" in s else True)
+
+
+# registry: platform name -> provider class. `generic` is the operator-supplied-JSON reference
+# provider; the named ones read that platform's PUBLIC program document (keyless, read-only).
 PROVIDERS = {
     "generic": GenericJsonProvider,
     "hackerone": HackerOneProvider,
     "bugcrowd": BugcrowdProvider,
     "intigriti": IntigritiProvider,
+    "yeswehack": YesWeHackProvider,
 }
 
 
@@ -568,7 +1122,8 @@ def get_provider(platform: str, handle: str, **kwargs) -> Provider:
         return cls(platform=key, handle=handle,
                    scope_url=kwargs.get("scope_url"), policy_url=kwargs.get("policy_url"),
                    hacktivity_url=kwargs.get("hacktivity_url"), http_get=kwargs.get("http_get"))
-    return cls(platform=key, handle=handle, http_get=kwargs.get("http_get"))
+    return cls(platform=key, handle=handle, source=kwargs.get("source"),
+               http_get=kwargs.get("http_get"))
 
 
 # --------------------------------------------------------------------------- collection
@@ -582,9 +1137,15 @@ def collect_program_intel(provider: Provider):
     try:
         scope = provider.fetch_scope()
         if not scope.in_scope:
+            # Nothing auto-admissible. Fail closed, but RETAIN any out-of-scope / needs-review the
+            # parse produced so the operator still sees what was found (a wildcard-only program lands
+            # here: all its assets went to the manual-review bucket, none were auto-admitted).
+            reason = ("scope produced no auto-admissible in-scope assets — all entries need manual "
+                      "review (wildcard/non-host/ambiguous)") if scope.needs_review else \
+                "scope fetch returned no in-scope assets"
             scope = ProgramScope.placeholder(
-                provider.platform, provider.handle,
-                "scope fetch returned no in-scope assets")
+                provider.platform, provider.handle, reason, name=scope.name,
+                out_of_scope=scope.out_of_scope, needs_review=scope.needs_review)
     except Exception as exc:  # noqa: BLE001 - any failure must fail closed, not crash the operator
         scope = ProgramScope.placeholder(
             provider.platform, provider.handle, f"scope fetch failed: {exc}")
@@ -617,22 +1178,85 @@ def is_usable_scope(program_scope: dict) -> bool:
     return bool(program_scope.get("in_scope"))
 
 
+def precedent_to_dict(scope: ProgramScope, hacktivity: List[HacktivityEntry]) -> dict:
+    """The READ-ONLY de-dup oracle artifact (precedent.json): the disclosed-report precedents a
+    would-be submission is checked against downstream. Consumed by scripts/bugcrowd_submission.py; it
+    is NEVER a submission path."""
+    return {
+        "version": 1,
+        "platform": scope.platform,
+        "handle": scope.handle,
+        "generated_at": _now_iso(),
+        "source": "program-intel feeder (offline, operator-run; read-only de-dup oracle)",
+        "disclosed_reports": [e.to_dict() for e in hacktivity],
+    }
+
+
+def program_review_markdown(scope: ProgramScope, policy: Optional[ProgramPolicy]) -> str:
+    """The operator action list: the manual-review scope bucket + the extracted conduct rules — the
+    two things the operator must fold into scope.yaml by hand (the merge never auto-admits either)."""
+    head = f"# Program intel — operator review — {scope.platform}:{scope.handle}\n\n"
+    out = [head,
+           "> program-intel extracted the items below for you to ACTION by hand. They are NOT\n"
+           "> auto-applied: a wildcard/ambiguous asset is never auto-admitted, and conduct rules are\n"
+           "> advisory until you transcribe them into scope.yaml `rules:`.\n\n"]
+    out.append(f"## Needs manual review ({len(scope.needs_review)})\n\n")
+    if scope.needs_review:
+        out.append("Confirm each is in the authorized scope, then add it to scope.yaml `in_scope` "
+                   "(a wildcard broadens to every subdomain — add it only if that breadth is authorized).\n\n")
+        out.append("| asset | type | reason |\n| --- | --- | --- |\n")
+        for t in scope.needs_review:
+            out.append(f"| `{t.identifier}` | {t.asset_type or t.bucket} | "
+                       f"{t.review_reason or 'manual review'} |\n")
+    else:
+        out.append("_None — every in-scope asset was an exact host/url/cidr (auto-admitted)._\n")
+    out.append("\n## Conduct rules (from the program policy)\n\n")
+    if policy and (policy.conduct_rules or policy.rate_limit_rps is not None):
+        out.append("Fold these into scope.yaml `rules:` (operator-owned — program-intel never edits them):\n\n")
+        if policy.rate_limit_rps is not None:
+            out.append(f"- `rate_limit_rps: {policy.rate_limit_rps}`\n")
+        for r in policy.conduct_rules:
+            if not r.startswith("rate_limit_rps:"):
+                out.append(f"- `{r}`\n")
+        if policy.safe_harbor:
+            out.append("- safe-harbor: the program states a safe-harbor / disclosure policy — read it.\n")
+    else:
+        out.append("_No machine-extractable conduct rules were found in the policy text — read the "
+                   "program policy and transcribe its rules by hand._\n")
+    return "".join(out)
+
+
 # --------------------------------------------------------------------------- orchestration
 def run(provider: Provider, engagement_dir, *, do_merge: bool = True) -> dict:
-    """Collect intel + write the three artifacts. Returns a result summary dict.
+    """Collect intel + write the engagement artifacts. Returns a result summary dict.
 
-    On a placeholder scope: writes program_scope.json (the sentinel) + a hacktivity note, SKIPS
-    the scope.yaml merge, and reports usable=False. NEVER auto-submits anything.
+    Writes (always): program_scope.json (the canonical record, incl. the manual-review bucket +
+    extracted conduct rules), hacktivity.md (human dup-reference), precedent.json (the machine
+    de-dup oracle), and program_review.md (the operator action list). Merges only the AUTO-ADMITTED
+    in_scope + out_of_scope into scope.yaml.
+
+    On a placeholder scope: writes the records (sentinel) but SKIPS the scope.yaml merge and reports
+    usable=False. This is READ-ONLY: nothing here submits a report or writes to a platform.
     """
     eng = Path(engagement_dir)
     eng.mkdir(parents=True, exist_ok=True)
     scope, policy, hacktivity = collect_program_intel(provider)
+    hv_dicts = [e.to_dict() for e in hacktivity]
 
     ps_path = eng / "program_scope.json"
-    atomic_write(ps_path, json.dumps(scope.to_dict(policy, len(hacktivity)), indent=2) + "\n")
+    atomic_write(ps_path, json.dumps(
+        scope.to_dict(policy, len(hacktivity), disclosed_reports=hv_dicts), indent=2) + "\n")
 
     hv_path = eng / "hacktivity.md"
     atomic_write(hv_path, hacktivity_to_markdown(hacktivity, provider.platform, provider.handle))
+
+    # precedent.json — the read-only de-dup oracle the submission/triage path consults (never submits).
+    precedent_path = eng / "precedent.json"
+    atomic_write(precedent_path, json.dumps(precedent_to_dict(scope, hacktivity), indent=2) + "\n")
+
+    # program_review.md — the operator action list (manual-review assets + extracted conduct rules).
+    review_path = eng / "program_review.md"
+    atomic_write(review_path, program_review_markdown(scope, policy))
 
     merged_scope_yaml = False
     scope_yaml_path = eng / "scope.yaml"
@@ -650,10 +1274,15 @@ def run(provider: Provider, engagement_dir, *, do_merge: bool = True) -> dict:
         "usable": is_usable_scope(scope.to_dict(policy, len(hacktivity))),
         "in_scope_count": len(scope.in_scope),
         "out_of_scope_count": len(scope.out_of_scope),
+        "needs_review_count": len(scope.needs_review),
         "hacktivity_count": len(hacktivity),
+        "conduct_rules": list(policy.conduct_rules) if policy else [],
+        "rate_limit_rps": policy.rate_limit_rps if policy else None,
         "merged_scope_yaml": merged_scope_yaml,
         "program_scope_json": str(ps_path),
         "hacktivity_md": str(hv_path),
+        "precedent_json": str(precedent_path),
+        "program_review_md": str(review_path),
         "scope_yaml": str(scope_yaml_path),
         "placeholder_reason": scope.placeholder_reason or None,
     }
@@ -733,6 +1362,9 @@ def build_argparser() -> argparse.ArgumentParser:
     p.add_argument("platform", help=f"program platform ({', '.join(sorted(PROVIDERS))})")
     p.add_argument("handle", help="program handle/identifier on that platform")
     p.add_argument("--engagement", required=True, help="engagement directory to write artifacts into")
+    p.add_argument("--source", help="(named provider) a LOCAL public-program dump the operator "
+                                     "downloaded, or an explicit public URL to GET (default: the "
+                                     "platform's public program URL built from the handle)")
     p.add_argument("--scope-url", help="(generic provider) JSON endpoint for the program scope")
     p.add_argument("--policy-url", help="(generic provider) JSON endpoint for the program policy")
     p.add_argument("--hacktivity-url", help="(generic provider) JSON endpoint for disclosed reports")
@@ -750,7 +1382,7 @@ def main(argv=None, provider_factory: Callable[..., Provider] = get_provider) ->
     args = build_argparser().parse_args(argv)
     try:
         provider = provider_factory(
-            args.platform, args.handle,
+            args.platform, args.handle, source=args.source,
             scope_url=args.scope_url, policy_url=args.policy_url, hacktivity_url=args.hacktivity_url)
     except ValueError as exc:
         print(f"program_intel: {exc}", file=sys.stderr)
@@ -760,8 +1392,15 @@ def main(argv=None, provider_factory: Callable[..., Provider] = get_provider) ->
 
     print(f"program_intel: {result['platform']}:{result['handle']} -> {args.engagement}")
     print(f"  program_scope.json : scope_mode={result['scope_mode']} "
-          f"in={result['in_scope_count']} out={result['out_of_scope_count']}")
+          f"in={result['in_scope_count']} out={result['out_of_scope_count']} "
+          f"review={result['needs_review_count']}")
     print(f"  hacktivity.md      : {result['hacktivity_count']} disclosed report(s)")
+    print(f"  precedent.json     : {result['hacktivity_count']} precedent(s) for de-dup")
+    if result["conduct_rules"]:
+        print(f"  conduct rules      : {', '.join(result['conduct_rules'])}")
+    if result["needs_review_count"]:
+        print(f"  NEEDS REVIEW       : {result['needs_review_count']} wildcard/ambiguous asset(s) "
+              f"NOT auto-admitted — see program_review.md", file=sys.stderr)
     if result["scope_mode"] == SCOPE_MODE_PLACEHOLDER:
         print("  scope.yaml         : NOT merged (fail-closed placeholder sentinel written)", file=sys.stderr)
         print(f"  FAIL-CLOSED: {result['placeholder_reason']}", file=sys.stderr)
@@ -837,6 +1476,40 @@ def selftest() -> None:
         raise RuntimeError("network down")
     sc2, _, _ = collect_program_intel(GenericJsonProvider("generic", "x", scope_url="s", http_get=_boom))
     assert sc2.is_placeholder
+
+    # scope disciplines: exact host admitted (anchored), wildcard/non-host -> manual review
+    assert scope_disposition("api.acme.com", "url")[0] == DISPOSITION_ADMIT
+    assert scope_disposition("*.acme.com", "wildcard")[0] == DISPOSITION_REVIEW
+    assert scope_disposition("com.acme.app", "GOOGLE_PLAY_APP_ID")[0] == DISPOSITION_REVIEW
+    assert ScopeTarget("acme.com").match == "exact" and ScopeTarget("acme.com").to_dict()["anchored"]
+
+    # conduct-rule extraction from policy prose
+    rules, rps = derive_conduct_rules("No DoS. Please rate limit to 5 requests per second. "
+                                      "Automated scanning is forbidden.")
+    assert "no_dos" in rules and "no_automated_scanning" in rules and rps == 5
+
+    # named HackerOne adapter with an injected public dump — NO network, applies the disciplines
+    h1_doc = json.dumps({"relationships": {"structured_scopes": {"data": [
+        {"attributes": {"asset_type": "URL", "asset_identifier": "api.acme.com",
+                        "eligible_for_submission": True}},
+        {"attributes": {"asset_type": "WILDCARD", "asset_identifier": "*.acme.com",
+                        "eligible_for_submission": True}},
+        {"attributes": {"asset_type": "DOMAIN", "asset_identifier": "legacy.acme.com",
+                        "eligible_for_submission": False}}]}}})
+    h1 = HackerOneProvider("hackerone", "acme", http_get=lambda u: h1_doc)
+    hsc = h1.fetch_scope()
+    assert [t.identifier for t in hsc.in_scope] == ["api.acme.com"], "exact host auto-admitted"
+    assert [t.identifier for t in hsc.needs_review] == ["*.acme.com"], "wildcard -> manual review"
+    assert [t.identifier for t in hsc.out_of_scope] == ["legacy.acme.com"], "not-submittable -> out"
+
+    # a wildcard-only program fails closed (nothing auto-admitted) but keeps the review record
+    only_wild = json.dumps({"targets": [{"name": "*.acme.com", "category": "website"}]})
+    bsc, _, _ = collect_program_intel(BugcrowdProvider("bugcrowd", "acme", http_get=lambda u: only_wild))
+    assert bsc.is_placeholder and [t.identifier for t in bsc.needs_review] == ["*.acme.com"]
+
+    # malformed fetch -> fail closed
+    bad, _, _ = collect_program_intel(YesWeHackProvider("yeswehack", "acme", http_get=lambda u: "not json"))
+    assert bad.is_placeholder
 
     print("program_intel selftest: OK")
 

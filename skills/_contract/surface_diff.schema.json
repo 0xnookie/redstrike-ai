@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/surface_diff.schema.json",
+  "title": "Redstrike Recon-Surface Diff Report",
+  "description": "The scripts/surface_diff.py artifact: a diff of the recon SURFACE across two runs of recon on the same target (a retest / resume / mid-engagement re-check) — new/removed subdomains + hosts/endpoints, per-node HTTP-status flips (the 401/403<->2xx auth-gate signal), tech-stack drift, and newly/removed exposed secrets. Distinct from scan_diff.schema.json (which diffs FINDINGS) and surface_ledger.schema.json (the single-run coverage ledger). Feeds the re-convergence inbox (reconverge.py) and the mid-engagement-ir investigate set.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "summary", "new_subdomains", "removed_subdomains", "new_nodes", "removed_nodes", "status_flips", "tech_drift", "new_secrets", "removed_secrets"],
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this artifact (current = 1)." },
+    "generated": { "type": "string", "description": "ISO-8601 UTC timestamp the diff was produced." },
+    "baseline": { "$ref": "#/$defs/snap_ref" },
+    "current": { "$ref": "#/$defs/snap_ref" },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["new_subdomains", "removed_subdomains", "new_nodes", "removed_nodes", "status_flips", "auth_gate_opened", "auth_gate_closed", "tech_drift", "new_secrets", "removed_secrets", "net_surface_delta", "investigate"],
+      "properties": {
+        "new_subdomains": { "type": "integer", "minimum": 0 },
+        "removed_subdomains": { "type": "integer", "minimum": 0 },
+        "new_nodes": { "type": "integer", "minimum": 0 },
+        "removed_nodes": { "type": "integer", "minimum": 0 },
+        "status_flips": { "type": "integer", "minimum": 0 },
+        "auth_gate_opened": { "type": "integer", "minimum": 0, "description": "401/403 -> 2xx flips: the security-relevant auth-gate regression (route back to exposed-surface/forbidden-bypass)." },
+        "auth_gate_closed": { "type": "integer", "minimum": 0, "description": "2xx -> 401/403 flips: a mitigation deployed mid-engagement — mid-engagement-ir: report BOTH states, investigate." },
+        "tech_drift": { "type": "integer", "minimum": 0 },
+        "new_secrets": { "type": "integer", "minimum": 0 },
+        "removed_secrets": { "type": "integer", "minimum": 0 },
+        "net_surface_delta": { "type": "integer", "description": "(new subdomains + new nodes) - (removed subdomains + removed nodes): headline surface growth since the baseline." },
+        "investigate": { "type": "integer", "minimum": 0, "description": "elements that USED to be reachable and are now blocked/vanished (auth-gate-closed + went-down + removed nodes/secrets) — the mid-engagement-ir investigate set, never a silent retraction." }
+      }
+    },
+    "new_subdomains": { "type": "array", "items": { "type": "string" } },
+    "removed_subdomains": { "type": "array", "items": { "type": "string" } },
+    "new_nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+    "removed_nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+    "status_flips": { "type": "array", "items": { "$ref": "#/$defs/flip" } },
+    "tech_drift": { "type": "array", "items": { "$ref": "#/$defs/drift" } },
+    "new_secrets": { "type": "array", "items": { "type": "string" } },
+    "removed_secrets": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "snap_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string", "description": "path/label of this snapshot." },
+        "subdomains": { "type": "integer", "minimum": 0 },
+        "nodes": { "type": "integer", "minimum": 0 },
+        "secrets": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": { "type": "string", "description": "normalized host or endpoint URL." },
+        "status": { "type": ["integer", "string", "null"], "description": "last observed HTTP status." },
+        "tech": { "type": "array", "items": { "type": "string" } },
+        "title": { "type": "string" }
+      }
+    },
+    "flip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "from", "to", "classification"],
+      "properties": {
+        "key": { "type": "string" },
+        "from": { "type": ["integer", "string", "null"] },
+        "to": { "type": ["integer", "string", "null"] },
+        "classification": { "enum": ["auth-gate-opened", "auth-gate-closed", "came-up", "went-down", "changed"] }
+      }
+    },
+    "drift": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "added", "removed"],
+      "properties": {
+        "key": { "type": "string" },
+        "added": { "type": "array", "items": { "type": "string" } },
+        "removed": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

@@ -17,9 +17,9 @@ Redstrike AI
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)]()
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-Compatible-8A2BE2)]()
 [![Methodology](https://img.shields.io/badge/Methodology-PTES%20%7C%20WSTG%20%7C%20LLM%20Top%2010%20%7C%20ATT%26CK-informational)]()
-[![Skills](https://img.shields.io/badge/Skills-119-brightgreen)]()
-[![Vuln Agents](https://img.shields.io/badge/Vuln%20Agents-90-brightgreen)]()
-[![Reviewer Agents](https://img.shields.io/badge/Reviewer%20Agents-90-blueviolet)]()
+[![Skills](https://img.shields.io/badge/Skills-127-brightgreen)]()
+[![Vuln Agents](https://img.shields.io/badge/Vuln%20Agents-97-brightgreen)]()
+[![Reviewer Agents](https://img.shields.io/badge/Reviewer%20Agents-97-blueviolet)]()
 [![Tier-3](https://img.shields.io/badge/Tier--3%20Red%20Team-7%20agents-8A2BE2)]()
 [![Families](https://img.shields.io/badge/Vuln%20Families-13-red)]()
 [![Domains](https://img.shields.io/badge/Domains-Web%20%7C%20AI%2FLLM%20%7C%20Web3%20%7C%20AD%20%7C%20Cloud%20%7C%20Mobile%2FIoT%20%7C%20PostEx-red)]()
@@ -164,7 +164,7 @@ Findings are **written through a single gated emitter** — [`scripts/finding_em
 
 ## 🤖 Agents & Skills
 
-**119 skills** — **90 findings-producing executors**, each a full quint with its **own independent reviewer subagent** (90 `*-verify` agents), plus **29 review-only** recon feeders, services and mission agents. Full statuses in [`vuln-catalog.md`](skills/_contract/vuln-catalog.md).
+**127 skills** — **97 findings-producing executors**, each a full quint with its **own independent reviewer subagent** (97 `*-verify` agents), plus **30 review-only** recon feeders, services and mission agents. Full statuses in [`vuln-catalog.md`](skills/_contract/vuln-catalog.md).
 
 Above the per-class reviewers sit two **cross-cutting review agents** — `adversarial-verify` (cross-model second opinion on accepted High/Critical findings + chains) and `exhaustion-adversary` (cross-model challenge to the completion claim) — plus three deterministic **guard hooks** that catch report-integrity slips before they ship: a dangling-evidence-reference guard (never cite an artifact that doesn't exist), a chain-pressure hook (a feeder-class finding isn't done until chained or ruled out), and a bug-bounty-scoped never-submit guard. For bug-bounty packaging a **pinned vulnerability-rating taxonomy** ([`skills/bug-bounty/refs/vrt/`](skills/bug-bounty/refs/vrt/)) is the offline source of truth for valid severity categories, so a submission can never ship a fabricated category or an inflated priority — `scripts/validate.py` enforces it.
 
@@ -176,7 +176,9 @@ Above the per-class reviewers sit two **cross-cutting review agents** — `adver
 
 **Families** ✅ (feeder + variants each) — SSRF (`inband`/`blind`/`cloud`) · SQLi (`inband`/`blind`) · access-control (`idor`/`privesc`) · injection (`ssti`/`command-injection`/`deserialization`) · XXE (`inband`/`blind`) · file/path (`path-traversal-lfi`/`upload-rce`) · auth (`auth-bypass`/`jwt`/`oauth`) · API (`bola-bfla`/`graphql`)
 
-**Framework-specific exploitation** ✅ (A06) — `framework-base` → `wordpress` · `nextjs` (fingerprint → version-pin → version-matched reachable CVEs, benign confirm; clone the base per stack; **specializes `cve-intelligence`**)
+**Framework-specific exploitation** ✅ (A06) — `framework-base` → `wordpress` · `nextjs` · `shopware` · `sharepoint` · `aspnet` · `springboot` (fingerprint → version-pin → version-matched reachable CVEs, benign confirm; clone the base per stack; **specializes `cve-intelligence`**) · protocol surfaces `websocket` · `grpc` (reflection enum / metadata edge-trust / transcoding gateway)
+
+**Edge-appliance CVE hunting** ✅ (A06) — `edge-appliance` (internet-facing perimeter: VMware vCenter · enterprise VPN gateways — Ivanti/Pulse, FortiGate SSL-VPN, Citrix NetScaler/ADC, GlobalProtect) → fingerprint + version-pin → version-matched reachable **pre-auth** CVEs, benign confirm (≥2 version signals + a safe differential), **detection-first** — mass-exploited perimeter bugs → exploitation strictly deferred to `exploit-generator`; **specializes `cve-intelligence`**
 
 **Crypto · TLS · supply chain** ✅ — `crypto-attacks` (padding-oracle / ECB / weak-IV / bit-flip / length-extension) · `tls-attacks` (weak proto / cipher / cert; Heartbleed / POODLE / ROBOT …) · `supply-chain` (A06 dependency / resolver confusion)
 
@@ -187,6 +189,8 @@ Above the per-class reviewers sit two **cross-cutting review agents** — `adver
 **Web3 / smart contract** ✅ (OWASP Smart Contract Top 10) — `web3-context` (contracts / proxy / surface + pre-dive worth-it score) → `sc-access-control` · `sc-upgradeability` · `sc-accounting` · `sc-oracle-mev` · `sc-reentrancy` · `sc-signature` — every finding proven on a **local Foundry fork** (no live tx, no real funds)
 
 **Active Directory** ✅ (internal / assumed-breach) — `ad-context` (BloodHound) → `ad-initial-access` · `ad-kerberos` · `ad-acl-abuse` · `ad-adcs` (ESC1-8) · `ad-lateral-movement`
+
+**Enterprise Identity (IdP)** ✅ (A07, external / cloud-tenant) — `idp-context` (identity-fabric recon: tenant discovery, realm & federation, IdP endpoints) → `idp-okta` (Okta org: unauth endpoints · org2org & inbound-federation trust · app-assignment / sign-on policy · token/session) · `idp-entra` (Microsoft Entra / M365: tenant & OpenID recon · unauth user enumeration · OAuth app-consent / illicit-grant · conditional-access gaps · legacy-auth) — benign confirmation only (tenant + misconfig signal), no live account takeover
 
 **Post-exploitation** ✅ — `linux-privesc` (linpeas-first) · `windows-privesc` (winPEAS-first) · `credential-access` · `persistence` · `container-escape` · `k8s-attacks` · `sccm-exploitation` · `cloud` (AWS/Azure/GCP metadata-cred theft · IAM privesc · public storage) — playbook-driven, approval-gated; benign-proof + cleanup
 

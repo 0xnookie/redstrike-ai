@@ -79,3 +79,27 @@ sequence that violates it, execute on a test account, and confirm the advantaged
 | the client only sends legal next-states | POST an out-of-order / later state |
 | a signed client token can't be regenerated | re-sign with a discovered / weak key |
 | referer / origin proves intent | forge the header |
+
+---
+
+## Extended arsenal — fintech money-movement invariants (payments / wallet / ledger)
+
+The invariants a money API MUST enforce, and the minimal benign test that violates each. TEST accounts + your
+OWN balances; re-read balances before/after; revert test transfers. For a GraphQL money API the per-field
+recipe lives in `skills/graphql/refs/fintech_money_movement.md`; this is the class-agnostic invariant set.
+
+| Invariant the server MUST hold | Break to test | Owning class for the proof |
+|---|---|---|
+| debit == credit, in ONE currency, to the minor unit | negative/zero amount; sub-unit truncation (`0.001`); float/precision drift; too-many-decimals for the currency | business-logic (value) |
+| each economic event is processed EXACTLY once | omit / reuse / change-body-same-key / replay the `idempotencyKey`; replay a signed webhook | business-logic (replay/idempotency) |
+| a debit is ATOMIC with its balance check | fire the same transfer/withdraw concurrently (single-packet) → N settle on a balance for 1 (double-spend) | race-condition |
+| the caller owns BOTH source AND destination | set `fromAccountId`/`sourceWalletId`/`cardId` to another user's id (destination = yours) — the asymmetric check | idor / bola-bfla |
+| rate + fee are server-derived, round-trips are value-neutral | client-sent `rate`/`fee`; charge-ccy ≠ settle-ccy; convert A→B→A rounding drift; refund after an FX move | business-logic (value) |
+| limits aggregate by amount + window + user, not per request | N transfers in one aliased/batched request to slip a per-request limiter | business-logic / race-condition |
+| refund ≤ original paid, same destination, once | partial-refund rounding; refund to a different destination; refund + keep goods | business-logic |
+
+- **Method:** write the invariant, make the smallest benign request sequence that breaks it, confirm by a
+  balance re-read (value created / moved / double-processed), then revert. The source-vs-destination IDOR and the
+  concurrency double-spend are the two highest-impact, most-missed money-movement bugs — test the SOURCE
+  ownership check independently of the destination, and prove any concurrency win against a serial baseline that
+  does NOT reproduce it.

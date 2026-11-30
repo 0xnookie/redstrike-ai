@@ -13,11 +13,13 @@ The contract, the two review altitudes, and how to build a new skill live in
 | [`xss-dom`](xss-dom/) | vuln variant (dom) | yes | `review.md` + `verify.md` | xss-context / js-analysis → reporting |
 | [`xss-blind`](xss-blind/) | vuln variant (blind/OOB) | yes | `review.md` + `verify.md` | xss-context / xss-stored → reporting |
 
-**Atomic single agents** (✅ built — same quint; statuses in [`_contract/vuln-catalog.md`](_contract/vuln-catalog.md)): `csrf` · `cors` · `open-redirect` · `clickjacking` · `host-header` · `request-smuggling` · `cache-poisoning` · `subdomain-takeover` · `security-headers` · `secrets` · `exposed-surface` · `forbidden-bypass` · `business-logic` · `nosql-injection` · `ldap-injection` · `prototype-pollution` · `race-condition` · `parameter-pollution` · `email-injection` · `crlf-injection` · `websocket` · `crypto-attacks` · `tls-attacks` · `supply-chain` · `waf-bypass` *(capability)*
+**Atomic single agents** (✅ built — same quint; statuses in [`_contract/vuln-catalog.md`](_contract/vuln-catalog.md)): `csrf` · `cors` · `open-redirect` · `clickjacking` · `host-header` · `request-smuggling` · `cache-poisoning` · `subdomain-takeover` · `security-headers` · `secrets` · `exposed-surface` · `forbidden-bypass` · `business-logic` · `nosql-injection` · `ldap-injection` · `prototype-pollution` · `race-condition` · `parameter-pollution` · `email-injection` · `crlf-injection` · `websocket` · `grpc` · `crypto-attacks` · `tls-attacks` · `supply-chain` · `waf-bypass` *(capability)*
 
 **Vuln families** (✅ built — `<class>-context` feeder + variants): **SSRF** (inband/blind/cloud) · **SQLi** (inband/blind) · **access-control** (idor/privesc) · **injection** (ssti/command-injection/deserialization) · **XXE** (inband/blind) · **file/path** (path-traversal-lfi/upload-rce) · **auth** (auth-bypass/jwt/oauth) · **API** (bola-bfla/graphql)
 
-**Framework exploitation** (✅ built): `framework-base` → `wordpress` · `nextjs` (clone per stack; specializes `cve-intelligence`).
+**Framework exploitation** (✅ built): `framework-base` → `wordpress` · `nextjs` · `shopware` · `sharepoint` · `aspnet` · `springboot` · `edge-appliance` (internet-facing vCenter / enterprise-VPN CVE hunter; detection-first) — clone per stack; specializes `cve-intelligence`.
+
+**Enterprise Identity / IdP** (✅ built): `idp-base` (shared executor contract) + `idp-context` feeder → `idp-okta` · `idp-entra` (external / cloud-tenant identity fabric — Okta org, Microsoft Entra; benign tenant+misconfig confirmation, no live account takeover).
 
 **Beyond web** (✅ built — same quint each): **AI/LLM** (`llm-context` · `agent-recon` → `prompt-injection` / `sensitive-disclosure` / `ai-supply-chain` / `data-poisoning` / `llm-output-handling` / `excessive-agency`) · **Web3** (`web3-context` → six `sc-*`, Foundry-fork-proven) · **Active Directory** (`ad-context` → `ad-initial-access` / `ad-kerberos` / `ad-acl-abuse` / `ad-adcs` / `ad-lateral-movement`) · **post-ex** (`linux-privesc` / `windows-privesc` / `credential-access` / `persistence` / `container-escape` / `k8s-attacks` / `sccm-exploitation` / `cloud`) · **mobile/IoT/wireless** (`mobile` / `iot` / `wireless`) · **binary** (`fuzzing` / `exploit-dev`) · **social-engineering**.
 
@@ -25,7 +27,7 @@ The contract, the two review altitudes, and how to build a new skill live in
 
 **Reporting & docs** (✅ built): `reporting` aggregates every skill's *accepted* findings into the client report; `engagement-docs` writes the RoE + the formal report / attestation / retest suite.
 
-> **119 skills total** — **90 findings-producing** (one `*-verify` reviewer each) + **29 review-only** (recon feeders, services, missions). The authoritative catalog is [`_contract/vuln-catalog.md`](_contract/vuln-catalog.md).
+> **127 skills total** — **97 findings-producing** (one `*-verify` reviewer each) + **30 review-only** (recon feeders, services, missions). The authoritative catalog is [`_contract/vuln-catalog.md`](_contract/vuln-catalog.md).
 
 ## Roadmap (same quad for each)
 - **Recon feeders:** ✅ `osint` · `host-discovery` · `content-discovery` (custom wordlists) · `js-analysis` — all built

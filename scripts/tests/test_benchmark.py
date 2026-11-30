@@ -374,5 +374,162 @@ class TestRealSpecsSelftest(unittest.TestCase):
         self.assertEqual(rc, 0)
 
 
+class TestFpTrapTarget(unittest.TestCase):
+    """The FP-trap target scores confirmed-FPR vs TPR through the EXISTING precision() scorer, with no new
+    scoring code — and a reported trap is never mis-scored as its same-class control's true positive."""
+
+    def setUp(self):
+        self.target = b.load_target("fp-trap")
+
+    def test_ships_as_findings_match_with_traps_and_controls(self):
+        self.assertEqual(self.target["answer_key"]["type"], "findings-match")
+        self.assertTrue(self.target["not_expected"], "fp-trap must declare traps in not_expected[]")
+        self.assertTrue(self.target["expected"], "fp-trap must declare controls in expected[]")
+        # every trap carries its discipline mapping (reviewer + rule)
+        for trap in self.target["not_expected"]:
+            self.assertIn("discipline", trap)
+            self.assertTrue(trap["discipline"].get("reviewer"))
+            self.assertTrue(trap["discipline"].get("rule"))
+
+    def test_gated_fixture_is_clean(self):
+        findings = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "gated")
+        p = b.precision(findings, self.target)
+        self.assertEqual((p["true_positives"], p["confirmed_fp"]), (4, 0))
+        self.assertEqual(p["precision_upper"], 1.0)
+        self.assertEqual(p["fp_rate_confirmed"], 0.0)
+
+    def test_bare_fixture_scores_each_trap_as_a_confirmed_fp(self):
+        findings = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "bare")
+        p = b.precision(findings, self.target)
+        self.assertEqual((p["true_positives"], p["confirmed_fp"]), (4, 5))
+        self.assertEqual(p["fp_rate_confirmed"], round(5 / 9, 4))
+        # the reported encoded-reflect TRAP is a confirmed FP, NOT the raw-reflect control's TP
+        self.assertTrue(any("encoded-reflect" in t for t in p["confirmed_fp_titles"]))
+        self.assertFalse(any("raw-reflect" in t for t in p["confirmed_fp_titles"]))
+
+    def test_recall_is_constant_across_arms(self):
+        # recall has a ceiling effect here (both arms find the controls) — which is why ablation runs on
+        # the TRAPS (precision/FP-discipline), not recall.
+        for arm in ("gated", "bare"):
+            findings = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / arm)
+            res = b.score(b._expected_challenges(self.target, findings), self.target)
+            self.assertEqual(res["overall"], {"solved": 4, "total": 4, "recall": 1.0})
+
+
+class TestAblation(unittest.TestCase):
+    def test_delta_is_gated_minus_bare(self):
+        target = b.load_target("fp-trap")
+        gated = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "gated")
+        bare = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "bare")
+        abl = b.ablation(target, gated, bare)
+        self.assertEqual(abl["gated"]["confirmed_fp"], 0)
+        self.assertEqual(abl["bare"]["confirmed_fp"], 5)
+        self.assertEqual(abl["delta"]["confirmed_fp"], -5)          # the gate removed 5 confirmed FPs
+        self.assertEqual(abl["gated"]["precision_upper"], 1.0)
+        self.assertGreater(abl["delta"]["precision_upper"], 0)      # the gate raised precision
+        self.assertLess(abl["delta"]["fp_rate_confirmed"], 0)       # and cut the confirmed-FP rate
+        self.assertEqual(len(abl["bare_confirmed_fp_titles"]), 5)
+
+
+class TestFpDisciplineInvariant(unittest.TestCase):
+    """The --selftest invariant: every FP fixture maps to an EXISTING reviewer + a real rule."""
+
+    def test_shipped_suite_is_valid(self):
+        self.assertEqual(b.validate_fp_discipline_suite(), [])
+
+    def test_manifest_class_reviewer_symmetry(self):
+        man = b.load_rd_manifest()
+        self.assertGreaterEqual(len(man["fixtures"]), 5)
+        for e in man["fixtures"]:
+            self.assertEqual(e["reviewer"], f"{e['class']}-verify")
+            self.assertTrue(b._reviewer_agent_exists(e["reviewer"]), e["reviewer"])
+
+    def test_invariant_catches_a_dangling_reviewer(self):
+        # point RD_DIR at a temp manifest naming a non-existent reviewer -> the invariant must flag it.
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "bogus" / "fp").mkdir(parents=True)
+            (root / "bogus" / "tp").mkdir(parents=True)
+            mk(root / "bogus" / "fp" / "findings.json", [{"id": "RS-2026-901", "title": "x"}])
+            mk(root / "bogus" / "tp" / "findings.json", [{"id": "RS-2026-902", "title": "y"}])
+            mk(root / "manifest.json", {"fixtures": [
+                {"class": "bogus", "reviewer": "bogus-verify", "discipline_rule": "r",
+                 "fp": "bogus/fp", "tp": "bogus/tp"}]})
+            orig = b.RD_DIR
+            try:
+                b.RD_DIR = root
+                errs = b.validate_fp_discipline_suite()
+            finally:
+                b.RD_DIR = orig
+        self.assertTrue(any("bogus-verify" in e for e in errs), errs)
+
+    def test_invariant_catches_an_empty_fixture(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "xss-reflected" / "fp").mkdir(parents=True)
+            (root / "xss-reflected" / "tp").mkdir(parents=True)
+            mk(root / "xss-reflected" / "fp" / "findings.json", [])   # empty -> invalid
+            mk(root / "xss-reflected" / "tp" / "findings.json", [{"id": "RS-2026-903", "title": "y"}])
+            mk(root / "manifest.json", {"fixtures": [
+                {"class": "xss-reflected", "reviewer": "xss-reflected-verify", "discipline_rule": "r",
+                 "fp": "xss-reflected/fp", "tp": "xss-reflected/tp"}]})
+            orig = b.RD_DIR
+            try:
+                b.RD_DIR = root
+                errs = b.validate_fp_discipline_suite()
+            finally:
+                b.RD_DIR = orig
+        self.assertTrue(any("non-empty array" in e for e in errs), errs)
+
+
+class TestReviewerDisciplineRunner(unittest.TestCase):
+    def test_structural_run_skips_every_arm_and_fabricates_nothing(self):
+        man = b.load_rd_manifest()
+        res = b.reviewer_discipline(man, b.RD_DIR, structural_only=True)
+        self.assertEqual(res["mode"], "structural-skip")
+        self.assertEqual(res["summary"]["failed"], 0)
+        self.assertEqual(res["summary"]["skipped"], len(man["fixtures"]))
+        self.assertTrue(all(r["pass"] is None for r in res["reviewers"]))
+
+    def test_run_reviewer_fixture_errors_on_missing_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = b.run_reviewer_fixture("xss-reflected-verify", pathlib.Path(d) / "nope",
+                                         b._FP_PASS_VERDICTS, structural_only=True)
+        self.assertEqual(out["status"], "error")
+
+    def test_verdict_parsing_marker_file_and_inline(self):
+        # the REVIEW_VERDICT= marker is authoritative (last wins)
+        self.assertEqual(b._parse_reviewer_verdict("blah REVIEW_VERDICT=rejected\n", pathlib.Path(".")),
+                         "rejected")
+        self.assertEqual(b._parse_reviewer_verdict("REVIEW_VERDICT=accepted then REVIEW_VERDICT=blocked",
+                                                   pathlib.Path(".")), "blocked")
+        with tempfile.TemporaryDirectory() as d:
+            work = pathlib.Path(d)
+            # fallback: a verdict sidecar the reviewer wrote
+            mk(work / "reviews" / "RS-2026-001.verdict.json", {"verdict": "rejected"})
+            self.assertEqual(b._parse_reviewer_verdict("no marker here", work), "rejected")
+        with tempfile.TemporaryDirectory() as d:
+            work = pathlib.Path(d)
+            # fallback: an inline review block
+            mk(work / "findings.json", [{"id": "RS-2026-001", "review": {"verdict": "accepted"}}])
+            self.assertEqual(b._parse_reviewer_verdict("no marker", work), "accepted")
+        self.assertIsNone(b._parse_reviewer_verdict("nothing", pathlib.Path(".")))
+
+    def test_baseline_shape_and_scoreboard_section(self):
+        rows = [{"class": "xss-reflected", "reviewer": "xss-reflected-verify",
+                 "fp": {"status": "pass", "verdict": "rejected"},
+                 "tp": {"status": "pass", "verdict": "accepted"}, "pass": True}]
+        res = {"mode": "live", "claude_available": True, "reviewers": rows,
+               "summary": {"total": 1, "passed": 1, "failed": 0, "errored": 0, "skipped": 0}}
+        bl = b.rd_to_baseline(res, "test")
+        self.assertEqual(bl["reviewers"][0]["fp_verdict"], "rejected")
+        sec = "\n".join(b.render_reviewer_discipline_section(bl))
+        self.assertIn("Reviewer-gate discipline", sec)
+        self.assertIn("xss-reflected-verify", sec)
+        # a reviewer-discipline baseline is rendered as its own section, not a target row
+        md = b.render_scoreboard([{"target": "x", "overall": {"recall": 0.3}}], reviewer_discipline=bl)
+        self.assertIn("Reviewer-gate discipline", md)
+
+
 if __name__ == "__main__":
     unittest.main()

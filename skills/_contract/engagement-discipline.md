@@ -51,6 +51,20 @@ emit; the per-class gauntlet + `counterevidence.md` still apply.
   confirms a fetch of an EXTERNAL benign OOB URL, NOT a hit on internal/metadata (`169.254.169.254`, loopback,
   RFC1918) — that is the approval-gated variant's job. Escalating a benign marker toward impact without the
   gate is the drift an external guardrail should never have to catch.
+- **Name the expected observable BEFORE you fire, follow every redirect, and change a variable after 2 identical
+  failures.** State the exact success signal first — "a 302 to `/dashboard` serving authed content", "the marker
+  renders executing in the victim's DOM", "an OOB hit on `TOKEN.oob.example`". Then confirm the WHOLE path: a
+  delivered request is not a landed exploit — follow redirects and read the VICTIM-SIDE final state (the rendered
+  DOM, the stored record on re-read, the second identity's view), not the immediate `200`/`302`. **A sent POST that
+  you never confirmed on the receiving side DID NOT exploit anything** — it is a delivery, a candidate at best
+  (this is the recorded "delivered-but-unconfirmed XSS" loop). And when the SAME probe fails identically twice
+  (N=2), stop repeating it — CHANGE A VARIABLE (context, encoding, parameter, identity, sink) or escalate the
+  ladder; a third identical shot teaches nothing. See `verify-base.md` → "Per-attempt proof micro-loop".
+- **A finding that STOPS reproducing is a STATE-CHANGE EVENT, not a false positive.** If something you confirmed,
+  or a surface that was reachable, no longer reproduces on a re-check, investigate WHAT CHANGED (deploy / mitigation
+  deployed / concurrent attacker) and report BOTH states — the T0 proof stands on its sealed evidence. Classify the
+  depth: a WAF/edge 403 is often bypassable (still a finding, mitigation caveat), a code-fix is a real remediation.
+  Never silently retract it. `surface_diff.py` surfaces the mechanical delta; `mid-engagement-ir.md` is the discipline.
 - **Session-liveness preflight before an authed hunt — an expired token fails OPAQUELY.** A test-account
   session (especially a ~1h JWT) can expire mid-engagement and then silently return `401`/`403`, wasting
   effort across leads that read as "clean/blocked". Before an authed executor spends a lead, cheaply check

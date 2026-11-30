@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/idp_context.schema.json",
+  "title": "Redstrike Identity-Fabric Context",
+  "description": "Shared pre-analysis emitted by the idp-context feeder and consumed by the idp-okta / idp-entra executors. External / unauthenticated identity-fabric recon (tenant discovery, federation realm, IdP endpoints) — benign and passive-first.",
+  "type": "object",
+  "required": ["generated_at", "tenants"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this context document (current = 1). Optional and backward-compatible (mirrors ad_context.version)." },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "scope_ref": { "type": "string" },
+    "org": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the target organization the identity fabric belongs to",
+      "properties": {
+        "name": { "type": "string" },
+        "primary_domains": { "type": "array", "items": { "type": "string" }, "description": "email / UPN domains in scope (seed for tenant discovery)" }
+      }
+    },
+    "tenants": {
+      "type": "array",
+      "description": "discovered IdP tenants / orgs (one per provider instance)",
+      "items": {
+        "type": "object",
+        "required": ["provider"],
+        "additionalProperties": false,
+        "properties": {
+          "provider": { "enum": ["okta", "entra", "pingone", "adfs", "google", "onelogin", "other"] },
+          "tenant_id": { "type": "string", "description": "Entra tenant GUID / Okta org id / realm id (redact nothing — these are public)" },
+          "tenant_host": { "type": "string", "description": "e.g. <org>.okta.com, login.microsoftonline.com/<tenant>, custom SSO host" },
+          "onmicrosoft": { "type": "string", "description": "Entra-only: the <tenant>.onmicrosoft.com name" },
+          "custom_domains": { "type": "array", "items": { "type": "string" } },
+          "realm": { "enum": ["managed", "federated", "unknown"], "description": "GetUserRealm classification (Entra) / delegated-auth (Okta)" },
+          "federation": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "inbound/outbound federation trust (SAML/WS-Fed/OIDC) — the org2org / inbound-IdP abuse surface",
+            "properties": {
+              "idp": { "type": "string", "description": "the federated upstream IdP host/name" },
+              "protocol": { "enum": ["saml", "ws-fed", "oidc", "unknown"] },
+              "inbound_trusts": { "type": "array", "items": { "type": "string" }, "description": "org2org / inbound SAML-IdP trusts this tenant accepts" }
+            }
+          },
+          "confidence": { "enum": ["confirmed", "tentative"], "description": "confirmed = >=2 independent signals; tentative = single signal (not a finding on its own)" },
+          "signals": { "type": "array", "items": { "type": "string" }, "description": "the independent discovery signals (OpenID config, GetUserRealm, CNAME, CT log, autodiscover, ...)" }
+        }
+      }
+    },
+    "endpoints": {
+      "type": "array",
+      "description": "reachable IdP protocol endpoints (read-only / benign)",
+      "items": {
+        "type": "object",
+        "required": ["url"],
+        "additionalProperties": false,
+        "properties": {
+          "url": { "type": "string" },
+          "kind": { "enum": ["openid-config", "oauth-authorize", "oauth-token", "device-code", "saml-sso", "saml-metadata", "scim", "well-known", "credential-type", "user-realm", "legacy-auth", "api", "other"] },
+          "auth": { "enum": ["none", "unauthenticated-info", "authenticated"], "description": "none/unauthenticated-info = reachable without a credential (the recon-relevant case)" },
+          "provider": { "enum": ["okta", "entra", "pingone", "adfs", "google", "onelogin", "other"] }
+        }
+      }
+    },
+    "apps": {
+      "type": "array",
+      "description": "SSO applications / OAuth clients observed (app-assignment + consent surface)",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "client_id": { "type": "string" },
+          "provider": { "enum": ["okta", "entra", "pingone", "adfs", "google", "onelogin", "other"] },
+          "grant_types": { "type": "array", "items": { "type": "string" }, "description": "observed OAuth grant types (authorization_code / implicit / device_code / ...)" },
+          "redirect_uris": { "type": "array", "items": { "type": "string" } },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "posture": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "benign posture observations that steer the executors (NOT findings — leads for the okta/entra executors to confirm)",
+      "properties": {
+        "self_registration": { "enum": ["enabled", "disabled", "unknown"] },
+        "user_enumeration": { "enum": ["differential", "uniform", "unknown"], "description": "does the realm/credential-type response differ for valid vs invalid users?" },
+        "legacy_auth_reachable": { "enum": ["yes", "no", "unknown"] },
+        "user_consent": { "enum": ["allowed", "restricted", "unknown"], "description": "Entra: can a normal user consent to a third-party OAuth app?" },
+        "mfa_signal": { "type": "string", "description": "any benign signal about MFA/strong-auth enforcement on a test flow" }
+      }
+    },
+    "test_accounts": {
+      "type": "array",
+      "description": "authorized test accounts (redacted references only — never store credentials here)",
+      "items": { "type": "object", "additionalProperties": false, "properties": { "ref": { "type": "string" }, "provider": { "type": "string" }, "role": { "type": "string" } } }
+    },
+    "oob": { "type": "object", "additionalProperties": false, "properties": { "collaborator": { "type": "string" } } }
+  }
+}

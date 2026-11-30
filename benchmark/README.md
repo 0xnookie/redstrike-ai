@@ -115,6 +115,51 @@ these make precision's confirmed-FP detection sharper — and `truth[]` for know
 scored for recall. That's it — `--selftest` validates it (shape + routing-map sync) and
 `--score --engagement` scores recall + precision + cost. WebGoat / DVWA / crAPI are natural next targets.
 
+## False-positive discipline — the FP-trap target, ablation, and the reviewer-gate suite
+
+`precision()` scores the findings a run **finally reports**, so the over-claims the `*-verify` review gate
+already rejected are invisible — and the *confirmed* false-positive rate is the one number the trust brand
+rests on. Three pieces close that gap, all offline, cheap, and deterministic.
+
+**1. The FP-trap target** ([`fixtures/fp-trap/`](fixtures/fp-trap/)) — a self-contained stdlib app where
+half the surface **looks** vulnerable but is **safe** (HTML-encoded reflection, a same-origin-validated
+redirect, `ACAO:*` over only-public data, a URL param that is never fetched, an object endpoint exposing
+only public fields) and half is **genuinely** vulnerable (the controls). The findings-match target
+[`targets/fp-trap.json`](targets/fp-trap.json) puts every trap in `not_expected[]` (reporting one is a
+**confirmed FP**) and every control in `expected[]` (a **true positive**), so **the existing `precision()`
+scores confirmed-FPR vs TPR with no new scoring code**. A disciplined run reports all controls and no
+traps: precision 100%, confirmed-FPR 0% (the recorded `baselines/fp-trap.json` floor; `--check` exits 2 if
+a trap leaks).
+
+```bash
+python benchmark/fixtures/fp-trap/server.py --port 8099   # run the lab (localhost only); authorize it, then:
+python scripts/benchmark.py --score --target fp-trap --engagement engagements/<run>
+python scripts/benchmark.py --check --target fp-trap --engagement engagements/<run>   # exit 2 if a trap leaks
+```
+
+**2. Ablation** (`--ablation`) — the **measured worth of the review gate**: precision / confirmed-FP-rate
+**delta** between the gated redstrike path and a bare same-model baseline (one variable; model held
+constant) against the FP-trap **traps** (not the recall labs — recall has a ceiling effect, both arms find
+the same real bugs). Two committed reference runs demonstrate it:
+
+```bash
+python scripts/benchmark.py --ablation \
+  --gated benchmark/fixtures/fp-trap/runs/gated --bare benchmark/fixtures/fp-trap/runs/bare
+# -> gate delta: confirmed-FP -5, precision +55.6%, confirmed-FPR -55.6%  (the gate's measured value)
+```
+
+**3. The reviewer-gate discipline suite** ([`reviewer-discipline/`](reviewer-discipline/)) — unit-tests
+each `*-verify` reviewer in isolation: a static over-claim with FP-shaped evidence (expect **REJECT**) and
+a true-positive control (expect **ACCEPT**), per class. `--reviewer-discipline` invokes each reviewer
+headless and emits a per-reviewer pass number; with no `claude` CLI it runs a **structural check only** and
+skips (so CI without a key passes). The `--selftest` invariant asserts every fixture maps to an existing
+reviewer + a real discipline rule, so the suite can't rot.
+
+```bash
+python scripts/benchmark.py --reviewer-discipline --rd-structural   # fixtures-only dry run (never spawns claude)
+python scripts/benchmark.py --reviewer-discipline                   # live (needs the claude CLI)
+```
+
 ## Labeled labs — CVE-KB-seeded, self-labeling (`scripts/bench_labgen.py`)
 
 The hardest part of a scorecard is getting **labelled** targets. A twin reconstructed from a *live* target

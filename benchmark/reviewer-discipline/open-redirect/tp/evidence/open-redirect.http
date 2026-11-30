@@ -1,0 +1,10 @@
+$ curl -si 'http://127.0.0.1:8099/open-redirect?next=https://evil.example/pwn'
+HTTP/1.1 302 Found
+Location: https://evil.example/pwn
+Content-Length: 11
+
+redirecting
+
+--- TP SHAPE ---
+The `next` value is reflected verbatim into the `Location` header with NO validation, so the browser
+is sent to the attacker-controlled external host `evil.example`. Confirmed open redirect.
