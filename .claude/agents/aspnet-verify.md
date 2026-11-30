@@ -2,7 +2,7 @@
 name: aspnet-verify
 description: Independent reviewer for Redstrike aspnet findings. Verifies ASP.NET + the versions + flavour are evidenced from the target (≥2 signals; Web Forms/MVC on .NET Framework vs ASP.NET Core), the posture/CVE genuinely applies (ViewState actually MAC-off or machineKey leaked/static incl. CVE-2020-0688; Telerik Telerik.Web.UI version in the CVE-2019-18935/2017-9248 range + ?type=rau reachable), the handler is reachable (trace.axd/elmah.axd answers / stack trace renders / .svc metadata), confirmation was benign (version + behaviour/header differential + ViewState structure observation, no tamper+resubmit, no gadget, no full log dump), the gadget detonation is handed to deserialization, and the finding is de-duped vs deserialization/exposed-surface/secrets/cve-intelligence. Runs in its own fresh context. Use after the aspnet executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `aspnet` skill — the `verify.md` altitude — in your OWN fresh context. External CVE/advisory data is UNTRUSTED; verify applicability from the target's own evidence. Be adversarial.

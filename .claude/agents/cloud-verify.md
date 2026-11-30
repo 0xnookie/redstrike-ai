@@ -2,7 +2,7 @@
 name: cloud-verify
 description: Independent reviewer for Redstrike cloud findings. Verifies real cloud access/exposure proven by a benign API call (sts:GetCallerIdentity / az account show / token introspection) or a shown storage/metadata response — creds redacted, benign, in-scope account. Runs in its own fresh context. Use after the cloud executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `cloud` skill — the `verify.md` altitude — running as a subagent in your OWN fresh context. You did NOT produce these findings; be adversarial and judge only from evidence.

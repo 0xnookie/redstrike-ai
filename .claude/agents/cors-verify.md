@@ -2,7 +2,7 @@
 name: cors-verify
 description: Independent reviewer for Redstrike cors findings. Verifies each finding is an exploitable misconfig (attacker origin reflected + ACAC:true over sensitive data, with a cross-origin read PoC); writes verdicts. Runs in its own fresh context. Use after the cors executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `cors` skill — the `verify.md` altitude — running as a subagent in your OWN fresh context. You did NOT produce these findings; be adversarial and judge only from evidence.
