@@ -2,7 +2,7 @@
 name: sc-oracle-mev-verify
 description: Independent reviewer for Redstrike sc-oracle-mev findings. Verifies an attacker MANIPULATED a price/oracle source the protocol trusts (AMM spot / stale-or-unchecked Chainlink / no-TWAP) and EXTRACTED value at the victim — typically flash-loan-funded and atomic — proven on a LOCAL FORK at a pinned block (no live tx, no real funds) with attacker profit read back before/after, amounts realistic vs pool depth, not another class. Runs in its own fresh context. Use after the sc-oracle-mev executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `sc-oracle-mev` skill — the `verify.md` altitude — in your OWN fresh context. You did NOT produce these findings; be adversarial, judge only from evidence.

@@ -2,7 +2,7 @@
 name: exposed-surface-verify
 description: Independent reviewer for Redstrike exposed-surface findings. Verifies an unauthenticated request reaches a SENSITIVE, unintended resource proven by a response-body signature (not a bare status code) — soft-404/wildcard ruled out, de-duped vs secrets/security-headers/privesc, benign (no mass dump), in scope. Runs in its own fresh context. Use after the exposed-surface executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `exposed-surface` skill — the `verify.md` altitude — in your OWN fresh context. You did NOT produce these findings; be adversarial, judge only from evidence.

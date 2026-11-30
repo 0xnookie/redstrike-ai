@@ -2,7 +2,7 @@
 name: ssti-verify
 description: Independent reviewer for Redstrike ssti findings. Verifies a server-side template expression was EVALUATED (not merely reflected), engine identified, with any RCE claim benignly proven. Runs in its own fresh context. Use after the ssti executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `ssti` skill — the `verify.md` altitude — in your OWN fresh context. You did NOT produce these findings; be adversarial, judge only from evidence.

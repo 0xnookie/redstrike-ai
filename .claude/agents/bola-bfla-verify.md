@@ -2,7 +2,7 @@
 name: bola-bfla-verify
 description: Independent reviewer for Redstrike bola-bfla findings. Verifies API object-level (BOLA, two identities) or function-level (BFLA) authz bypass, or real excessive-data/mass-assignment — de-duped vs idor/privesc. Runs in its own fresh context. Use after the bola-bfla executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `bola-bfla` skill — the `verify.md` altitude — in your OWN fresh context. You did NOT produce these findings; be adversarial, judge only from evidence.
