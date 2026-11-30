@@ -15,14 +15,15 @@ executors and feeders run on Opus. **Do not retier an executor or feeder.**
 **Reviewers (defense) — `model: sonnet`.** A `*-verify` reviewer is read-only: it `Read`/`Grep`/`Glob`/`Bash`-es
 an engagement's `findings.json` + evidence and renders a verdict (`verify-base.md` + `review-base.md`
 altitude). It never crafts or sends an attack. Judging a findings file is a defensive, read-only task — it
-does not trip the safeguard. The proof is already in-tree: the cross-model second reviewer
-(`adversarial-verify`) and the cross-model exhaustion adversary (`exhaustion-adversary`) have run on
-`model: sonnet` all along, doing exactly this kind of review work. Every per-class `*-verify` reviewer is
-retiered to `sonnet` on the same basis.
+does not trip the safeguard. The proof is already in-tree: the end-of-run exhaustion adversary
+(`exhaustion-adversary`) has run on `model: sonnet` all along, doing exactly this kind of review work. Every
+per-class `*-verify` reviewer is retiered to `sonnet` on the same basis.
 
-Note: `adversarial-verify` and `exhaustion-adversary` were already `sonnet` and are left untouched; the
-former's body prose still describes the per-class reviewers as "`model: inherit`" — that narrative is now
-stale but its pin is correct, and it is out of the retier lane (we touch only the `model:` line).
+**Cross-model second review stays distinct.** `adversarial-verify` (the high-stakes SECOND reviewer) is pinned
+to `model: opus` — a DIFFERENT model than the now-`sonnet` primary reviewers — so an accepted High/Critical or
+composite finding still faces two different review models and no single model's blind spot passes both. Its
+bounded, high-stakes-only scope keeps the opus cost small. `exhaustion-adversary` (the end-of-run coverage
+critic, not a per-finding reviewer) stays `sonnet`.
 
 ## Why this is ~0 recall cost
 
