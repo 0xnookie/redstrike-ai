@@ -12,6 +12,14 @@ required step) was reached WITHOUT completing the intended auth. Re-run the bypa
       fixation, reset flaw) is what granted access, reproducibly — not a misconfigured test.
 - [ ] **Not a client-only illusion.** A flipped client-side flag must result in SERVER-granted access
       (the server actually served protected data/performed the action), not just a UI change.
+- [ ] **A validation-shaped 400/422 is NOT a bypass — disprove it with a minimal WELL-FORMED body.** A
+      malformed/injection payload that returns `400`/`422` (or a parser/validation error) is the SANITISER
+      rejecting the input, often read as "the auth check never ran → bypass". Re-send the SAME request with a
+      minimal WELL-FORMED body: if the server now returns `401`/`403`, that PROVES auth sits BEHIND the
+      sanitiser — the 400 was input validation, not an auth gap, and the finding is a false positive. Only a
+      well-formed, validly-parsed request that reaches a protected state WITHOUT valid auth is a real bypass.
+      (Layer ordering: sanitiser → auth means a pre-auth 400 says nothing about auth.) Reject if the
+      well-formed re-send yields 401/403.
 - [ ] **Benign + no real-user impact.** Test account; no real brute-force / lockouts; reset/MFA done
       on tester-controlled accounts; approved.
 - [ ] **In scope.**

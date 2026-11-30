@@ -288,6 +288,20 @@ Once a report exists over a non-empty inbox that hasn't re-converged, `verify_co
 See `skills/_contract/reconvergence.md`. This is breadth DISCOVERED DURING the hunt — the symmetric control
 to the escalation ladder (depth) and the surface ledger (recon-time breadth).
 
+**e.1 Mid-engagement state-change detection (the target moves — any re-run / resume / re-check).** The target
+is not a static photograph: between a baseline recon and a re-run (a retest, a resumed engagement, or a mid-hunt
+re-check) a deploy ships, a WAF rule tightens, a flag flips — **or a concurrent attacker trips a mitigation.**
+On a resume (the `runloop` / `continue_prompt` loop), re-run recon and then diff the recon SURFACE against the
+prior snapshot: `python scripts/surface_diff.py --baseline-engagement <prior-or-saved-snapshot> --engagement
+<dir> --emit-inbox <dir>/reconvergence/inbox.jsonl`. It classifies the delta — new subdomains/hosts,
+`auth-gate-opened` (401/403→2xx) flips, tech-stack drift, newly-exposed secrets — and emits the new/newly-reachable
+surface straight into the re-convergence inbox (§2e) so the reopened classes test it. **A finding (or a surface)
+that STOPS reproducing is a STATE-CHANGE EVENT to INVESTIGATE and report in BOTH states — never a silent
+false-positive retraction**: classify the mitigation depth (a WAF/edge 403 is often bypassable → still a finding
+with a caveat; a code-fix is a real remediation), and keep the T0 sealed evidence. The host-discovery/osint T0
+`fingerprint` (§1) is the baseline this diffs against; the strategist re-ranks around the changed surface. See
+`skills/_contract/mid-engagement-ir.md`.
+
 **After EACH findings-producing skill:** run its mechanical gate (`verify_completion.py`), then launch its
 `<skill>-verify` reviewer subagent. **Only `accepted` findings advance.** The verdict must come from that
 **independent `<class>-verify` agent — never your own self-attestation**: once a report exists,

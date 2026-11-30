@@ -134,6 +134,14 @@ On a later call: read the current `hunt_plan.json` + the engagement findings, ma
 accepted findings), and re-emit. It never resurrects a `done` class's coverage obligation or changes
 the ledger — it only re-orders what is still queued.
 
+**Re-ranking after a mid-engagement state change (re-run / resume).** When a resume runs `scripts/surface_diff.py`
+and it reports a surface delta (`skills/_contract/mid-engagement-ir.md`) — an `auth-gate-opened` flip, a new
+subdomain/host, a tech-stack drift — those classes are re-opened in the coverage ledger (via the re-convergence
+inbox) and you are re-invoked. Treat the newly-reachable/changed surface as high-priority re-opened work and rank
+it toward the FRONT of the remaining queue (a tech-drift host warrants re-ranking cve-intelligence sooner). The
+`surface_diff` report is a READ-ONLY input, exactly like the ledgers — you still never skip a class, write a
+ledger, or lower the floor; you only re-order the re-opened work.
+
 **Re-ranking after the exhaustion adversary.** When the cross-model `exhaustion-adversary` (redstrike SKILL
 §3.5) returns `found_gaps` at pre-report, `coverage.py` re-opens the categories those gaps name and the
 orchestrator re-drives them. If you are re-invoked at that point, treat each adversary `found_gap`'s

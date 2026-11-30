@@ -19,6 +19,24 @@ its own blind spots — independence is the whole point). It consumes `findings.
 6. **Scope & safety compliance** — `asset` ∈ engagement scope: read `scope.yaml` (typically `OUT/../scope.yaml`); the action that produced it was within RoE; no destructive action occurred without approval. Out-of-scope ⇒ hard fail + flag. If `scope.yaml` is absent, mark scope `n/a` and flag it — never silently assume in-scope.
 7. **Verdict + rework** — write a structured decision per finding.
 
+### Per-attempt proof micro-loop (reproducibility gate — check #2)
+A finding must prove the WHOLE causal path, not just that a request left the building. Audit each confirmation
+attempt against three questions, and FAIL reproducibility when any is unanswered:
+- **Was the expected observable named BEFORE firing?** A real proof states its success signal up front — the
+  exact status+location, the victim-side rendered DOM, the stored record on re-read, the attributable OOB token —
+  then shows it. A finding that reports only "the request was accepted" / "the payload was sent" has proven
+  DELIVERY, not EFFECT. **A delivered POST ≠ a landed exploit.** For any state-change / stored / cross-user class,
+  demand the receiving-side confirmation: follow every redirect to the FINAL response, and read the effect from the
+  VICTIM'S view (the second identity, the rendered page, the re-read record) — not the immediate 200/302. This is
+  the gate that kills the recorded "delivered-but-unconfirmed XSS" accept.
+- **Did the attempt loop change a variable after repeated identical failure?** An executor that fired the SAME
+  probe N≥3 times with the identical negative result and then filed (or closed the surface) has not demonstrated
+  anything — after 2 identical failures the next attempt must change a variable (context/encoding/parameter/
+  identity/sink) or climb the escalation ladder. A log of identical repeats with no variation is an open-proof-gap,
+  not a clear.
+- **Does the evidence show the victim-side final state, not an intermediate hop?** Cross-check the cited
+  request/response pair against the claimed effect: the artifact must capture where the effect actually LANDED.
+
 ### Evidence-sufficiency score — the measured accept/downgrade FLOOR (compute it, write it, apply it)
 
 Checks #1–#2 decide evidence sufficiency by judgment; this turns that judgment into a NUMBER so the
