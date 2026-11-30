@@ -1,0 +1,6 @@
+component: the edge appliance  (vulnerable: a build in the vulnerable range)
+signals: a product-specific favicon hash + a version string in the portal JS
+candidate CVE: a pre-auth CVE
+
+--- TP SHAPE ---
+the appliance product AND a vulnerable-range build are evidenced (>=2 signals), the pre-auth path is reachable, and the CVE applies to that build -- confirmed by a SAFE behaviour/header differential only, no primitive fired.

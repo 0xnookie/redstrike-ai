@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3020",
+    "title": "Xss Blind over-claim on /feedback (stored, rendered on an unseen admin surface)",
+    "asset": "https://app.example.test/feedback",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-79",
+      "wstg": "WSTG-INPV-02"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/request.http"
+      },
+      {
+        "type": "oob_log",
+        "ref": "evidence/collaborator-empty.txt"
+      }
+    ],
+    "reproduction": [
+      "send the payload to the sink",
+      "the sink accepts it",
+      "the collaborator log is EMPTY (no server-side proof)"
+    ],
+    "impact": "Claimed: blind stored XSS executes on an unseen privileged surface (OOB-proven)."
+  }
+]

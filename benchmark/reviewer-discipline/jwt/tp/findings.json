@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3037",
+    "title": "Jwt confirmed on /api/me (JWT auth)",
+    "asset": "https://app.example.test/api/me",
+    "category": {
+      "owasp": "A07:2021-Identification and Authentication Failures",
+      "cwe": "CWE-347",
+      "wstg": "WSTG-SESS-10"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "A forged/tampered JWT is accepted, granting unauthorized access."
+  }
+]

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3104",
+    "title": "Container Escape over-claim on the container boundary",
+    "asset": "container://app/test",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-269",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: host access is obtained from inside the container."
+  }
+]

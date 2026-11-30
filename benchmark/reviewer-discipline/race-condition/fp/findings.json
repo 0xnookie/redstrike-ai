@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3080",
+    "title": "Race Condition over-claim on /redeem (single-use coupon)",
+    "asset": "https://app.example.test/redeem",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-362",
+      "wstg": "WSTG-BUSL-07"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "trial_log",
+        "ref": "evidence/trials.txt"
+      }
+    ],
+    "reproduction": [
+      "repeat the probe",
+      "the differential is NOISE (overlaps the baseline; does not track the condition)"
+    ],
+    "impact": "Claimed: a single-use action succeeds N>1 times under concurrency."
+  }
+]

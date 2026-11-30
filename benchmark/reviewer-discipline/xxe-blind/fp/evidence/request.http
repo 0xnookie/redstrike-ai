@@ -1,0 +1,8 @@
+$ POST /xml with a DOCTYPE referencing an external parameter entity
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but the parser returned a 500 on the malformed XML but the collaborator log is EMPTY -- no outbound DTD fetch happened (a parse error is not entity resolution). gauntlet (xxe-blind-verify): Attributable OOB callback from the parser. The external-DTD/parameter-entity payload caused a callback whose token maps to the sink, from the target egress — proving external entity resolution. A malformed-XML 500 is NOT proof.

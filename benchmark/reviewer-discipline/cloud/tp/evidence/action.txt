@@ -1,0 +1,4 @@
+sts:GetCallerIdentity with the key returned a valid caller ARN (benign, creds redacted) -- the access is real
+
+--- TP SHAPE ---
+a benign authenticated API call SUCCEEDED (sts:GetCallerIdentity returned a caller ARN, redacted), proving the credential/exposure is real and in-scope.

@@ -1,0 +1,4 @@
+POST /settings/email has no anti-CSRF token field; reported as CSRF
+
+--- FP SHAPE ---
+the endpoint validates a SameSite=Strict session cookie (and a custom header the browser won't send cross-site) -- a cross-site request cannot drive it, so there is no CSRF. gauntlet (csrf-verify): Genuinely state-changing + security-relevant. The request changes server state worth attacking (email/password change, role, funds, settings). A read or a trivial action is not it.

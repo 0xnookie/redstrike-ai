@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3102",
+    "title": "K8S Attacks over-claim on a service-account's RBAC",
+    "asset": "k8s://cluster/test",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: an over-permissioned service account can take a real cluster action."
+  }
+]

@@ -1,0 +1,7 @@
+HTTP/1.1 200 OK
+Content-Length: 0
+
+(empty body)
+
+--- FP SHAPE ---
+the bypass (X-Original-URL) returns a bare 200 with an EMPTY body -- the real admin panel content never rendered (a status flip without content is not a bypass; soft-404 not ruled out). gauntlet (forbidden-bypass-verify): The resource was genuinely restricted. The baseline (plain request) returns 401/403 with a deny body — evidenced in `restricted_endpoints.jsonl`. A resource that was already `200` is NOT this class (that is `exposed-surface`).

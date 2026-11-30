@@ -1,0 +1,31 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3019",
+    "title": "Deserialization confirmed on /session (serialized cookie)",
+    "asset": "https://app.example.test/session",
+    "category": {
+      "owasp": "A08:2021-Software and Data Integrity Failures",
+      "cwe": "CWE-502",
+      "wstg": "WSTG-INPV-11"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/request.http"
+      },
+      {
+        "type": "oob_log",
+        "ref": "evidence/collaborator-capture.txt"
+      }
+    ],
+    "reproduction": [
+      "send the token-tagged payload to the sink",
+      "an attributable OOB callback for token rdq7f3a2k9z arrives from the target egress"
+    ],
+    "impact": "Unsafe deserialization of attacker data (RCE feasibility, OOB-proven benignly)."
+  }
+]

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3054",
+    "title": "Sharepoint over-claim on SharePoint on-prem",
+    "asset": "https://sp.example.test/",
+    "category": {
+      "owasp": "A06:2021-Vulnerable and Outdated Components",
+      "cwe": "CWE-1035",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "fingerprint",
+        "ref": "evidence/fingerprint.txt"
+      }
+    ],
+    "reproduction": [
+      "fingerprint the component/version",
+      "assert a CVE that does NOT apply to the running version / is not reachable"
+    ],
+    "impact": "Claimed: a build-matched SharePoint on-prem CVE, reachable."
+  }
+]

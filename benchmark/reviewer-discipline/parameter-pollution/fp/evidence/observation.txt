@@ -1,0 +1,4 @@
+?page=1&page=2 returns page 2; reported as HTTP parameter pollution
+
+--- FP SHAPE ---
+the duplicate only changed a cosmetic pagination value -- no SECURITY decision (authz, identity, price, filter) flipped, so it is harmless last-wins parsing. gauntlet (parameter-pollution-verify): A security decision actually changed. The PoC shows the polluted parameter flipping an authz check, an identity, a price/amount, a redirect target, or smuggling a payload past a filter — not a cosmetic "which value echoes" curiosity.

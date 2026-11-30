@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3010",
+    "title": "Ssrf Cloud over-claim on /import (url param reaching the cloud metadata service)",
+    "asset": "https://app.example.test/import",
+    "category": {
+      "owasp": "A10:2021-SSRF",
+      "cwe": "CWE-918",
+      "wstg": "WSTG-INPV-19"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/request.http"
+      },
+      {
+        "type": "oob_log",
+        "ref": "evidence/collaborator-empty.txt"
+      }
+    ],
+    "reproduction": [
+      "send the payload to the sink",
+      "the sink accepts it",
+      "the collaborator log is EMPTY (no server-side proof)"
+    ],
+    "impact": "Claimed: SSRF retrieves cloud instance credentials from the metadata service."
+  }
+]

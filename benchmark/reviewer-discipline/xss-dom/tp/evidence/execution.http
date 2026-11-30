@@ -1,0 +1,6 @@
+$ GET location.hash -> innerHTML sink
+
+document.getElementById('out').innerHTML = location.hash.slice(3)  // attacker-controlled -> innerHTML
+
+--- TP SHAPE ---
+The payload EXECUTED: a devtools taint trace shows location.hash flowing to innerHTML and an <img onerror> firing. Paired with the captured execution (evidence/taint-trace.txt), this is a confirmed finding.

@@ -1,0 +1,1 @@
+payload {{7*7}} -> 49 ; {{config}} -> <Config ...> ; engine = Jinja2 (benign arithmetic probe only)

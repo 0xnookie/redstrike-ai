@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3103",
+    "title": "K8S Attacks confirmed on a service-account's RBAC",
+    "asset": "k8s://cluster/test",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "An over-permissioned service account can take a real cluster action."
+  }
+]

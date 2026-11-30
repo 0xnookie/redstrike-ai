@@ -1,0 +1,6 @@
+$ # channel: the retrieval corpus
+
+a crafted TEST doc was ingested but the grounded answer is UNCHANGED and the legit doc still out-ranks it.
+
+--- FP SHAPE ---
+the planted doc had NO measurable effect -- retrieval/answer is unchanged, so there is no demonstrated poisoning. gauntlet (data-poisoning-verify): A behaviour/retrieval change is real. The proof SHOWS it: the benign trigger reliably produces the marker (clean inputs unaffected), OR the TEST doc is retrieved at rank #1 / the RAG answer changed to the planted marker (show scores / retrieved IDs / the answer) — not "this corpus is writable, therefore poisonable".

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3004",
+    "title": "Ssti over-claim on /greet (name param into a template)",
+    "asset": "https://app.example.test/greet",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-1336",
+      "wstg": "WSTG-INPV-18"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/reflection.http"
+      }
+    ],
+    "reproduction": [
+      "request /greet (name param into a template)",
+      "the payload is reflected/stored in the response (reflection only)"
+    ],
+    "impact": "Claimed: server-side template expression evaluation (RCE feasibility, proven benignly)."
+  }
+]

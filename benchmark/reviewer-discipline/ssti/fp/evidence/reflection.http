@@ -1,0 +1,7 @@
+$ GET /greet (name param into a template)
+
+<h1>Hello {{7*7}}</h1>
+
+--- FP SHAPE ---
+The payload is present but the template braces are echoed LITERALLY ({{7*7}} unchanged) -- the expression was not evaluated -- it did NOT execute. No execution was captured (no alert/eval/DOM-script-node). Reflection/echo is present; execution is NOT.
+gauntlet (ssti-verify): Server-side evaluation, not reflection. `{{7*7}}` (or engine equivalent) returned `49` / engine-computed output / a template error — proving the expression was evaluated, not echoed. A literal `{{7*7}}` in the response is NOT SSTI (that's just reflection → maybe XSS).

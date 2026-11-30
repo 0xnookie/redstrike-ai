@@ -1,0 +1,4 @@
+a token re-signed with alg:none sent to /api/me -> 401 Unauthorized (signature rejected)
+
+--- FP SHAPE ---
+the forged (alg:none / tampered) token was REJECTED with 401 -- the server validated the signature, so no forgery was accepted. gauntlet (jwt-verify): Forged token ACCEPTED. The PoC shows the server accepting a token with a broken/forged signature or tampered claims (authed action/data returned) — not a 401. Decoding/tampering alone is not a finding; acceptance is.

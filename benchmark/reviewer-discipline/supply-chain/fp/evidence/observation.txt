@@ -1,0 +1,4 @@
+an internal package name 'internal-utils' is unclaimed on the public registry; reported as dependency confusion
+
+--- FP SHAPE ---
+an unclaimed public name is THEORETICAL -- no resolver was shown to prefer an attacker-published version, and a known-good control was not ruled out. gauntlet (supply-chain-verify): The exposure is real, not theoretical. Either the resolver demonstrably pulled/preferred the attacker-named/higher-version TEST package (show the install/resolve log) OR a TEST package's install hook fired an attributable OOB callback — not merely "this internal name looks unclaimed".

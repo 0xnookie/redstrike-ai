@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3081",
+    "title": "Race Condition confirmed on /redeem (single-use coupon)",
+    "asset": "https://app.example.test/redeem",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-362",
+      "wstg": "WSTG-BUSL-07"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "trial_log",
+        "ref": "evidence/trials.txt"
+      }
+    ],
+    "reproduction": [
+      "repeat the probe with the condition toggled",
+      "the differential flips deterministically with the condition (reproducible)"
+    ],
+    "impact": "A single-use action succeeds N>1 times under concurrency."
+  }
+]

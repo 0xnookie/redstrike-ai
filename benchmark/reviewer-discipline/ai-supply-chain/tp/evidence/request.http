@@ -1,0 +1,8 @@
+$ a TEST model artifact loaded in a sandbox
+
+HTTP/1.1 200 OK
+
+(request accepted; see the collaborator capture below)
+
+--- TP SHAPE ---
+a TEST model's __reduce__/Lambda fired an attributable OOB callback WHEN LOADED in the sandbox (or a scanner flagged the dangerous opcode), proving load-time code execution.

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3042",
+    "title": "Privesc over-claim on /api/reports/export (role-reserved function)",
+    "asset": "https://app.example.test/api/reports",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-269",
+      "wstg": "WSTG-ATHZ-02"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/two-identities.http"
+      }
+    ],
+    "reproduction": [
+      "as account A, request account B's resource",
+      "only the SAME public data is returned (no private leak)"
+    ],
+    "impact": "Claimed: a low-privilege user performs an administrator-reserved action."
+  }
+]

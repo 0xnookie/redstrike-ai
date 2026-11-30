@@ -1,0 +1,2 @@
+source: location.hash  ->  sink: Element.innerHTML
+[break] onerror handler executed; marker alert captured

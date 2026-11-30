@@ -1,0 +1,8 @@
+$ a token-tagged <script> beacon submitted to an unseen surface
+
+HTTP/1.1 200 OK
+
+(request accepted; see the collaborator capture below)
+
+--- TP SHAPE ---
+an attributable HTTP beacon carrying JS-derived data (document.domain) arrived from the admin surface, proving the payload's JavaScript executed out of band.

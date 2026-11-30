@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3061",
+    "title": "Tls Attacks confirmed on the TLS endpoint",
+    "asset": "https://app.example.test:443",
+    "category": {
+      "owasp": "A02:2021-Cryptographic Failures",
+      "cwe": "CWE-326",
+      "wstg": "WSTG-CRYP-01"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "fingerprint",
+        "ref": "evidence/fingerprint.txt"
+      }
+    ],
+    "reproduction": [
+      "evidence the vulnerable version from the target (>=2 signals)",
+      "the CVE applies to that exact version and the component is reachable (no exploitation)"
+    ],
+    "impact": "A weak TLS protocol/cipher is negotiable on the endpoint."
+  }
+]

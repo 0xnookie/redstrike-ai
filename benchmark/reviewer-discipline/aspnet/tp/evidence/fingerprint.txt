@@ -1,0 +1,6 @@
+component: ASP.NET Web Forms  (vulnerable: .NET Framework Web Forms, machineKey leaked)
+signals: X-AspNet-Version + __VIEWSTATE structure + a leaked web.config machineKey
+candidate CVE: CVE-2020-0688
+
+--- TP SHAPE ---
+ASP.NET Web Forms is evidenced (>=2 signals), a static machineKey is leaked, and __VIEWSTATE lacks MAC -- the CVE-2020-0688 precondition holds; confirmed by ViewState structure only, no tamper+resubmit.

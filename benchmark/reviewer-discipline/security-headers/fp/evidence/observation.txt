@@ -1,0 +1,4 @@
+the home page is missing Strict-Transport-Security; reported as High with no further context
+
+--- FP SHAPE ---
+a missing header reported as best-practice with NO concrete contextual attack path (the site is HTTPS-only and HSTS-preloaded upstream) -- severity-inflated housekeeping. gauntlet (security-headers-verify): Concrete attack path, not best-practice. Each reported item names a real, contextual exploit it enables here — e.g. missing/weak CSP AND a reflected-input sink; missing HSTS AND the site is reachable over http with no redirect; missing `X-Content-Type-Options` AND a sniffable user-controlled upload. "Header absent" with no path ⇒ Info at most, usually not a finding.

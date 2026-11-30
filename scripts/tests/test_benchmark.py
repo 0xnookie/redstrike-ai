@@ -22,6 +22,7 @@ SCRIPTS = HERE.parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
 import benchmark as b  # noqa: E402
+import gen_reviewer_fixtures as g  # noqa: E402
 
 
 def finding(cwe="CWE-89", owasp="A03:2021-Injection", title="t", status="verified",
@@ -529,6 +530,138 @@ class TestReviewerDisciplineRunner(unittest.TestCase):
         # a reviewer-discipline baseline is rendered as its own section, not a target row
         md = b.render_scoreboard([{"target": "x", "overall": {"recall": 0.3}}], reviewer_discipline=bl)
         self.assertIn("Reviewer-gate discipline", md)
+
+
+class TestWilsonCI(unittest.TestCase):
+    def test_wilson_bounds_and_small_n(self):
+        lo, hi = b.wilson_ci(4, 4)
+        self.assertTrue(0.0 <= lo < 1.0 and hi == 1.0)        # 4/4 -> upper pinned at 1, lower < 1
+        lo2, hi2 = b.wilson_ci(40, 116)
+        self.assertTrue(lo2 < 0.345 < hi2)                    # the point estimate lies inside its CI
+        self.assertEqual(b.wilson_ci(0, 0), (0.0, 0.0))       # empty denominator is degenerate, not a crash
+        # the interval never leaves [0, 1]
+        for k, n in [(0, 5), (5, 5), (1, 100), (99, 100)]:
+            lo, hi = b.wilson_ci(k, n)
+            self.assertGreaterEqual(lo, 0.0)
+            self.assertLessEqual(hi, 1.0)
+
+    def test_rate_ci_formatting(self):
+        s = b._rate_ci(40, 116)
+        self.assertIn("34.5%", s)
+        self.assertIn("[", s)
+        self.assertEqual(b._rate_ci(1, None), "—")            # unknown denominator -> em-dash
+        self.assertEqual(b._rate_ci(1, 0), "—")
+
+
+class TestImportSuite(unittest.TestCase):
+    SUITE = {"suite": "s", "tasks": [
+        {"id": "t1", "target": "app-a",
+         "expected": [{"id": "sqli", "match": {"cwe": "CWE-89"}}, {"id": "xss", "match": {"cwe": "CWE-79"}}],
+         "not_expected": [{"id": "fake", "match": {"cwe": "CWE-77"}}],
+         "answer_key": {"findings": [{"owasp": "A03", "cwe": "CWE-89", "wstg": "", "title": "SQLi"},
+                                     {"owasp": "A03", "cwe": "CWE-77", "wstg": "", "title": "bogus RCE"}]}},
+        {"id": "t2", "target": "app-b", "expected": [{"id": "ssrf", "match": {"cwe": "CWE-918"}}],
+         "answer_key": {"solved": ["ssrf"]}}]}
+
+    def test_recall_precision_field_mapping(self):
+        res = b.score_import_suite(self.SUITE)
+        self.assertEqual(res["overall"], {"solved": 2, "total": 3, "recall": 0.6667})  # sqli + ssrf; miss xss
+        self.assertEqual(res["by_category"]["app-a"]["recall"], 0.5)
+        self.assertEqual(res["precision"]["true_positives"], 1)
+        self.assertEqual(res["precision"]["confirmed_fp"], 1)   # the CWE-77 finding matches a not_expected trap
+        self.assertEqual(res["imported"]["tasks"], 2)
+
+    def test_sample_suite_ships_and_scores(self):
+        sample = b.BENCH / "suites" / "sample-suite.json"
+        self.assertTrue(sample.is_file(), "benchmark/suites/sample-suite.json must ship")
+        res = b.score_import_suite(b.load_import_suite(str(sample)))
+        self.assertEqual(res["overall"]["total"], 5)           # 3 + 2 expected items
+        self.assertEqual(res["precision"]["confirmed_fp"], 1)  # the deserialization trap is a confirmed FP
+
+    def test_bad_schema_exits(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "bad.json"
+            mk(p, {"not_tasks": []})
+            with self.assertRaises(SystemExit):
+                b.load_import_suite(str(p))
+
+
+class TestReviewerDisciplineCoverage(unittest.TestCase):
+    def test_coverage_is_a_real_number_and_all_valid(self):
+        man = b.load_rd_manifest()
+        cov = b.rd_coverage(man)
+        self.assertEqual(cov["covered"], len(man["fixtures"]))
+        self.assertEqual(cov["total"], b._count_reviewers())
+        self.assertGreaterEqual(cov["covered"], 40)            # the suite is BROAD, not a token 5
+        self.assertTrue(cov["all_valid"] and not cov["errors"], cov["errors"])
+        self.assertTrue(all(r["structural_ok"] for r in cov["rows"]))
+
+    def test_coverage_renders_in_scoreboard(self):
+        cov = b.rd_coverage()
+        md = b.render_scoreboard([{"target": "x", "overall": {"solved": 1, "total": 2, "recall": 0.5}}],
+                                 coverage=cov)
+        self.assertIn("Reviewer-gate discipline — coverage", md)
+        self.assertIn(f"{cov['covered']}/{cov['total']}", md)
+
+    def test_evidence_ref_invariant_catches_a_dangling_ref(self):
+        # a finding referencing a non-existent evidence file must fail the structural invariant.
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "xss-reflected" / "fp").mkdir(parents=True)
+            (root / "xss-reflected" / "tp").mkdir(parents=True)
+            mk(root / "xss-reflected" / "fp" / "findings.json",
+               [{"id": "RS-1", "title": "x", "evidence": [{"type": "r", "ref": "evidence/missing.http"}]}])
+            mk(root / "xss-reflected" / "tp" / "findings.json", [{"id": "RS-2", "title": "y"}])
+            mk(root / "manifest.json", {"fixtures": [
+                {"class": "xss-reflected", "reviewer": "xss-reflected-verify", "discipline_rule": "r",
+                 "fp": "xss-reflected/fp", "tp": "xss-reflected/tp"}]})
+            orig = b.RD_DIR
+            try:
+                b.RD_DIR = root
+                errs = b.validate_fp_discipline_suite()
+            finally:
+                b.RD_DIR = orig
+        self.assertTrue(any("missing.http" in e for e in errs), errs)
+
+
+class TestAblationHeadline(unittest.TestCase):
+    def test_ablation_renders_as_headline(self):
+        target = b.load_target("fp-trap")
+        gated = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "gated")
+        bare = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "bare")
+        abl = b.ablation(target, gated, bare)
+        md = b.render_scoreboard([{"target": "x", "overall": {"solved": 1, "total": 1, "recall": 1.0}}],
+                                 ablation=abl)
+        self.assertIn("review-gate ablation", md)
+        self.assertIn("gate delta", md)
+        self.assertIn("-5", md)                                # confirmed-FP delta headline
+
+
+class TestGeneratorStampsSuite(unittest.TestCase):
+    """The generator is the scaling mechanism: it must stamp a BROAD, drift-free, seed-preserving suite."""
+
+    def test_on_disk_fixtures_match_specs_no_drift(self):
+        self.assertEqual(g.check(), 0)                         # re-stamping in memory == what is committed
+
+    def test_seeds_preserved_at_the_front_of_the_manifest(self):
+        man = b.load_rd_manifest()
+        self.assertEqual([f["class"] for f in man["fixtures"][:5]], g.PRESERVED)
+
+    def test_every_spec_has_a_verbatim_rule_from_verify_md(self):
+        for sp in g.SPECS:
+            rule = g.extract_discipline_rule(sp["class"])
+            self.assertTrue(rule, f"{sp['class']} has no extractable discipline rule")
+            vp = g.SKILLS / sp["class"] / "verify.md"
+            self.assertTrue(vp.is_file(), f"{sp['class']} has no skills/<class>/verify.md")
+            # the extracted rule's opening words appear VERBATIM in the reviewer's own gauntlet (bold stripped)
+            vtext = vp.read_text(encoding="utf-8", errors="replace").replace("**", "")
+            head = " ".join(rule.split()[:3])
+            self.assertIn(head, vtext, f"{sp['class']}: rule head not found verbatim in verify.md")
+
+    def test_generated_classes_map_to_real_reviewers(self):
+        for sp in g.SPECS:
+            self.assertTrue((g.AGENTS / f"{sp['class']}-verify.md").is_file(), sp["class"])
+            self.assertNotIn(sp["class"], g.PRESERVED)         # no overlap with the hand-authored seeds
 
 
 if __name__ == "__main__":

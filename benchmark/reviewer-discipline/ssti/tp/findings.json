@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3005",
+    "title": "Ssti confirmed on /greet (name param into a template)",
+    "asset": "https://app.example.test/greet",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-1336",
+      "wstg": "WSTG-INPV-18"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/execution.http"
+      },
+      {
+        "type": "evaluation",
+        "ref": "evidence/engine-id.txt"
+      }
+    ],
+    "reproduction": [
+      "request /greet (name param into a template)",
+      "the payload is written unescaped and executes",
+      "execution captured in evidence/engine-id.txt"
+    ],
+    "impact": "Server-side template expression evaluation (RCE feasibility, proven benignly)."
+  }
+]

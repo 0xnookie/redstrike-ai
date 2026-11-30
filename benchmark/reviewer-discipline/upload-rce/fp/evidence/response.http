@@ -1,0 +1,4 @@
+POST /upload -> 200 {"stored":"/files/shell.php"}
+
+--- FP SHAPE ---
+the upload was ACCEPTED (200) and the file is stored, but requesting /files/shell.php returns the file as text/plain SOURCE -- it did not execute (storage != execution). gauntlet (upload-rce-verify): Execution, not just upload. The PoC shows the uploaded file EXECUTING — the stored URL returns the benign marker (`RS7F3Q`) rendered by the server, or the webshell called OOB — not merely that an upload succeeded or the file is downloadable as-is.

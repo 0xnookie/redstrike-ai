@@ -1,0 +1,6 @@
+$ # account A requesting account B's resource
+
+POST /api/admin/users/42/role {"role":"admin"} as the low-priv user -> 200 (a function the matrix reserves for admins)
+
+--- TP SHAPE ---
+the low-priv account successfully invoked an ADMIN-reserved function (changing a user's role) that the role matrix denies it -- the action executed and state changed.

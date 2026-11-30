@@ -1,0 +1,8 @@
+$ GET /fetch?url=http://169.254.169.254/latest/meta-data/
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but the endpoint is a by-design URL-PREVIEW: it returns a generic thumbnail for any url and never reached the internal target (no internal content reflected, no outbound request to the metadata host). gauntlet (ssrf-inband-verify): Server-side fetch, not client-side. The fetch originates from the TARGET's egress (evidence: reflected internal content / egress IP), not the tester's browser.

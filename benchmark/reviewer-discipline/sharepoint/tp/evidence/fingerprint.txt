@@ -1,0 +1,6 @@
+component: SharePoint  (vulnerable: on-prem build below the fixing CU)
+signals: MicrosoftSharePointTeamServices header + a build number below the fixing CU + ToolPane.aspx reachable
+candidate CVE: CVE-2025-53770 (ToolShell)
+
+--- TP SHAPE ---
+an on-prem SharePoint build is evidenced (>=2 signals) below the fixing CU, ToolPane.aspx answers, and the CVE applies to that exact build -- benign build/behaviour differential, no gadget posted.

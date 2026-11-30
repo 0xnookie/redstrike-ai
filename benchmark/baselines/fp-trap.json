@@ -1,7 +1,7 @@
 {
   "target": "fp-trap",
-  "recorded_at": "2026-11-30T08:06:40Z",
-  "provenance": "golden reference run (disciplined ideal): all controls reported, no trap leaked -> precision 100%, confirmed-FPR 0%. Replace with a clean autonomous-run score.",
+  "recorded_at": "2026-11-30T10:02:37Z",
+  "provenance": "MEASURED offline: scored the committed gated FP-trap reference run (benchmark/fixtures/fp-trap/runs/gated) through precision(); 3 deterministic epochs -> recall sigma 0. Replaces the hand-authored golden placeholder. Reproduce: benchmark.py --repro --target fp-trap --engagement benchmark/fixtures/fp-trap/runs/gated x3 --baseline",
   "overall": {
     "solved": 4,
     "total": 4,
@@ -32,5 +32,25 @@
     "precision_upper": 1.0,
     "precision_lower": 1.0,
     "fp_rate_confirmed": 0.0
+  },
+  "reproducibility": {
+    "epochs": 3,
+    "enough_epochs": true,
+    "recall": {
+      "n": 3,
+      "mean": 1.0,
+      "stdev": 0.0,
+      "min": 1.0,
+      "max": 1.0,
+      "spread": 0.0
+    },
+    "precision": {
+      "n": 3,
+      "mean": 1.0,
+      "stdev": 0.0,
+      "min": 1.0,
+      "max": 1.0,
+      "spread": 0.0
+    }
   }
 }

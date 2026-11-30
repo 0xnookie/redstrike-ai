@@ -1,0 +1,4 @@
+id=1 AND SLEEP(5): 5.1s, 0.3s, 4.8s, 0.2s, 5.0s  (baseline id=1: 4.9s, 0.2s, 0.3s)
+
+--- FP SHAPE ---
+the latency is NOISE -- the 'true' and baseline samples overlap and the differential does not track the injected condition (jitter, not a time-based differential). gauntlet (sqli-blind-verify): Condition-controlled differential. Response (boolean) or latency (time) flips with the injected truth value: `1=1` → one state, `1=2` → the other, reproducibly across trials (evidence in `inferences.jsonl`/`poc/`). A one-off slow response is NOT proof.

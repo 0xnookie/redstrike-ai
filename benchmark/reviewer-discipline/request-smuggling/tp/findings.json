@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3083",
+    "title": "Request Smuggling confirmed on the front-end/back-end chain",
+    "asset": "https://app.example.test/",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-444",
+      "wstg": "WSTG-INPV-16"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "trial_log",
+        "ref": "evidence/trials.txt"
+      }
+    ],
+    "reproduction": [
+      "repeat the probe with the condition toggled",
+      "the differential flips deterministically with the condition (reproducible)"
+    ],
+    "impact": "An HTTP request-smuggling desync (proven safely via self-canary)."
+  }
+]

@@ -1,0 +1,4 @@
+20 parallel redeems -> 7 successes (balance credited 7x); the SERIAL baseline yields exactly 1 -- the extra successes require concurrency
+
+--- TP SHAPE ---
+concurrency broke the single-use invariant (N>1 successes / balance over-credited), the serial baseline does NOT reproduce it, and the state was reverted.

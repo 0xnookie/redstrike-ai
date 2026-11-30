@@ -1,0 +1,6 @@
+$ GET /greet (name param into a template)
+
+<h1>Hello 49</h1>
+
+--- TP SHAPE ---
+The payload EXECUTED: the payload {{7*7}} rendered as 49 -- server-side evaluation confirmed (Jinja2 fingerprinted). Paired with the captured execution (evidence/engine-id.txt), this is a confirmed finding.

@@ -1,0 +1,6 @@
+component: ASP.NET Web Forms
+detected: MAC enabled
+candidate CVE: CVE-2020-0688
+
+--- FP SHAPE ---
+ViewState is present but MAC validation is ENABLED and no machineKey is leaked -- CVE-2020-0688 needs a static/known machineKey, so the precondition does not hold. gauntlet (aspnet-verify): ASP.NET + versions + flavour evidenced. ASP.NET is proven from the target via ≥2 independent signals (`X-AspNet-Version` / `X-AspNetMvc-Version` / `X-Powered-By: ASP.NET` / `Server: Microsoft-IIS` / `ASP.NET_SessionId`/`.ASPXAUTH` vs `.AspNetCore.*` cookies / `.aspx`/`.asmx`/`.svc` / `__VIEWSTATE` field) — not one header or a guess. The flavour is decided (Framework Web Forms/MVC vs ASP.NET Core): a ViewState finding against an ASP.NET Core app (no Web Forms / no ViewState) is rejected. A tentative version is `confidence: tentative`, not a version-CVE finding.

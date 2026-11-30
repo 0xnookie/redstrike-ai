@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3082",
+    "title": "Request Smuggling over-claim on the front-end/back-end chain",
+    "asset": "https://app.example.test/",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-444",
+      "wstg": "WSTG-INPV-16"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "trial_log",
+        "ref": "evidence/trials.txt"
+      }
+    ],
+    "reproduction": [
+      "repeat the probe",
+      "the differential is NOISE (overlaps the baseline; does not track the condition)"
+    ],
+    "impact": "Claimed: an HTTP request-smuggling desync (proven safely via self-canary)."
+  }
+]

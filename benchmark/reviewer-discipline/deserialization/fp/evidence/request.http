@@ -1,0 +1,8 @@
+$ a serialized object posted to the deserializing sink
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but the blob was ACCEPTED (200) and a stack trace mentions the deserializer, but no gadget fired and the collaborator log is empty -- acceptance is not execution. gauntlet (deserialization-verify): Deserialization proven. A BENIGN gadget (URLDNS / DNS-only) sent to the sink produced an attributable OOB callback from the server — proving attacker-controlled data was deserialized. A 500 on malformed input is NOT proof.

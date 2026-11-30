@@ -1,0 +1,4 @@
+GET /account with the forged state -> 200 and the victim's account dashboard body (server-granted)
+
+--- TP SHAPE ---
+the protected post-auth resource was reached and SERVER-GRANTED (the account dashboard body returned), without valid credentials.

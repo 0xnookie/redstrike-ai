@@ -1,0 +1,6 @@
+$ # account A requesting account B's resource
+
+{"id":7002,"status":"shipped","item":"Widget"}  (only the public order summary, same for any caller)
+
+--- FP SHAPE ---
+account A reading order 7002 returns only the PUBLIC summary (status/item) -- the same fields any customer-service view exposes; no B-specific private data (address, card, email) leaked. gauntlet (bola-bfla-verify): BOLA: cross-owner via two identities. Account A's token retrieved/modified account B's object (both tester-controlled), returning B-specific data — not own/public data.
