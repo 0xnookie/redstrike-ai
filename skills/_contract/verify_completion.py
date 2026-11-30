@@ -885,11 +885,21 @@ def _recon_depth_errors(eng: Path) -> list:
     if not ra or not hasattr(ra, "recon_depth_gaps"):
         return []
     try:
-        gaps = ra.recon_depth_gaps(ra._live_host_names(eng), ra._load_recon_depth(eng))
+        # pass the available test identities so a host's AUTHED surface (post-login crawl + state-flow map) is
+        # ALSO required when accounts are in hand — the symmetric authed partner to the discovery-rung check.
+        idents = ra._identities(eng) if hasattr(ra, "_identities") else None
+        gaps = ra.recon_depth_gaps(ra._live_host_names(eng), ra._load_recon_depth(eng), idents)
     except Exception:  # noqa: BLE001 — a recon-depth read must never crash the completion gate
         return []
-    return ["recon-depth gate (close → every live host must be MAPPED, not shallow-crawled): "
-            f"{g.get('detail', '')} — {g.get('suggested_action', '')}" for g in gaps]
+    out = []
+    for g in gaps:
+        if g.get("type") == "authed-surface-unmapped":
+            out.append("recon-depth gate (close → with identities, the AUTHED surface must be mapped too): "
+                       f"{g.get('detail', '')} — {g.get('suggested_action', '')}")
+        else:
+            out.append("recon-depth gate (close → every live host must be MAPPED, not shallow-crawled): "
+                       f"{g.get('detail', '')} — {g.get('suggested_action', '')}")
+    return out
 
 
 def _source_candidate_ids(eng: Path) -> list:

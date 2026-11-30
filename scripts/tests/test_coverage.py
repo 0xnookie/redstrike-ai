@@ -201,7 +201,7 @@ class DepthSubstanceBar(unittest.TestCase):
     # --- pure substance check ------------------------------------------------
     def test_thresholds_default_and_per_class(self):
         # per-class override (sqli) layered over the map default; an unlisted class falls to default.
-        self.assertEqual(c.depth_thresholds(self.m, "sqli"), {"min_attempts": 5, "min_variants": 2})
+        self.assertEqual(c.depth_thresholds(self.m, "sqli"), {"min_attempts": 5, "min_variants": 3})
         self.assertEqual(c.depth_thresholds(self.m, "open-redirect"),
                          c.depth_thresholds({}, "open-redirect"))  # falls back to the built-in default
         self.assertEqual(c.depth_thresholds({}, "anything"), c._DEFAULT_DEPTH)
@@ -292,12 +292,61 @@ class DepthSubstanceBar(unittest.TestCase):
             eng = pathlib.Path(d)
             self._terminal_ledger(eng)
             led = self._flip(eng, "cors", status="attempted", findings_count=0, attempts=4,
-                             variants_tried=["null-origin", "evil-origin"],
+                             variants_tried=["null-origin", "evil-origin", "wildcard-subdomain"],
                              depth_note="ACAO not reflected for arbitrary origins; ACAC never true")
             ok, _lines, _msgs = c.validate(eng, self.m, strict=False)
             self.assertTrue(ok, _msgs)
             self.assertNotIn("cors", c.shallow_attempted_ids(led, self.m))
             self.assertNotIn("cors", c.redrivable_ids(led, self.m))
+
+    def _surface(self, eng, surfaces):
+        (eng / "surface_ledger.json").write_text(
+            json.dumps({"engagement": eng.name, "generated_at": "x", "surfaces": surfaces}), encoding="utf-8")
+
+    def test_breadth_gap_rejects_depth_substantiated_clear_with_untested_element(self):
+        # DELIVER #3: a class cleared with full DEPTH but a routed surface param still DISCOVERED (untested)
+        # is a BREADTH gap — re-drivable, not covered. coverage.validate reads the surface ledger.
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._terminal_ledger(eng)
+            led = self._flip(eng, "sqli", status="attempted", findings_count=0, attempts=6,
+                             variants_tried=["derive-not-assume", "encoding-ladder", "waf-bypass"],
+                             depth_note="boolean/time/union differential all negative on id")
+            self._surface(eng, [
+                {"id": "p1", "kind": "param", "value": "id@/users", "routed_to": ["sqli"], "status": "tested"},
+                {"id": "p2", "kind": "param", "value": "q@/search", "routed_to": ["sqli"], "status": "discovered"}])
+            ok, _lines, msgs = c.validate(eng, self.m, strict=False)
+            self.assertFalse(ok)
+            self.assertTrue(any("'sqli'" in str(x) and "breadth gap" in str(x) for x in msgs), msgs)
+            self.assertIn("sqli", c.shallow_attempted_ids(led, self.m, c._untested_by_category(eng)))
+            self.assertIn("sqli", c.redrivable_ids(led, self.m, c._untested_by_category(eng)))
+
+    def test_breadth_all_elements_tested_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._terminal_ledger(eng)
+            self._flip(eng, "sqli", status="attempted", findings_count=0, attempts=6,
+                       variants_tried=["derive-not-assume", "encoding-ladder", "waf-bypass"],
+                       depth_note="boolean/time/union differential all negative on id,q")
+            self._surface(eng, [
+                {"id": "p1", "kind": "param", "value": "id@/users", "routed_to": ["sqli"], "status": "tested"},
+                {"id": "p2", "kind": "param", "value": "q@/search", "routed_to": ["sqli"], "status": "skipped",
+                 "reason": "same handler as id@/users, covered"}])
+            ok, _lines, _msgs = c.validate(eng, self.m, strict=False)
+            self.assertTrue(ok, _msgs)
+
+    def test_breadth_without_surface_ledger_is_depth_only(self):
+        # no surface ledger -> breadth not asserted (backward compatible; depth-substantiated clear passes).
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._terminal_ledger(eng)
+            led = self._flip(eng, "sqli", status="attempted", findings_count=0, attempts=6,
+                             variants_tried=["derive-not-assume", "encoding-ladder", "waf-bypass"],
+                             depth_note="boolean/time/union differential all negative on id,q")
+            ok, _lines, _msgs = c.validate(eng, self.m, strict=False)
+            self.assertTrue(ok, _msgs)
+            self.assertNotIn("sqli", c.shallow_attempted_ids(led, self.m))   # depth-only, no breadth input
+            self.assertNotIn("sqli", c.redrivable_ids(led, self.m))
 
     def test_gate_accepts_attempted_with_findings(self):
         with tempfile.TemporaryDirectory() as d:
@@ -355,14 +404,14 @@ class DepthSubstanceBar(unittest.TestCase):
             self._plan_pending(eng)
             with redirect_stdout(io.StringIO()):
                 rc = c.mark(eng, "sqli", "attempted", count=0, require_depth=True, attempts=6,
-                            variants=["derive-not-assume", "encoding-ladder"],
+                            variants=["derive-not-assume", "encoding-ladder", "waf-bypass"],
                             depth_note="boolean+time+union differential all negative on id,q,search params")
             self.assertEqual(rc, 0)
             led = json.loads((eng / "coverage_ledger.json").read_text())
             sqli = next(x for x in led["categories"] if x["id"] == "sqli")
             self.assertEqual(sqli["status"], "attempted")
             self.assertTrue(sqli["depth_substantiated"])
-            self.assertEqual(sqli["variants_tried"], ["derive-not-assume", "encoding-ladder"])
+            self.assertEqual(sqli["variants_tried"], ["derive-not-assume", "encoding-ladder", "waf-bypass"])
             self.assertNotIn("sqli", c.shallow_attempted_ids(led, self.m))
 
     def test_mark_with_findings_is_substantiated(self):

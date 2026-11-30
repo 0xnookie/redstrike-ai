@@ -301,6 +301,19 @@ RECON_RUNGS = {
     "recursive_mount": "recursion into each discovered mount / sub-app / embedded widget",
 }
 
+# AUTHED-SURFACE rungs — REQUIRED (per host) only WHEN test identities exist. Most access-control /
+# BOLA/BFLA / workflow / business-logic bugs live BEHIND auth and ACROSS steps, so an unauth-only map leaves
+# the richest surface undiscovered and reading "mapped". When identities are available each host must prove
+# its POST-LOGIN surface was mapped: an authenticated crawl (per identity) + a state-flow / authed-vs-unauth
+# diff — each RAN with evidence, or recorded an explicit blocker (a login that failed, a step that can't be
+# reached in-scope) so a gap is an HONEST "couldn't, because X", never a silent skip. With NO identity
+# available there is no authed surface to map, so these rungs are not required (that is the honest default,
+# not a hidden pass).
+AUTHED_RUNGS = {
+    "authenticated_crawl": "authenticated crawl of the post-login surface (per identity), or an explicit blocker",
+    "state_flow_map": "multi-step/state-flow map (checkout/reset/upload/admin) + authed-vs-unauth surface diff, or an explicit blocker",
+}
+
 
 def _recon_host_norm(h) -> str:
     """A tolerant host key — strip scheme/userinfo/port/path and lower-case — so a live-host name matches its
@@ -326,20 +339,27 @@ def _rung_satisfied(entry) -> bool:
     return False
 
 
-def recon_depth_gaps(hosts_live, recon_depth) -> list:
+def recon_depth_gaps(hosts_live, recon_depth, identities=None) -> list:
     """Discovery-completeness recall gaps (PURE — inputs injected, unit-testable, no I/O).
 
     hosts_live:  iterable of live-host names (from host_discovery.json).
     recon_depth: the parsed content-discovery recon_depth.json
                  ({"hosts":[{"host":<name>,"rungs":{<rung>:{ran|blocked|skipped,...}}}]}), or None.
+    identities:  iterable of available test-identity labels (from authz-context/api-context). When NON-EMPTY,
+                 the AUTHED-SURFACE rungs (authenticated_crawl / state_flow_map) ALSO become required per host
+                 — the post-login surface is where most access-control/BOLA/logic bugs live, so an unauth-only
+                 map is incomplete. With no identity there is no authed surface to map (not required).
 
     A live host with NO declaration, or with a rung that neither ran-with-evidence nor recorded a blocker, is
-    a `recon-depth-incomplete` gap (high) — a shallow crawl is not a mapped host. [] when there are no live
-    hosts (nothing to map — a pure source audit / empty recon is handled by the diagnostics empty-recon gate).
+    a `recon-depth-incomplete` gap (high); when identities exist, an un-mapped authed rung is a distinct
+    `authed-surface-unmapped` gap (high) — a shallow crawl is not a mapped host, and neither is an unauth-only
+    one when accounts are in hand. [] when there are no live hosts (nothing to map — a pure source audit /
+    empty recon is handled by the diagnostics empty-recon gate).
     """
     hosts = [str(h).strip() for h in (hosts_live or ()) if str(h).strip()]
     if not hosts:
         return []
+    has_ids = bool([str(i).strip() for i in (identities or ()) if str(i).strip()])
     declared = {}
     for h in ((recon_depth or {}).get("hosts") or []):
         if isinstance(h, dict) and (h.get("host") or h.get("name")):
@@ -353,10 +373,13 @@ def recon_depth_gaps(hosts_live, recon_depth) -> list:
         seen.add(key)
         rungs = declared.get(key)
         if rungs is None:
+            want = list(RECON_RUNGS) + (list(AUTHED_RUNGS) if has_ids else [])
             gaps.append({"category": "content-discovery", "type": "recon-depth-incomplete", "severity": "high",
                          "detail": (f"live host '{host}' has NO content-discovery recon-depth declaration — a "
-                                    "crawl-only pass is INCOMPLETE recon, not a mapped host"),
-                         "suggested_action": ("declare each discovery rung (" + ", ".join(RECON_RUNGS)
+                                    "crawl-only pass is INCOMPLETE recon, not a mapped host"
+                                    + (" (test identities exist — the post-login surface must be mapped too)"
+                                       if has_ids else "")),
+                         "suggested_action": ("declare each discovery rung (" + ", ".join(want)
                                     + ") for this host in content-discovery/recon_depth.json — each rung ran "
                                     "(with evidence) or an explicit blocker/skip reason")})
             continue
@@ -368,7 +391,45 @@ def recon_depth_gaps(hosts_live, recon_depth) -> list:
                                     "— a shallow crawl is not a mapped host"),
                          "suggested_action": ("run the rung(s) and record evidence, or record an explicit "
                                     "blocker/skip reason, for this host in content-discovery/recon_depth.json")})
+        if has_ids:
+            authed_missing = [r for r in AUTHED_RUNGS if not _rung_satisfied(rungs.get(r))]
+            if authed_missing:
+                gaps.append({"category": "content-discovery", "type": "authed-surface-unmapped",
+                             "severity": "high",
+                             "detail": (f"live host '{host}' has test identities but its AUTHED surface is "
+                                        f"UNMAPPED — rung(s) {', '.join(authed_missing)} neither ran (with "
+                                        "evidence) nor recorded a blocker. Most access-control/BOLA/workflow/"
+                                        "business-logic bugs live behind auth; an unauth-only map misses that "
+                                        "surface entirely"),
+                             "suggested_action": ("log in per identity and crawl the post-login surface + map "
+                                        "state flows (authed-vs-unauth diff), recording evidence; or record an "
+                                        "explicit blocker (e.g. 'login failed', 'no identity provisioned') per "
+                                        "rung in content-discovery/recon_depth.json")})
     return gaps
+
+
+def _identities(eng: Path) -> list:
+    """Available test-identity labels for this engagement (best-effort; missing = []). Non-empty => the
+    authed-surface rungs become required per host in recon_depth_gaps. Reads the authz-context / api-context
+    identity declarations the orchestrator provisions (the same source surface.py reads for `identity`
+    surfaces)."""
+    out = []
+    for rel in ("authz-context/authz_context.json", "api-context/api_context.json"):
+        p = eng / rel
+        if not p.is_file():
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        for ident in ((d or {}).get("identities") or []):
+            if isinstance(ident, dict):
+                lbl = ident.get("label") or ident.get("role") or ident.get("email") or ident.get("id")
+            else:
+                lbl = ident
+            if lbl and str(lbl).strip():
+                out.append(str(lbl).strip())
+    return out
 
 
 def _live_host_names(eng: Path) -> list:
@@ -486,14 +547,16 @@ def load_and_audit(eng: Path) -> dict:
     # content-discovery recon_depth declaration is INCOMPLETE recon — the shallow-crawl-reads-green miss.
     # Best-effort + additive, exactly like the surface-coverage fold above.
     try:
-        rdg = recon_depth_gaps(_live_host_names(eng), _load_recon_depth(eng))
+        rdg = recon_depth_gaps(_live_host_names(eng), _load_recon_depth(eng), _identities(eng))
     except Exception:  # noqa: BLE001 - a recon-depth read must never take the recall audit down
         rdg = []
     if rdg:
         res["gaps"] = rdg + res["gaps"]
         res["summary"]["total"] += len(rdg)
         res["summary"]["high"] += sum(1 for g in rdg if g["severity"] == "high")
-        res["summary"].setdefault("by_type", {})["recon-depth-incomplete"] = len(rdg)
+        from collections import Counter as _C
+        for _t, _n in _C(g["type"] for g in rdg).items():
+            res["summary"].setdefault("by_type", {})[_t] = _n
     # fold in the MEASURED evidence-sufficiency numbers (the "no measured numbers" roadmap gap): aggregate
     # every finding's evidence_score so the recall dump emits how well the findings are actually proven, not
     # only what was missed. Best-effort + additive (a new `evidence_score` key) — never breaks the gaps contract.
@@ -759,6 +822,27 @@ def selftest() -> None:
     assert recon_depth_gaps(["https://app.example.com:443/app"], rd_ok) == []
     # None declaration with a live host -> gap (the no-recon_depth-file case).
     assert len(recon_depth_gaps(["app.example.com"], None)) == 1
+
+    # 10) AUTHED-SURFACE gate (deliver #2): with identities, the authed rungs become required per host.
+    #     base 5 rungs all satisfied but NO authed rungs -> an authed-surface-unmapped gap (high).
+    g_auth = recon_depth_gaps(["app.example.com"], rd_ok, identities=["low-user", "admin"])
+    assert len(g_auth) == 1 and g_auth[0]["type"] == "authed-surface-unmapped", g_auth
+    assert g_auth[0]["severity"] == "high" and "AUTHED surface is UNMAPPED" in g_auth[0]["detail"]
+    assert "authenticated_crawl" in g_auth[0]["detail"] and "state_flow_map" in g_auth[0]["detail"]
+    # with NO identity the authed rungs are not required -> the same base-complete declaration is clean.
+    assert recon_depth_gaps(["app.example.com"], rd_ok, identities=[]) == []
+    assert recon_depth_gaps(["app.example.com"], rd_ok) == []          # back-compat: no identities arg
+    # an authed rung that RAN with evidence, or recorded an explicit blocker, satisfies it (honest close).
+    full_authed = {"hosts": [{"host": "app.example.com", "rungs": {
+        **{r: {"ran": True, "evidence": "ran"} for r in RECON_RUNGS},
+        "authenticated_crawl": {"ran": True, "evidence": "logged in as low-user+admin, 42 authed urls"},
+        "state_flow_map": {"blocked": "checkout needs a payment method not provisionable in-scope"}}}]}
+    assert recon_depth_gaps(["app.example.com"], full_authed, identities=["low-user"]) == [], \
+        recon_depth_gaps(["app.example.com"], full_authed, identities=["low-user"])
+    # identities + NO declaration at all -> one recon-depth-incomplete gap whose want-list names the authed rungs.
+    g_none = recon_depth_gaps(["app.example.com"], {"hosts": []}, identities=["low-user"])
+    assert len(g_none) == 1 and g_none[0]["type"] == "recon-depth-incomplete"
+    assert "authenticated_crawl" in g_none[0]["suggested_action"], g_none
 
     print("recall_audit selftest: OK")
 

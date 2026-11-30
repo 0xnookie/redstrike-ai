@@ -150,7 +150,11 @@ _ROLLUP_ORDER = ["pending", "blocked", "attempted", "skipped", "n/a"]
 #   * validate() (the completion gate): RECOMPUTES substance from the entry's own fields, so even a
 #             hand-edited `"status":"attempted"` with no depth is REJECTED and re-driven — never counted.
 _MIN_DEPTH_NOTE = 24                                 # chars — a differential/blocker note "of real length"
-_DEFAULT_DEPTH = {"min_attempts": 3, "min_variants": 2}  # fallback when the map declares no depth_substance
+# The DEFAULT floor governs the UNSIGNALLED / medium-prior / no-signal classes (every class the map's
+# depth_substance.classes block does NOT override). Raised 3->4 attempts and 2->3 variants so a shallow
+# "attempted 2 variants" clear no longer passes for an unsignalled class — the recall shallow-clear bar now
+# extends BEYOND only the high-prior classes (the escalation ladder floor), not just them.
+_DEFAULT_DEPTH = {"min_attempts": 4, "min_variants": 3}  # fallback when the map declares no depth_substance
 
 
 def _safe_map() -> dict:
@@ -344,13 +348,27 @@ def _depth_signals(entry: dict) -> dict:
     return {"attempts": attempts, "variants": variants, "note_len": len(note), "has_evidence": has_ev}
 
 
-def attempted_substance_gap(entry: dict, thresholds: dict):
+def attempted_substance_gap(entry: dict, thresholds: dict, untested_elements=None):
     """Return None when an `attempted` entry is substantiated, else a short reason string naming what is
-    missing. A category with >=1 finding is self-evidently substantiated. A zero-finding ('clear') attempt
-    must prove depth: >= min_attempts distinct probe attempts AND >= min_variants technique variants AND a
-    differential/blocker note of real length OR an evidence pointer. Pure (no I/O). A class configured to
-    {min_attempts:0, min_variants:0} is depth-exempt (a deterministic, version-controlled carve-out — never
-    a per-mark runtime bypass)."""
+    missing. A category with >=1 finding is self-evidently substantiated FOR DEPTH. A zero-finding ('clear')
+    attempt must prove depth: >= min_attempts distinct probe attempts AND >= min_variants technique variants
+    AND a differential/blocker note of real length OR an evidence pointer. Pure (no I/O). A class configured
+    to {min_attempts:0, min_variants:0} is depth-exempt (a deterministic, version-controlled carve-out —
+    never a per-mark runtime bypass).
+
+    `untested_elements` closes the BREADTH hole the depth bar alone cannot see: the depth bar counts technique
+    VARIANTS, not the BREADTH of the surface — an executor can clear 2 variants on ONE param and mark the
+    whole class done while other routed params/endpoints go untested. When the caller passes the surface
+    ledger's still-DISCOVERED (untested) elements routed to this class, any such element is a breadth gap
+    (checked FIRST, before the findings exemption) — a per-element surface mark is required, so a depth clear
+    on some elements can never cover the untested ones. Default None => breadth not asserted here (backward
+    compatible; the mark/roll-up call sites that have no surface context pass nothing)."""
+    ue = [str(x).strip() for x in (untested_elements or []) if str(x).strip()]
+    if ue:
+        shown = ", ".join(ue[:6]) + ("…" if len(ue) > 6 else "")
+        return (f"{len(ue)} routed surface element(s) discovered but not individually tested/skipped "
+                f"(breadth gap: {shown}) — breadth is enforced per-ELEMENT; a per-element surface mark is "
+                "required (scripts/surface.py --mark), depth on other elements does not cover these")
     try:
         n = int(entry.get("findings_count") or 0)
     except (TypeError, ValueError):
@@ -374,30 +392,37 @@ def attempted_substance_gap(entry: dict, thresholds: dict):
     return "zero-finding 'attempted' clear lacks depth evidence (" + "; ".join(missing) + ")"
 
 
-def shallow_attempted_ids(led: dict, m: dict) -> list:
-    """Category ids whose `attempted` status FAILS the depth-substance bar — a rubber-stamped shallow clear.
-    The completion gate rejects these and the resume loop must re-drive them. Pure."""
+def shallow_attempted_ids(led: dict, m: dict, untested_by_cat=None) -> list:
+    """Category ids whose `attempted` status FAILS the depth-substance OR per-element BREADTH bar — a
+    rubber-stamped shallow clear, or a class cleared while routed params/endpoints went untested. The
+    completion gate rejects these and the resume loop must re-drive them. `untested_by_cat`
+    ({cat_id: [untested element values]}, from the surface ledger via surface.untested_by_category) adds the
+    breadth dimension; omit it (None) for a depth-only check. Pure."""
+    ubc = untested_by_cat or {}
     out = []
     for c in (led or {}).get("categories", []) or []:
         if not isinstance(c, dict) or str(c.get("status", "")).lower() != "attempted":
             continue
-        if attempted_substance_gap(c, depth_thresholds(m, str(c.get("id") or ""))) is not None:
-            out.append(str(c.get("id")))
+        cid = str(c.get("id") or "")
+        if attempted_substance_gap(c, depth_thresholds(m, cid), ubc.get(cid)) is not None:
+            out.append(cid)
     return out
 
 
-def redrivable_ids(led: dict, m: dict) -> list:
+def redrivable_ids(led: dict, m: dict, untested_by_cat=None) -> list:
     """Category ids the completion gate does NOT consider genuinely covered: status `pending`/`blocked`
-    PLUS any shallow (depth-unsubstantiated) `attempted`. coverage.py is the single owner of what
-    'genuinely covered' means, so this is the authoritative re-drivable set the resume loop re-runs
-    (runloop's own pending/blocked view is a conservative subset of this). Pure, sorted."""
+    PLUS any shallow (depth-unsubstantiated) OR breadth-incomplete `attempted`. coverage.py is the single
+    owner of what 'genuinely covered' means, so this is the authoritative re-drivable set the resume loop
+    re-runs (runloop's own pending/blocked view is a conservative subset of this). `untested_by_cat` folds in
+    the per-element breadth dimension so a class cleared while routed params went untested is re-driven until
+    each is marked. Pure, sorted."""
     out = set()
     for c in (led or {}).get("categories", []) or []:
         if isinstance(c, dict) and str(c.get("status", "")).lower() in ("pending", "blocked"):
             cid = c.get("id") or c.get("name")
             if cid:
                 out.add(str(cid))
-    out |= set(shallow_attempted_ids(led, m))
+    out |= set(shallow_attempted_ids(led, m, untested_by_cat))
     return sorted(out)
 
 
@@ -643,9 +668,63 @@ def _discover_findings(eng: Path):
         return None
 
 
+_SURF_MOD = None
+
+
+def _load_surface():
+    """Lazy-load scripts/surface.py BY PATH (so nothing on sys.path shadows it) for the per-element breadth
+    read. None when unavailable — the breadth check then simply no-ops (depth-only), never crashes the gate."""
+    global _SURF_MOD
+    if _SURF_MOD is None:
+        try:
+            import importlib.util
+            p = ROOT / "scripts" / "surface.py"
+            if not p.is_file():
+                return None
+            spec = importlib.util.spec_from_file_location("rs_surface_coverage", p)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _SURF_MOD = mod
+        except Exception:  # noqa: BLE001
+            _SURF_MOD = False
+    return _SURF_MOD or None
+
+
+def _untested_by_category(eng: Path) -> dict:
+    """{category_id: [untested element values]} from the engagement's surface_ledger.json — the per-ELEMENT
+    breadth view a depth-only coverage check cannot see (a class cleared on 2 variants of 1 param while 18
+    routed params stay DISCOVERED). {} when there is no surface ledger / it is unreadable (breadth then
+    simply isn't asserted, depth-only — never a crash). Best-effort; reuses surface.untested_by_category when
+    the module loads, else an inline equivalent so the gate still bites without the import."""
+    p = Path(eng) / SURFACE_LEDGER_NAME
+    if not p.is_file():
+        return {}
+    try:
+        led = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    sf = _load_surface()
+    if sf is not None and hasattr(sf, "untested_by_category"):
+        try:
+            return sf.untested_by_category(led)
+        except Exception:  # noqa: BLE001
+            pass
+    out: dict = {}
+    for s in (led.get("surfaces") or []):
+        if isinstance(s, dict) and s.get("status") == "discovered":
+            for cat in (s.get("routed_to") or []):
+                if cat:
+                    out.setdefault(str(cat), []).append(s.get("value"))
+    return out
+
+
 def validate(eng: Path, m: dict, strict: bool = False):
     """Return (ok, lines, warnings). ok=False => a real coverage gap (silent omission or pending-at-close)."""
     lines, warnings, errors = [], [], []
+    # per-ELEMENT breadth: the surface ledger's still-discovered elements grouped by the class they route to,
+    # so an `attempted` clear whose routed params/endpoints weren't individually tested is rejected as a
+    # breadth gap (not just a depth check). {} when there is no surface ledger (breadth not asserted here).
+    untested_by_cat = _untested_by_category(eng)
     ledger_path = eng / LEDGER_NAME
     if not ledger_path.is_file():
         return (not strict), [], [f"no {LEDGER_NAME} — category coverage not tracked "
@@ -714,13 +793,16 @@ def validate(eng: Path, m: dict, strict: bool = False):
                                       f"are not covered (pending/blocked) — a family 'attempted' must not mask "
                                       f"an untested/under-covered leg; mark each leg (coverage.py --mark {cid} "
                                       f"--subsurface <agent> --status ...) or roll the family down")
-        # DEPTH-SUBSTANCE BAR: a zero-finding `attempted` clear that does not PROVE depth is a rubber-stamp.
-        # Reject it (re-computing substance from the entry's own fields, so a hand-edited status can't slip
-        # through) so the gate re-routes it instead of counting a shallow pass as covered.
+        # DEPTH-SUBSTANCE + BREADTH BAR: a zero-finding `attempted` clear that does not PROVE depth is a
+        # rubber-stamp; a clear whose routed surface elements weren't each individually tested is a breadth
+        # miss. Reject either (re-computing from the entry's own fields + the surface ledger, so a hand-edited
+        # status can't slip through) so the gate re-routes it instead of counting a shallow/partial pass as
+        # covered.
         if st == "attempted":
-            _gap = attempted_substance_gap(c, depth_thresholds(m, cid))
+            _gap = attempted_substance_gap(c, depth_thresholds(m, cid), untested_by_cat.get(cid))
             if _gap is not None:
-                errors.append(f"'{cid}' is 'attempted' but {_gap} — a shallow clear is re-drivable, not covered")
+                errors.append(f"'{cid}' is 'attempted' but {_gap} — a shallow/partial clear is re-drivable, "
+                              "not covered")
 
     # 3. soft cross-check against the engagement's findings — ANY layout (root / per-skill / consolidated),
     #    not just a root findings.json (the real layout is per-skill <eng>/*/findings.json, so the old
@@ -839,7 +921,7 @@ def selftest() -> int:
         (_eng / "sqli").mkdir()
         atomic_write(_eng / "sqli" / MARK_NAME, json.dumps(
             {"category": "sqli", "status": "attempted", "findings_count": 0, "attempts": 6,
-             "variants": ["derive-not-assume", "encoding-ladder"],
+             "variants": ["derive-not-assume", "encoding-ladder", "waf-bypass"],
              "depth_note": "boolean/time/union differential all negative on id,q,search"}) + "\n")
         with contextlib.redirect_stdout(io.StringIO()):
             _rc = ingest_marks(_eng, require_depth=True)
@@ -847,7 +929,7 @@ def selftest() -> int:
         _back = json.loads((_eng / LEDGER_NAME).read_text(encoding="utf-8"))
         _sqli = next(c for c in _back["categories"] if c["id"] == "sqli")
         assert _sqli["status"] == "attempted" and _sqli["depth_substantiated"] is True, _sqli
-        assert _sqli["variants_tried"] == ["derive-not-assume", "encoding-ladder"], _sqli
+        assert _sqli["variants_tried"] == ["derive-not-assume", "encoding-ladder", "waf-bypass"], _sqli
         # --reaffirm against the now-retained payload succeeds with NO new note.
         with contextlib.redirect_stdout(io.StringIO()):
             assert reaffirm(_eng, "sqli") == 0
@@ -900,6 +982,31 @@ def selftest() -> int:
     # gate OFF (provided_enablements=None) -> byte-identical legacy routing: authz stays pending.
     _led_off = plan(m, {"objref:enumerable"}, {"web"})
     assert next(c for c in _led_off["categories"] if c["id"] == "authz")["status"] == "pending"
+    # DEEPER DEPTH FLOOR (deliver #4): the DEFAULT (unsignalled) floor is now {4,3}, so a shallow
+    # "attempted 2 variants" clear no longer passes for an unsignalled class.
+    assert depth_thresholds(m, "open-redirect") == {"min_attempts": 4, "min_variants": 3}, depth_thresholds(m, "open-redirect")
+    assert depth_thresholds(m, "sqli")["min_variants"] == 3
+    _two = {"id": "open-redirect", "findings_count": 0, "attempts": 5,
+            "variants_tried": ["a", "b"], "depth_note": "x" * 30}
+    assert attempted_substance_gap(_two, depth_thresholds(m, "open-redirect")) is not None, "2 variants must fail the raised floor"
+    _two["variants_tried"] = ["a", "b", "c"]
+    assert attempted_substance_gap(_two, depth_thresholds(m, "open-redirect")) is None, "3 variants + note clears"
+    # PER-ELEMENT BREADTH (deliver #3): a depth-substantiated clear with routed surface elements still
+    # DISCOVERED is a breadth gap — redrivable, not covered — even though depth is proven / findings exist.
+    _full_depth = {"id": "sqli", "findings_count": 0, "attempts": 6,
+                   "variants_tried": ["derive-not-assume", "encoding-ladder", "waf-bypass"],
+                   "depth_note": "boolean/time/union differential all negative"}
+    assert attempted_substance_gap(_full_depth, depth_thresholds(m, "sqli")) is None   # depth clears
+    _bgap = attempted_substance_gap(_full_depth, depth_thresholds(m, "sqli"),
+                                    untested_elements=["q@/search", "id@/users"])
+    assert _bgap is not None and "breadth gap" in _bgap, _bgap
+    _led_breadth = {"categories": [dict(_full_depth, status="attempted")]}
+    assert shallow_attempted_ids(_led_breadth, m) == []                                 # depth-only: clean
+    assert shallow_attempted_ids(_led_breadth, m, {"sqli": ["q@/search"]}) == ["sqli"]  # breadth: re-drivable
+    assert "sqli" in redrivable_ids(_led_breadth, m, {"sqli": ["q@/search"]})
+    # even a class WITH a finding is breadth-re-drivable while a routed element stays untested.
+    _led_bf = {"categories": [{"id": "sqli", "status": "attempted", "findings_count": 2}]}
+    assert shallow_attempted_ids(_led_bf, m, {"sqli": ["id@/users"]}) == ["sqli"]
     print("coverage.py selftest: OK "
           f"({len(ids)} categories, {len(set(agents))} executors, orphans wired, phases auto-activate, "
           f"executor-marks ingest + reaffirm, host-ranking, enablement-gate)")
@@ -1744,8 +1851,9 @@ def main() -> int:
                 _ledp = Path(args.engagement) / LEDGER_NAME
                 if _ledp.is_file():
                     _led = json.loads(_ledp.read_text(encoding="utf-8"))
-                    extra = {"redrivable": redrivable_ids(_led, m),
-                             "shallow_attempted": shallow_attempted_ids(_led, m)}
+                    _ubc = _untested_by_category(Path(args.engagement))
+                    extra = {"redrivable": redrivable_ids(_led, m, _ubc),
+                             "shallow_attempted": shallow_attempted_ids(_led, m, _ubc)}
             except Exception:  # noqa: BLE001
                 extra = {}
             print(json.dumps({"engagement": args.engagement, "pass": ok,

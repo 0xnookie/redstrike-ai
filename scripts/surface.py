@@ -37,6 +37,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -288,6 +289,25 @@ def coverage_stats(led: dict, routed_to: str | None = None) -> dict:
     return {"routed_to": routed_to, "total": total, "by_status": dict(tally),
             "closed": closed, "open_gaps": open_gaps,
             "pct": (round(100 * closed / total) if total else 100)}
+
+
+def untested_by_category(led: dict, routed_to: str | None = None) -> dict:
+    """{category_id: [untested element values]} for every DISCOVERED (untested) routed surface element,
+    grouped by each category it routes to — the per-ELEMENT BREADTH view.
+
+    The depth-substance bar (coverage.py) counts technique VARIANTS, not BREADTH: an executor can clear 2
+    variants on ONE param and mark a whole class done while 18 other routed params go untested. This surfaces
+    exactly those untested elements per class, so coverage.py can require a per-element surface mark (each
+    routed param/endpoint individually) before a class reads 'covered'. An element routed to several
+    categories appears under each. Pure (no I/O)."""
+    out: dict = {}
+    for s in _routed_subset(led.get("surfaces", []), routed_to):
+        if s.get("status") != _OPEN_STATUS:
+            continue
+        for cat in (s.get("routed_to") or []):
+            if cat:
+                out.setdefault(cat, []).append(s.get("value"))
+    return out
 
 
 # ------------------------------- best-effort recon readers ------------------------------- #
@@ -641,6 +661,467 @@ def load_source_surfaces(eng: Path) -> list:
     return items
 
 
+# ------------------------------- API-SPEC EXPLOSION (recall: honest denominator) ------------------------- #
+# The biggest silent recall leak after a thin crawl: an in-scope OpenAPI/Swagger or GraphQL schema documents
+# the WHOLE API (often 10-100x the crawlable surface — every operation x method x parameter, with role/scope),
+# but recon only ever enumerated the handful of endpoints a crawler happened to reach. The spec'd-but-uncrawled
+# operations never enter the ledger, so BOLA/BFLA/injection/authz gates test a fraction of the real surface and
+# the rest reads "covered". content-discovery EMITS the spec artifact (it discovers /openapi.json, /swagger.json,
+# a GraphQL introspection dump, or an SDL file); surface.py LOADS it here and EXPLODES every documented
+# operation + parameter into first-class `api-operation` / `param` surface elements so the full spec'd surface
+# is gated, not just the crawled slice.
+#
+# Parsing is deterministic + stdlib-first: JSON specs always parse; a YAML spec is parsed with PyYAML when it is
+# importable (opportunistic, like the rest of the repo) and otherwise with a conservative block-style YAML
+# SUBSET parser below (enough for a normal OpenAPI document). A YAML spec too complex for the subset parser,
+# with no PyYAML present, is skipped WITH a stderr note (emit the JSON form of the spec) — never silently.
+_SPEC_HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+# where content-discovery drops discovered spec artifacts, plus the conventional well-known names.
+_SPEC_GLOBS = ("content-discovery/api_specs/*", "content-discovery/api-specs/*", "api_specs/*", "api-specs/*")
+_SPEC_WELL_KNOWN = (
+    "content-discovery/openapi.json", "content-discovery/swagger.json", "content-discovery/openapi.yaml",
+    "content-discovery/openapi.yml", "content-discovery/swagger.yaml", "content-discovery/schema.graphql",
+    "content-discovery/graphql_introspection.json", "content-discovery/introspection.json",
+)
+_SPEC_EXTS = (".json", ".yaml", ".yml", ".graphql", ".graphqls", ".gql")
+
+
+def _yaml_min_load(text: str):
+    """Parse a conservative block-style YAML SUBSET (stdlib only) — the guaranteed fallback when PyYAML is
+    absent. Handles the shapes an OpenAPI/Swagger document uses: nested mappings by indentation, `- ` block
+    sequences, `key:` with an inline scalar, and inline-empty `{}` / `[]`. Scalars are typed (int / float /
+    bool / null / quoted-or-bare string). It is NOT a full YAML parser (no anchors, flow maps, multi-line
+    scalars); on anything it cannot represent it returns None so the caller can fall back / skip loudly rather
+    than mis-parse. Pure."""
+    lines = []
+    for raw in text.splitlines():
+        if raw.strip() == "" or raw.lstrip().startswith("#"):
+            continue
+        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
+            return None  # tabs in indentation — ambiguous, bail to a real parser
+        lines.append(raw.rstrip())
+    if not lines:
+        return None
+    pos = [0]
+
+    def _scalar(tok: str):
+        t = tok.strip()
+        if t == "" or t in ("~", "null", "Null", "NULL"):
+            return None
+        if (t[0] == t[-1]) and t[0] in ("'", '"') and len(t) >= 2:
+            return t[1:-1]
+        low = t.lower()
+        if low in ("true", "false"):
+            return low == "true"
+        try:
+            return int(t)
+        except ValueError:
+            pass
+        try:
+            return float(t)
+        except ValueError:
+            return t
+
+    def _indent(s: str) -> int:
+        return len(s) - len(s.lstrip(" "))
+
+    def _parse_block(min_indent: int):
+        i = pos[0]
+        if i >= len(lines):
+            return None
+        cur = _indent(lines[i])
+        if cur < min_indent:
+            return None
+        if lines[i].lstrip().startswith("- "):
+            seq = []
+            while pos[0] < len(lines):
+                ln = lines[pos[0]]
+                ind = _indent(ln)
+                # stop the sequence at a shallower line, or a same-indent line that is NOT a `- ` item
+                if ind < cur or (ind == cur and not ln.lstrip().startswith("- ")):
+                    break
+                if ind != cur:        # a deeper line that isn't a child of a `- ` item — bail to a real parser
+                    return None
+                rest = ln.lstrip()[2:]
+                pos[0] += 1
+                if rest.strip() == "":
+                    seq.append(_parse_block(cur + 1))
+                elif ":" in rest and rest.strip()[:1] not in ("'", '"'):
+                    # an inline first mapping key on the `- ` line ("- name: id") followed by sibling keys
+                    # indented under it: synthesize the first key at the siblings' indent (cur + 2, the YAML
+                    # `- ` convention) so they parse as ONE mapping block.
+                    synth_indent = cur + 2
+                    lines.insert(pos[0], " " * synth_indent + rest)
+                    seq.append(_parse_block(synth_indent))
+                else:
+                    seq.append(_scalar(rest))
+            return seq
+        mp = {}
+        while pos[0] < len(lines):
+            ln = lines[pos[0]]
+            ind = _indent(ln)
+            if ind < cur or ln.lstrip().startswith("- "):
+                break
+            if ind > cur:  # unexpected deeper indent without a key — bail
+                return None
+            body = ln.strip()
+            if ":" not in body:
+                return None
+            # split key:value on the first colon not inside quotes
+            key, _sep, val = body.partition(":")
+            key = key.strip()
+            if (len(key) >= 2) and key[0] == key[-1] and key[0] in ("'", '"'):
+                key = key[1:-1]
+            val = val.strip()
+            pos[0] += 1
+            if val == "" :
+                nxt_i = pos[0]
+                if nxt_i < len(lines) and _indent(lines[nxt_i]) > cur:
+                    mp[key] = _parse_block(cur + 1)
+                elif nxt_i < len(lines) and _indent(lines[nxt_i]) == cur and lines[nxt_i].lstrip().startswith("- "):
+                    mp[key] = _parse_block(cur)  # a sequence at the SAME indent as its key
+                else:
+                    mp[key] = None
+            elif val in ("{}", "[]"):
+                mp[key] = {} if val == "{}" else []
+            else:
+                mp[key] = _scalar(val)
+        return mp
+
+    try:
+        out = _parse_block(0)
+    except Exception:  # noqa: BLE001 - a malformed doc must never crash the ledger plan
+        return None
+    return out if isinstance(out, (dict, list)) else None
+
+
+def _load_spec_text(path: Path):
+    """(text, data) for a spec file. `data` is the parsed JSON/YAML object (or None for a GraphQL SDL / an
+    unparseable YAML). JSON is parsed natively; YAML is parsed with PyYAML when importable else the minimal
+    subset parser. Best-effort — an unreadable file yields ("", None)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return "", None
+    stripped = text.lstrip()
+    data = None
+    if stripped[:1] in ("{", "["):
+        try:
+            data = json.loads(text)
+        except Exception:  # noqa: BLE001
+            data = None
+    if data is None and path.suffix.lower() in (".yaml", ".yml"):
+        try:
+            import yaml  # type: ignore  # opportunistic; absent -> the stdlib subset parser below
+            data = yaml.safe_load(text)
+        except Exception:  # noqa: BLE001
+            data = _yaml_min_load(text)
+    elif data is None and path.suffix.lower() == ".json":
+        # a .json that failed native parse — leave data None (handled/announced by the caller)
+        pass
+    return text, data
+
+
+def _resolve_ref(root, ref):
+    """Resolve a local JSON-Schema/OpenAPI $ref ('#/a/b/c') against the spec root; None on a miss/external ref."""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    node = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
+            return None
+    return node
+
+
+def _op_scopes(op, root) -> list:
+    """OAuth2/role scopes an operation requires, from its `security` requirement objects (the values are
+    scope lists) — OpenAPI v2 + v3 share this shape. [] when the operation declares no security. Pure."""
+    out, seen = [], set()
+    for req in (op.get("security") or []):
+        if not isinstance(req, dict):
+            continue
+        for _scheme, scopes in req.items():
+            for sc in (scopes or []):
+                s = str(sc).strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    out.append(s)
+    return out
+
+
+def _schema_prop_names(schema, root, _depth=0) -> list:
+    """Top-level property names of a (possibly $ref'd) request-body schema — each becomes a body `param`
+    surface element. Follows one local $ref and `allOf` members; bounded recursion. Pure."""
+    if _depth > 6 or not isinstance(schema, dict):
+        return []
+    if "$ref" in schema:
+        return _schema_prop_names(_resolve_ref(root, schema["$ref"]) or {}, root, _depth + 1)
+    names, seen = [], set()
+    for sub in (schema.get("allOf") or []):
+        for n in _schema_prop_names(sub, root, _depth + 1):
+            if n not in seen:
+                seen.add(n)
+                names.append(n)
+    for n in (schema.get("properties") or {}):
+        if n not in seen:
+            seen.add(n)
+            names.append(n)
+    return names
+
+
+def _openapi_base_paths(spec) -> list:
+    """The server base-path prefix(es): Swagger v2 `basePath`, or the path component of each OpenAPI v3
+    `servers[].url`. [''] (no prefix) when none declared, so an operation path is used as-is."""
+    bps = []
+    bp = spec.get("basePath")
+    if isinstance(bp, str) and bp.strip():
+        bps.append(bp.rstrip("/"))
+    for srv in (spec.get("servers") or []):
+        url = srv.get("url") if isinstance(srv, dict) else None
+        if isinstance(url, str) and url.strip():
+            try:
+                path = urlsplit(url).path if "://" in url else url
+            except Exception:  # noqa: BLE001
+                path = url
+            path = (path or "").rstrip("/")
+            if path and path not in bps:
+                bps.append(path)
+    return bps or [""]
+
+
+def explode_openapi(spec: dict) -> list:
+    """Explode an OpenAPI/Swagger (v2 or v3) document into surface items: one `api-operation` per
+    path x method, and one `param` per documented parameter (query/path/header/cookie/body) attributed to its
+    operation, carrying any OAuth2 scope. Deterministic; tolerant of partial specs; follows local $refs for
+    parameters + request-body schemas. Pure (no I/O)."""
+    items = []
+    if not isinstance(spec, dict):
+        return items
+    root = spec
+    paths = spec.get("paths")
+    if not isinstance(paths, dict):
+        return items
+    base_prefixes = _openapi_base_paths(spec)
+
+    def _param_items(plist, op_label, scope_s):
+        for p in (plist or []):
+            if isinstance(p, dict) and "$ref" in p:
+                p = _resolve_ref(root, p["$ref"]) or {}
+            if not isinstance(p, dict):
+                continue
+            name = str(p.get("name") or "").strip()
+            where = str(p.get("in") or "").strip()
+            if where == "body":
+                # v2 body parameter: explode the schema's top-level properties as body params
+                for pn in _schema_prop_names(p.get("schema") or {}, root):
+                    items.append({"kind": "param",
+                                  "value": f"{pn} in:body @ {op_label}{scope_s}",
+                                  "discovered_by": "content-discovery:api-spec"})
+                continue
+            if not name:
+                continue
+            loc = f" in:{where}" if where else ""
+            items.append({"kind": "param", "value": f"{name}{loc} @ {op_label}{scope_s}",
+                          "discovered_by": "content-discovery:api-spec"})
+
+    for raw_path, ops in paths.items():
+        if not isinstance(ops, dict):
+            continue
+        shared_params = ops.get("parameters") if isinstance(ops.get("parameters"), list) else []
+        for method, op in ops.items():
+            if method.lower() not in _SPEC_HTTP_METHODS:
+                continue
+            op = op if isinstance(op, dict) else {}
+            for prefix in base_prefixes:
+                full = f"{prefix}{raw_path}" if prefix else str(raw_path)
+                scopes = _op_scopes(op, root)
+                scope_s = f" [scope: {', '.join(scopes)}]" if scopes else ""
+                op_label = f"{method.upper()} {full}"
+                items.append({"kind": "api-operation", "value": f"{op_label}{scope_s}",
+                              "discovered_by": "content-discovery:api-spec"})
+                _param_items(list(shared_params) + list(op.get("parameters") or []), op_label, scope_s)
+                # v3 requestBody schema props -> body params
+                rb = op.get("requestBody")
+                if isinstance(rb, dict):
+                    if "$ref" in rb:
+                        rb = _resolve_ref(root, rb["$ref"]) or {}
+                    for _mt, media in (rb.get("content") or {}).items():
+                        if isinstance(media, dict):
+                            for pn in _schema_prop_names(media.get("schema") or {}, root):
+                                items.append({"kind": "param",
+                                              "value": f"{pn} in:body @ {op_label}{scope_s}",
+                                              "discovered_by": "content-discovery:api-spec"})
+    return items
+
+
+# GraphQL SDL field parsing: a field is `name(arg: T, ...): ReturnType` or `name: ReturnType` inside a
+# `type Query|Mutation|Subscription { ... }` block. The root operation TYPE NAMES can be remapped by a
+# `schema { query: X mutation: Y }` block, so we honor that before scanning the type blocks.
+_GQL_BLOCK_RE = re.compile(r"\btype\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:implements[^{]*)?\{", re.IGNORECASE)
+_GQL_SCHEMA_RE = re.compile(r"\bschema\s*\{([^}]*)\}", re.IGNORECASE | re.DOTALL)
+_GQL_FIELD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(\(([^)]*)\))?\s*:", re.DOTALL)
+_GQL_ARG_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:", re.DOTALL)
+
+
+def _gql_root_type_names(text: str) -> dict:
+    """Map 'query'/'mutation'/'subscription' -> the SDL type name backing each (default Query/Mutation/
+    Subscription), honoring an explicit `schema { ... }` remap."""
+    roots = {"query": "Query", "mutation": "Mutation", "subscription": "Subscription"}
+    m = _GQL_SCHEMA_RE.search(text or "")
+    if m:
+        for op, tn in re.findall(r"(query|mutation|subscription)\s*:\s*([A-Za-z_][A-Za-z0-9_]*)",
+                                 m.group(1), re.IGNORECASE):
+            roots[op.lower()] = tn
+    return roots
+
+
+def _gql_extract_block(text: str, type_name: str) -> str:
+    """The brace-balanced body of `type <type_name> { ... }`, or '' when absent. Handles nested braces."""
+    for m in _GQL_BLOCK_RE.finditer(text or ""):
+        if m.group(1) != type_name:
+            continue
+        i = m.end()  # just past the opening brace
+        depth = 1
+        while i < len(text) and depth:
+            ch = text[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            i += 1
+        return text[m.end(): i - 1]
+    return ""
+
+
+def explode_graphql_sdl(text: str) -> list:
+    """Explode a GraphQL SDL schema into surface items: one `api-operation` per root field
+    (Query/Mutation/Subscription), one `param` per field argument attributed to that operation. Deterministic,
+    regex-based (stdlib only); tolerant of comments/descriptions. Pure (no I/O)."""
+    items = []
+    if not text or not str(text).strip():
+        return items
+    roots = _gql_root_type_names(text)
+    for op_kind, type_name in roots.items():
+        body = _gql_extract_block(text, type_name)
+        if not body:
+            continue
+        # strip triple-quoted descriptions so they don't trip the field regex
+        body = re.sub(r'"""(?:.|\n)*?"""', " ", body)
+        for fm in _GQL_FIELD_RE.finditer(body):
+            fname = fm.group(1)
+            if fname in ("query", "mutation", "subscription") and op_kind == fname:
+                continue
+            args_raw = fm.group(3) or ""
+            op_label = f"{op_kind} {fname}"
+            items.append({"kind": "api-operation",
+                          "value": f"graphql {op_label}",
+                          "discovered_by": "content-discovery:api-spec"})
+            for am in _GQL_ARG_RE.finditer(args_raw):
+                items.append({"kind": "param",
+                              "value": f"{am.group(1)} in:arg @ graphql {op_label}",
+                              "discovered_by": "content-discovery:api-spec"})
+    return items
+
+
+def explode_graphql_introspection(doc: dict) -> list:
+    """Explode a GraphQL INTROSPECTION result (the `__type`/`__schema` JSON a `{__schema{...}}` query returns)
+    into the same surface items as the SDL path. Handles the raw `__schema` object or a `{data:{__schema}}`
+    envelope. Pure (no I/O)."""
+    items = []
+    if not isinstance(doc, dict):
+        return items
+    schema = doc.get("__schema")
+    if schema is None and isinstance(doc.get("data"), dict):
+        schema = doc["data"].get("__schema")
+    if not isinstance(schema, dict):
+        return items
+    types = {t.get("name"): t for t in (schema.get("types") or []) if isinstance(t, dict) and t.get("name")}
+    roots = {}
+    for op_kind, key in (("query", "queryType"), ("mutation", "mutationType"),
+                         ("subscription", "subscriptionType")):
+        rt = schema.get(key)
+        if isinstance(rt, dict) and rt.get("name"):
+            roots[op_kind] = rt["name"]
+    for op_kind, type_name in roots.items():
+        t = types.get(type_name) or {}
+        for fld in (t.get("fields") or []):
+            if not isinstance(fld, dict) or not fld.get("name"):
+                continue
+            op_label = f"{op_kind} {fld['name']}"
+            items.append({"kind": "api-operation", "value": f"graphql {op_label}",
+                          "discovered_by": "content-discovery:api-spec"})
+            for arg in (fld.get("args") or []):
+                if isinstance(arg, dict) and arg.get("name"):
+                    items.append({"kind": "param",
+                                  "value": f"{arg['name']} in:arg @ graphql {op_label}",
+                                  "discovered_by": "content-discovery:api-spec"})
+    return items
+
+
+def _detect_spec_kind(path: Path, data, text: str) -> str:
+    """Classify a discovered spec artifact: 'openapi' | 'graphql-introspection' | 'graphql-sdl' | '' (none).
+    Prefers structural signals over the file extension so a mis-named file is still exploded correctly."""
+    if isinstance(data, dict):
+        if data.get("openapi") or data.get("swagger") or isinstance(data.get("paths"), dict):
+            return "openapi"
+        if data.get("__schema") or (isinstance(data.get("data"), dict) and data["data"].get("__schema")):
+            return "graphql-introspection"
+    if path.suffix.lower() in (".graphql", ".graphqls", ".gql"):
+        return "graphql-sdl"
+    if text and re.search(r"\btype\s+(Query|Mutation|Subscription)\b", text):
+        return "graphql-sdl"
+    return ""
+
+
+def _discover_spec_files(eng: Path) -> list:
+    """Spec artifacts content-discovery emitted, as sorted unique Paths: everything under the api_specs/
+    dir(s) with a spec extension, plus the conventional well-known names. Best-effort (missing = none)."""
+    out, seen = [], set()
+
+    def _add(p: Path):
+        try:
+            rp = p.resolve()
+        except Exception:  # noqa: BLE001
+            rp = p
+        if p.is_file() and p.suffix.lower() in _SPEC_EXTS and str(rp) not in seen:
+            seen.add(str(rp))
+            out.append(p)
+
+    for g in _SPEC_GLOBS:
+        for p in sorted(eng.glob(g)):
+            _add(p)
+    for rel in _SPEC_WELL_KNOWN:
+        _add(eng / rel)
+    return out
+
+
+def load_spec_surfaces(eng: Path, warn: bool = True) -> list:
+    """Enumerate surface items by EXPLODING every in-scope API spec content-discovery discovered (best-effort;
+    missing = []). Reads OpenAPI/Swagger (v2/v3; JSON always, YAML via PyYAML-or-the-stdlib-subset-parser) and
+    GraphQL (SDL + introspection), exploding each documented operation x method x parameter (+ scope) into
+    first-class `api-operation` / `param` surface elements — so the FULL spec'd surface (often 10-100x the
+    crawlable surface) is gated, not just the crawled URLs. A YAML spec that neither PyYAML nor the subset
+    parser can read is skipped WITH a stderr note (never silently)."""
+    items = []
+    for path in _discover_spec_files(eng):
+        text, data = _load_spec_text(path)
+        kind = _detect_spec_kind(path, data, text)
+        if kind == "openapi":
+            items += explode_openapi(data)
+        elif kind == "graphql-introspection":
+            items += explode_graphql_introspection(data)
+        elif kind == "graphql-sdl":
+            items += explode_graphql_sdl(text)
+        elif data is None and path.suffix.lower() in (".yaml", ".yml", ".json") and warn:
+            print(f"[surface] SKIPPED unparseable API spec {path} — could not parse as JSON/YAML "
+                  f"(install PyYAML or emit the JSON form of the spec so its surface is exploded, not dropped)",
+                  file=sys.stderr)
+    return items
+
+
 def mark(eng: Path, sid: str, status: str, by: str, reason: str):
     p = eng / LEDGER_NAME
     # Lock the read-modify-write so concurrent --mark calls (one per wave subagent) can't clobber each
@@ -831,6 +1312,64 @@ def selftest() -> None:
     cp = coverage_stats(part, routed_to="code-audit")
     assert cp["pct"] == 50 and cp["open_gaps"] == 1, cp
 
+    # --- per-ELEMENT breadth view (coverage threads this so a class can't clear with params untested) ---
+    _bl = plan_from_items("demo", [{"kind": "param", "value": "id@/a"},
+                                   {"kind": "param", "value": "q@/a"},
+                                   {"kind": "api-operation", "value": "GET /v1/pets"}])
+    for s in _bl["surfaces"]:
+        if s["value"] == "id@/a":
+            s["status"] = "tested"            # one param tested, the rest still discovered
+    ubc = untested_by_category(_bl)
+    assert "q@/a" in ubc.get("sqli", []) and "id@/a" not in ubc.get("sqli", []), ubc
+    assert "GET /v1/pets" in ubc.get("api", []), ubc
+    for s in _bl["surfaces"]:
+        s["status"] = "tested"
+    assert untested_by_category(_bl) == {}, "all-tested -> no breadth gaps"
+
+    # --- API-SPEC EXPLOSION: OpenAPI (v3 + v2) + GraphQL (SDL + introspection) ---
+    _get_op = {"security": [{"oauth": ["read:pets"]}],
+               "parameters": [{"name": "fields", "in": "query"}]}
+    _post_op = {"requestBody": {"content": {"application/json":
+                {"schema": {"properties": {"name": {}, "tag": {}}}}}}}
+    oas3 = {"openapi": "3.0.0", "servers": [{"url": "https://api.x/v1"}],
+            "paths": {"/pets/{id}": {"parameters": [{"name": "id", "in": "path"}],
+                                     "get": _get_op, "post": _post_op}}}
+    ex = explode_openapi(oas3)
+    vals = {i["value"] for i in ex}
+    assert "GET /v1/pets/{id} [scope: read:pets]" in vals, vals
+    assert "POST /v1/pets/{id}" in vals, vals
+    assert "id in:path @ GET /v1/pets/{id} [scope: read:pets]" in vals, vals
+    assert "fields in:query @ GET /v1/pets/{id} [scope: read:pets]" in vals, vals
+    assert "name in:body @ POST /v1/pets/{id}" in vals, vals
+    assert all(i["kind"] in ("api-operation", "param") for i in ex)
+    # v2 swagger basePath + body param schema + $ref parameter
+    swg2 = {"swagger": "2.0", "basePath": "/api",
+            "parameters": {"Page": {"name": "page", "in": "query"}},
+            "paths": {"/users": {"get": {"parameters": [{"$ref": "#/parameters/Page"}]},
+                                 "post": {"parameters": [{"name": "body", "in": "body",
+                                          "schema": {"properties": {"email": {}, "role": {}}}}]}}}}
+    v2 = {i["value"] for i in explode_openapi(swg2)}
+    assert "GET /api/users" in v2 and "page in:query @ GET /api/users" in v2, v2
+    assert "email in:body @ POST /api/users" in v2 and "role in:body @ POST /api/users" in v2, v2
+    # GraphQL SDL
+    sdl = "type Query { user(id: ID!, active: Boolean): User me: User }\ntype Mutation { pay(amount: Int): Txn }"
+    g = {i["value"] for i in explode_graphql_sdl(sdl)}
+    assert "graphql query user" in g and "id in:arg @ graphql query user" in g, g
+    assert "active in:arg @ graphql query user" in g and "graphql query me" in g, g
+    assert "graphql mutation pay" in g and "amount in:arg @ graphql mutation pay" in g, g
+    # GraphQL introspection (envelope form)
+    intro = {"data": {"__schema": {"queryType": {"name": "Query"},
+             "types": [{"name": "Query", "fields": [
+                 {"name": "order", "args": [{"name": "orderId"}]}]}]}}}
+    gi = {i["value"] for i in explode_graphql_introspection(intro)}
+    assert "graphql query order" in gi and "orderId in:arg @ graphql query order" in gi, gi
+    # kind detection + the minimal YAML subset parser (stdlib path)
+    assert _detect_spec_kind(Path("x.graphql"), None, "type Query { a: B }") == "graphql-sdl"
+    assert _detect_spec_kind(Path("x.json"), {"swagger": "2.0", "paths": {}}, "") == "openapi"
+    ymin = _yaml_min_load("openapi: \"3.0.0\"\npaths:\n  /ping:\n    get:\n      summary: ok\n")
+    assert isinstance(ymin, dict) and "/ping" in (ymin.get("paths") or {}), ymin
+    assert "GET /ping" in {i["value"] for i in explode_openapi(ymin)}
+
     print("surface selftest: OK")
 
 
@@ -861,9 +1400,11 @@ def main() -> int:
             ap.error("--plan needs --engagement")
         eng = Path(args.engagement)
         # recon (black-box) surface + white-box source surface (entry points / source-audit leads /
-        # high-risk files). Both best-effort: a pure black-box engagement has no source artifacts and a
-        # pure white-box one has no recon feeders, so one of them is simply empty.
-        items = load_recon_surfaces(eng) + load_source_surfaces(eng)
+        # high-risk files) + the EXPLODED API-spec surface (every documented OpenAPI/GraphQL operation x
+        # method x param). All best-effort: a pure black-box engagement has no source artifacts, a pure
+        # white-box one has no recon feeders, and a spec-less target has no spec surface, so each is simply
+        # empty when its inputs are absent.
+        items = load_recon_surfaces(eng) + load_source_surfaces(eng) + load_spec_surfaces(eng)
         p = eng / LEDGER_NAME
         # Lock the whole read-merge-write: the merge re-reads the on-disk ledger, so a concurrent wave
         # subagent's --mark (or another --plan) must not land between this read and its write.
