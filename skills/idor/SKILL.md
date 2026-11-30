@@ -26,6 +26,22 @@ Prove cross-owner object access/modification (or mass-assignment of a privileged
 7. Emit report + curl · synth · `report.md`, `curl_commands.sh`
 8. /REVIEW · `review.md` · 9. /VERIFY · `verify.md`
 
+**Replay-before-blocked (MANDATORY — never `blocked` while a captured session sits unused).** When the
+cross-owner WRITE rides a non-replayable Next.js / RSC server action (a `Next-Action` POST whose bound-state
+`multipart/form-data` body a synthesized request can't rebuild), before you may hand an IDOR candidate back
+as `blocked: needs-browser` / `needs-server-action` / `needs-oob`, you MUST FIRST auto-attempt confirmation
+from any captured session. Call `scripts/replay_server_action.py` → `confirm_via_captured_session(...)`
+against `proxy-context/http_history.json` (the capture the live `session_state` in `hunt_plan.json` points
+at); it BENIGNLY replays the captured server action with only the object id swapped to account B's and reads
+the before/after state for a confirm / not-confirmed / unavailable verdict
+(`… --confirm --swap <id-field>=<B-id> --before "<state>" --after "<state>"`; exit 0/3/4):
+- `confirmed` (A's session reached/changed B's resource) → EMIT the finding (still subject to the per-finding
+  cvss + evidence_score gates in `verify.md`), NOT blocked.
+- `not-confirmed` → the finding stays a CANDIDATE (never auto-accepted); you MAY then mark it blocked.
+- `unavailable` (no captured session / no server-action entry) → ONLY THEN mark `blocked`, naming the
+  specific missing item (e.g. `browser-declined` + "no captured session to replay"). The replay confirmation
+  stays BENIGN (id-swap + state readback); any modification is on a test resource and reversible.
+
 ## Tools
 - multi-session interceptor (2+ profiles), request-diff, `authz-context/refs/authz_methodology.md`
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`

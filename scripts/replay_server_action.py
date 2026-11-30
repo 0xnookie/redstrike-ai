@@ -31,8 +31,18 @@ WHAT THIS MODULE DOES (pure logic, no network):
     BYTE-FOR-BYTE except the tampered value (an untouched template round-trips exactly).
   The executor wires the rendered template to its interceptor replay / Turbo Intruder and its
   scope-rate ladder. This keeps the dangerous bit (what you change) deterministic + reviewable.
+  - exposes `confirm_via_captured_session(...)` -- the REPLAY-BEFORE-BLOCKED entry point: given a
+  captured session + a candidate write/state action, it BENIGNLY builds the replay (inject a benign
+  marker, or swap an object id -- never a destructive action) and returns a confirm / not-confirmed /
+  unavailable verdict from a benign marker-landing or before/after state readback. A write/
+  state-confirmation-gated class (xss-stored / idor / bola-bfla / business-logic / race-condition)
+  MUST call this before it may surrender to `blocked: needs-browser/server-action/OOB` -- so a
+  CAPTURED SESSION never sits unused while a real finding is lost.
 
 `python scripts/replay_server_action.py <http_history.json> --list` lists the server actions.
+`python scripts/replay_server_action.py <http_history.json> --confirm --inject FIELD=MARKER \
+    --before "<state>" --after "<state>"` runs the benign replay-confirmation gate (exit 0=confirmed,
+    3=not-confirmed, 4=unavailable); `--swap FIELD=ID` instead confirms via a before/after differential.
 `python scripts/replay_server_action.py --selftest` runs the self-test (no network).
 """
 from __future__ import annotations
@@ -291,6 +301,182 @@ def to_dict(tpl: ReplayTemplate) -> Dict:
 
 
 # --------------------------------------------------------------------------------------
+# Attempt confirmation via captured-session replay (benign) -- the REPLAY-BEFORE-BLOCKED gate
+# --------------------------------------------------------------------------------------
+# WHY THIS EXISTS: a write/state-confirmation-gated class (xss-stored / idor / bola-bfla /
+# business-logic / race-condition) must NOT surrender to `blocked: needs-browser/server-action/OOB`
+# while a CAPTURED SESSION sits unused in `proxy-context/http_history.json` (the capture referenced by
+# the live `session_state` in hunt_plan.json). The recorded loss: a class marked the finding `blocked`
+# as "needs browser/server-action/OOB (declined)" when a genuine captured request was right there to
+# replay -- the finding was lost instead of confirmed. This entry point is the mandatory auto-attempt.
+#
+# SACRED: the confirmation is BENIGN BY CONSTRUCTION -- it only injects a benign marker or swaps an
+# object id (both refuse the bound-state part) and reads a before/after state. It performs NO
+# destructive action; destructive exploitation stays approval-gated and is NOT this function's job. A
+# `not-confirmed` replay leaves the finding a CANDIDATE (never auto-accepted); only `unavailable` (no
+# captured session) licenses `blocked`, and then with the specific missing item named.
+#
+# The module stays network-free (stdlib only): it BUILDS the benign replay and renders the verdict
+# from observations. The caller either hands it the before/after readback it observed (via the proxy
+# spine), or an injected benign `transport` callable that fires the replay + reads state. The module
+# never opens a socket of its own.
+
+CONFIRMED = "confirmed"
+NOT_CONFIRMED = "not-confirmed"
+UNAVAILABLE = "unavailable"
+
+
+@dataclass
+class ReplayConfirmation:
+    """The verdict of a benign captured-session replay-confirmation attempt (trichotomy below)."""
+
+    verdict: str  # CONFIRMED | NOT_CONFIRMED | UNAVAILABLE
+    confirmed: bool
+    reason: str
+    missing: Optional[str] = None  # set only on UNAVAILABLE: the specific missing item to name
+    exchange_id: Optional[str] = None
+    replay_body: Optional[str] = None  # the benign replay body built (and, with transport, fired)
+    detail: Dict = field(default_factory=dict)
+
+    def to_dict(self) -> Dict:
+        return {
+            "verdict": self.verdict,
+            "confirmed": self.confirmed,
+            "reason": self.reason,
+            "missing": self.missing,
+            "exchange_id": self.exchange_id,
+            "detail": self.detail,
+        }
+
+
+def _benign_replay_body(tpl: ReplayTemplate, inject, id_swap) -> str:
+    """Build the benign replay body for EXACTLY ONE tamper (marker-inject XOR id-swap).
+
+    Both go through the existing `apply_*` helpers, which refuse the bound-state part -- so the replay
+    is benign and faithful by construction. A destructive mode is not reachable from here.
+    """
+    if (inject is None) == (id_swap is None):
+        raise ValueError("pass exactly one of inject=(field, marker) or id_swap=(field, new_id)")
+    if inject is not None:
+        field_name, marker = inject
+        if marker is None or str(marker) == "":
+            raise ValueError("inject marker must be a non-empty BENIGN marker")
+        return render_body(apply_payload_inject(tpl, field_name, str(marker)))
+    field_name, new_id = id_swap
+    if new_id is None or str(new_id) == "":
+        raise ValueError("id_swap new_id must be non-empty")
+    return render_body(apply_id_swap(tpl, field_name, str(new_id)))
+
+
+def evaluate_readback(before, after, marker: Optional[str] = None) -> Tuple[bool, str]:
+    """Pure verdict from an observed before/after state readback (no network).
+
+    marker given -> CONFIRMED iff the benign marker LANDED: present in `after`, ABSENT in `before`.
+                    A marker already present before the replay is NOT a confirmation (false-positive
+                    guard -- the thing that executed must be the thing the replay stored).
+    marker None  -> CONFIRMED iff a state DIFFERENTIAL exists (before != after, after non-empty) --
+                    the benign replay changed observable state (id-swap cross-owner read, value tamper).
+    """
+    b = "" if before is None else str(before)
+    a = "" if after is None else str(after)
+    if marker is not None:
+        m = str(marker)
+        if m in a and m not in b:
+            return True, "benign marker landed (absent in the before-readback, present in the after-readback)"
+        if m in a and m in b:
+            return False, "benign marker was already present BEFORE the replay -- not a confirmation"
+        return False, "benign marker did not land in the after-readback"
+    if a != "" and a != b:
+        return True, "state differential observed between the before/after readback"
+    return False, "no state differential between the before/after readback"
+
+
+def confirm_via_captured_session(
+    history,
+    *,
+    entry_id: Optional[str] = None,
+    inject=None,
+    id_swap=None,
+    marker: Optional[str] = None,
+    readback: Optional[Dict] = None,
+    transport=None,
+    readback_probe=None,
+) -> ReplayConfirmation:
+    """Attempt BENIGN confirmation of a candidate write/state action from a captured session.
+
+    This is the REPLAY-BEFORE-BLOCKED entry point every write/state-confirmation-gated executor MUST
+    call before it may mark a finding `blocked: needs-browser/server-action/OOB`.
+
+    Args:
+      history        -- the captured session: an http_history dict with `exchanges[]`, or None/{} when
+                        proxy-context captured nothing. The capture referenced by hunt_plan.json's live
+                        `session_state`.
+      entry_id       -- which server-action exchange to replay (default: the sole one).
+      inject         -- (field, marker): inject a benign marker into a text field (stored-XSS tracer,
+                        a benign value marker for business-logic).
+      id_swap        -- (field, new_id): swap an object id across identities (BOLA/IDOR cross-owner).
+                        Pass EXACTLY ONE of inject / id_swap.
+      marker         -- the benign marker to detect landing (defaults to inject's marker).
+      readback       -- {"before": <state>, "after": <state>} the caller already observed through the
+                        proxy spine -- the primary, network-free path.
+      transport      -- OPTIONAL callable transport(action, payload), used only when `readback` is not
+                        given: action "readback" (payload=readback_probe) returns the current state;
+                        action "replay" (payload=the benign replay body) fires the benign replay. The
+                        caller's transport routes through the engagement proxy spine and stays benign.
+      readback_probe -- the benign read request handed to transport("readback", ...).
+
+    Returns a ReplayConfirmation. Trichotomy (what the caller does with each):
+      UNAVAILABLE   -- no captured session / no replayable server-action entry. The ONLY state that
+                       licenses a `blocked: needs-*` mark -- name `missing` as the specific item.
+      NOT_CONFIRMED -- the replay fired benignly but did NOT demonstrate the effect. The finding stays
+                       a CANDIDATE (never auto-accepted); the class MAY then mark blocked.
+      CONFIRMED     -- the benign replay demonstrated the effect. Emit the finding -- still subject to
+                       the per-finding cvss + evidence_score gates (this never relaxes them).
+    """
+    # 1) AVAILABILITY -- is there a captured session with a replayable server action?
+    actions = find_server_actions(history or {})
+    if not actions:
+        return ReplayConfirmation(
+            verdict=UNAVAILABLE,
+            confirmed=False,
+            reason="no captured session to replay (proxy-context/http_history.json has no "
+            "Next-Action server-action exchange) -- blocked is now licensed, name the missing item",
+            missing="captured-session",
+        )
+    # 2) BUILD the benign replay (exactly one tamper; refuses the bound-state part)
+    tpl = build_replay_template(select_exchange(history, entry_id))
+    replay_body = _benign_replay_body(tpl, inject, id_swap)
+    if marker is None and inject is not None:
+        marker = inject[1]
+    # 3) OBSERVE the before/after state (caller-observed, or via a benign transport)
+    if readback is not None:
+        before, after = readback.get("before"), readback.get("after")
+    elif transport is not None:
+        before = transport("readback", readback_probe)
+        transport("replay", replay_body)
+        after = transport("readback", readback_probe)
+    else:
+        raise ValueError(
+            "supply readback={'before':..,'after':..} or a transport callable to observe the "
+            "benign replay's effect (the module fires nothing on its own)"
+        )
+    # 4) VERDICT
+    confirmed, reason = evaluate_readback(before, after, marker=marker)
+    return ReplayConfirmation(
+        verdict=CONFIRMED if confirmed else NOT_CONFIRMED,
+        confirmed=confirmed,
+        reason=reason,
+        exchange_id=tpl.exchange_id,
+        replay_body=replay_body,
+        detail={
+            "before": None if before is None else str(before)[:200],
+            "after": None if after is None else str(after)[:200],
+            "marker": None if marker is None else str(marker),
+        },
+    )
+
+
+# --------------------------------------------------------------------------------------
 # Self-test (no network; pure logic). Mirrors the CI convention of the other helpers.
 # --------------------------------------------------------------------------------------
 def _sample_history() -> Dict:
@@ -420,6 +606,83 @@ def selftest() -> None:
     assert {f["name"] for f in d["tamperable_fields"]} == {"displayName", "userId"}
     assert json.dumps(d)  # serializable
 
+    # ----------------------------------------------------------------------------------
+    # 11) REPLAY-BEFORE-BLOCKED entry point (`confirm_via_captured_session`).
+    # ----------------------------------------------------------------------------------
+    mk = "rs-canary-7a1f"
+
+    # 11a) UNAVAILABLE -- no captured session at all -> the ONLY state that licenses `blocked`.
+    for empty in (None, {}, {"exchanges": []}, {"exchanges": [hist["exchanges"][1]]}):  # last = GET-only
+        r = confirm_via_captured_session(empty, inject=("displayName", mk), readback={"before": "", "after": ""})
+        assert r.verdict == UNAVAILABLE and not r.confirmed, r
+        assert r.missing == "captured-session"
+        assert json.dumps(r.to_dict())  # serializable
+
+    # 11b) CONFIRMED via a caller-observed readback: the benign marker LANDED (absent before, present after).
+    r = confirm_via_captured_session(
+        hist, inject=("displayName", mk),
+        readback={"before": "<div>profile</div>", "after": f"<div>profile {mk}</div>"})
+    assert r.verdict == CONFIRMED and r.confirmed, r
+    assert mk in r.replay_body and "$ACTION_REF_0_bound_state_blob" in r.replay_body  # bound-state intact
+
+    # 11c) NOT_CONFIRMED: the marker did not land -> the finding stays a CANDIDATE (never auto-accepted).
+    r = confirm_via_captured_session(
+        hist, inject=("displayName", mk), readback={"before": "<div>x</div>", "after": "<div>x</div>"})
+    assert r.verdict == NOT_CONFIRMED and not r.confirmed, r
+
+    # 11d) FALSE-POSITIVE GUARD: a marker already present BEFORE the replay is NOT a confirmation.
+    r = confirm_via_captured_session(
+        hist, inject=("displayName", mk),
+        readback={"before": f"old {mk}", "after": f"old {mk}"})
+    assert r.verdict == NOT_CONFIRMED and not r.confirmed, r
+
+    # 11e) END-TO-END via a FAKE in-memory transport (network-free) that models a server storing the
+    #      injected marker and echoing it on readback -> proves the replay-before-blocked loop confirms.
+    class _FakeServer:
+        """Benign stand-in: stores the marker from a replayed body, returns it on a readback probe."""
+
+        def __init__(self, stores=True):
+            self.stores, self.state = stores, "<empty>"
+
+        def __call__(self, action, payload):
+            if action == "replay" and self.stores and mk in (payload or ""):
+                self.state = f"<render>{mk}</render>"
+            return self.state
+
+    r = confirm_via_captured_session(
+        hist, inject=("displayName", mk), transport=_FakeServer(stores=True), readback_probe="/profile")
+    assert r.verdict == CONFIRMED and r.confirmed, r
+
+    # 11f) same transport path, server DROPS the marker (output-sanitized) -> NOT_CONFIRMED.
+    r = confirm_via_captured_session(
+        hist, inject=("displayName", mk), transport=_FakeServer(stores=False), readback_probe="/profile")
+    assert r.verdict == NOT_CONFIRMED and not r.confirmed, r
+
+    # 11g) id-swap (BOLA/IDOR): CONFIRMED by a before/after state DIFFERENTIAL (no marker).
+    r = confirm_via_captured_session(
+        hist, id_swap=("userId", "1002"),
+        readback={"before": "owner=A total=10", "after": "owner=B total=99"})
+    assert r.verdict == CONFIRMED and r.confirmed, r
+    assert 'name="userId"' + CRLF + CRLF + "1002" + CRLF in r.replay_body
+
+    # 11h) MISUSE guards: both/neither tamper, empty marker, and no observation channel all raise.
+    for kw in ({"inject": ("displayName", mk), "id_swap": ("userId", "1")}, {}):
+        try:
+            confirm_via_captured_session(hist, readback={"before": "", "after": ""}, **kw)
+            raise AssertionError("exactly-one-tamper must be enforced")
+        except ValueError:
+            pass
+    try:
+        confirm_via_captured_session(hist, inject=("displayName", ""), readback={"before": "", "after": ""})
+        raise AssertionError("empty benign marker must raise")
+    except ValueError:
+        pass
+    try:
+        confirm_via_captured_session(hist, inject=("displayName", mk))  # no readback, no transport
+        raise AssertionError("missing observation channel must raise")
+    except ValueError:
+        pass
+
     print("replay_server_action selftest: OK")
 
 
@@ -455,6 +718,14 @@ def _main(argv: Sequence[str]) -> int:
                     help="inject a payload into a field (repeatable)")
     ap.add_argument("--emit-body", action="store_true",
                     help="print the reconstructed request body instead of the template JSON")
+    ap.add_argument("--confirm", action="store_true",
+                    help="REPLAY-BEFORE-BLOCKED gate: benignly confirm a candidate write/state action "
+                         "from the captured session via a before/after readback (exit 0=confirmed, "
+                         "3=not-confirmed, 4=unavailable). Use with exactly one --inject/--swap + --before/--after")
+    ap.add_argument("--before", help="confirm mode: the state observed BEFORE the benign replay")
+    ap.add_argument("--after", help="confirm mode: the state observed AFTER the benign replay")
+    ap.add_argument("--marker", help="confirm mode: the benign marker to detect landing "
+                                     "(defaults to the --inject value)")
     args = ap.parse_args(list(argv))
 
     if args.selftest:
@@ -465,6 +736,24 @@ def _main(argv: Sequence[str]) -> int:
 
     with open(args.history, "r", encoding="utf-8") as fh:
         history = json.load(fh)
+
+    if args.confirm:
+        if (len(args.inject) + len(args.swap)) != 1:
+            ap.error("--confirm needs EXACTLY ONE --inject FIELD=MARKER or --swap FIELD=ID")
+        inject = id_swap = None
+        if args.inject:
+            name, _, val = args.inject[0].partition("=")
+            inject = (name, args.marker if args.marker is not None else val)
+        else:
+            name, _, val = args.swap[0].partition("=")
+            id_swap = (name, val)
+        res = confirm_via_captured_session(
+            history, entry_id=args.id, inject=inject, id_swap=id_swap,
+            marker=args.marker,
+            readback={"before": args.before, "after": args.after},
+        )
+        print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
+        return {CONFIRMED: 0, NOT_CONFIRMED: 3, UNAVAILABLE: 4}[res.verdict]
 
     if args.list:
         rows = []

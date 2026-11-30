@@ -19,6 +19,18 @@ with two identities. Re-run the cross-identity request.
       for reporting to merge.
 - [ ] **Test accounts; benign/reversible; scope + approval.**
 
+## Replay-before-blocked gate (a `blocked: needs-browser/server-action/OOB` verdict requires a prior captured-session replay)
+A `blocked` verdict whose reason is `needs-browser` / `needs-server-action` / `needs-oob` is valid ONLY if the
+executor FIRST auto-attempted the captured-session replay (`scripts/replay_server_action.py` →
+`confirm_via_captured_session` against `proxy-context/http_history.json`) and it returned `unavailable` (no
+captured session) or `not-confirmed`. If a captured session existed — a `proxy-context/http_history.json`
+`exchanges[]` server-action entry, or `hunt_plan.json session_state.status == "live"` — and the replay was
+never attempted, BOUNCE the verdict `needs-evidence` ("attempt the captured-session replay first"); it may NOT
+read `blocked` while a captured session sits unused (the recorded output-loss pattern). A `not-confirmed`
+replay leaves the finding a CANDIDATE — never `accepted`; the benign id-swap / state readback that confirms it
+is never a destructive action. This gate ADDS to, and never relaxes, the per-finding cvss + evidence_score
+floors below.
+
 ## CVSS integrity
 BOLA (cross-user data) → High; BFLA to admin → High/Critical; excessive PII exposure → per sensitivity.
 Justify from the demonstrated access.
