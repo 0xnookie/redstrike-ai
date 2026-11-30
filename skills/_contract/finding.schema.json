@@ -123,7 +123,7 @@
           "required": ["type", "ref"],
           "additionalProperties": false,
           "properties": {
-            "type": { "enum": ["request_response", "tool_output", "screenshot", "dom_capture", "log", "poc_script"] },
+            "type": { "enum": ["request_response", "tool_output", "screenshot", "dom_capture", "log", "poc_script", "oob_callback"], "description": "Evidence-artifact kind. `oob_callback` is the attributable out-of-band callback (token-tagged beacon received from the TARGET's egress) that is the DECISIVE independent proof for the blind/OOB family (blind SSRF/XXE/deserialization/command-injection/blind-SQLi); it is an INDEPENDENT artifact (more so than a self-captured request_response — the target itself reached out), so it must be typed here and never mislabeled `tool_output`/`log` (which would read as circular). Additive and backward-compatible." },
             "ref": { "type": "string", "description": "Path under the engagement evidence vault." },
             "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
           }

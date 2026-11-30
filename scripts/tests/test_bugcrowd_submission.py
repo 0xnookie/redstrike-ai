@@ -67,6 +67,8 @@ class FakeVrt:
     def path_exists(self, ref):
         return str(ref).strip().lower() in {k.lower() for k in self.BASELINES}
 
+    _SEV2P = {"critical": 1, "high": 2, "medium": 3, "low": 4, "info": 5}
+
     def elevation_errors(self, path, priority, basis, rationale):
         base = self.BASELINES.get(str(path).strip().lower())
         pr = bs._p_str(priority)
@@ -77,6 +79,20 @@ class FakeVrt:
             if not str(rationale or "").strip():
                 return ["argued-elevation requires a non-empty priority_rationale"]
         return []
+
+    def elevation_candidate(self, path, demonstrated_severity=None, demonstrated_priority=None):
+        base = self.BASELINES.get(str(path).strip().lower())
+        dem = None
+        if demonstrated_priority is not None:
+            pr = bs._p_str(demonstrated_priority)
+            dem = int(pr[1:]) if pr else None
+        if dem is None and demonstrated_severity is not None:
+            dem = self._SEV2P.get(str(demonstrated_severity).strip().lower())
+        if dem is None or not isinstance(base, int) or dem >= base:
+            return None
+        return {"baseline": f"P{base}", "demonstrated": f"P{dem}", "suggested": f"P{dem}",
+                "ceiling": None, "over_ceiling": False,
+                "needs": "priority_basis=argued-elevation + priority_rationale", "note": "under-call"}
 
 
 def F(fid="RS-2026-001", cwe="CWE-79", asset="https://app.example.com/p", sev="high",
@@ -298,14 +314,25 @@ class GenerateEndToEnd(unittest.TestCase):
             self.assertEqual(res["skipped_scope"], ["RS-2026-003"])
             self.assertFalse((eng / "submissions" / "RS-2026-003.md").exists())
 
-    def test_duplicate_and_composite_excluded(self):
+    def test_duplicate_excluded_composite_written_as_chain(self):
+        # a merged duplicate stays EXCLUDED; a composite kill-chain now gets a submission draft (D5) —
+        # marked as a chain, OUT of the severity counts, IN submissions.
         with tempfile.TemporaryDirectory() as td:
             findings = [F("RS-2026-001"),
                         F("RS-2026-002", status="duplicate"),
                         F("RS-2026-003", composite=True)]
             eng = _mk_engagement(td, SCOPE_BUGCROWD, findings)
             res = bs.generate(eng, vrt=self.vrt)
-            self.assertEqual([w["id"] for w in res["written"]], ["RS-2026-001"])
+            written = {w["id"] for w in res["written"]}
+            self.assertIn("RS-2026-001", written)
+            self.assertNotIn("RS-2026-002", written)       # merged duplicate stays excluded
+            self.assertIn("RS-2026-003", written)          # composite chain now gets a submission draft
+            self.assertEqual(res["chains"], ["RS-2026-003"])
+            chain_row = next(w for w in res["written"] if w["id"] == "RS-2026-003")
+            self.assertTrue(chain_row["composite"])
+            cmd = (eng / "submissions" / "RS-2026-003.md").read_text(encoding="utf-8")
+            self.assertIn("Composite kill-chain", cmd)
+            self.assertIn("EXCLUDED from the report's severity", cmd)
 
     def test_idempotent_rerun_identical(self):
         with tempfile.TemporaryDirectory() as td:
@@ -324,6 +351,95 @@ class GenerateEndToEnd(unittest.TestCase):
             md = (eng / "submissions" / "RS-2026-001.md").read_text(encoding="utf-8")
             self.assertIn("<redacted>", md)
             self.assertNotIn("eyJsecretAAA.BBB.CCC", md)
+
+
+class CompositeChainSubmissions(unittest.TestCase):
+    """Composite kill-chains now get a submission draft (D5): every leg is already independently
+    reviewer-accepted, so no new unverified claim. Kept OUT of severity counts, IN submissions, and a
+    chain is never LOST to a VRT refusal (strict_bucket=False)."""
+
+    def setUp(self):
+        self.vrt = FakeVrt()
+
+    def _chain(self, fid="RS-2026-050", cwe="CWE-79", sev="critical"):
+        return {"id": fid, "title": "IDOR + XSS account-takeover chain",
+                "asset": "https://app.example.com/acct", "category": {"cwe": cwe}, "severity": sev,
+                "status": "verified", "composite": True, "impact": "full account takeover",
+                "remediation": "fix both legs",
+                "evidence": [{"type": "request_response", "ref": "poc/chain.http", "sha256": "b" * 64}],
+                "reproduction": ["leg 1: IDOR", "leg 2: stored XSS fires"],
+                "review": {"verdict": "accepted", "reviewer": "attack-chain-discovery-verify"}}
+
+    def test_is_reportable_chain_filter(self):
+        self.assertTrue(bs.is_reportable_chain(self._chain()))
+        self.assertFalse(bs.is_reportable(self._chain()))                         # ordinary filter excludes it
+        self.assertFalse(bs.is_reportable_chain(dict(self._chain(), status="duplicate")))  # dup excluded
+        self.assertFalse(bs.is_reportable_chain(F()))                             # a non-composite is not a chain
+
+    def test_chain_written_with_callout_and_tracked(self):
+        with tempfile.TemporaryDirectory() as td:
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [F("RS-2026-001"), self._chain("RS-2026-050")])
+            res = bs.generate(eng, vrt=self.vrt)
+            self.assertIn("RS-2026-050", res["chains"])
+            row = next(w for w in res["written"] if w["id"] == "RS-2026-050")
+            self.assertTrue(row["composite"])
+            md = (eng / "submissions" / "RS-2026-050.md").read_text(encoding="utf-8")
+            self.assertIn("Composite kill-chain", md)
+            self.assertIn("EXCLUDED from the report's severity", md)
+
+    def test_chain_without_resolvable_vrt_still_written_not_refused(self):
+        # a chain whose category doesn't map must NOT be refused on bugcrowd (that was the 'chain lost' leak).
+        with tempfile.TemporaryDirectory() as td:
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [self._chain("RS-2026-051", cwe="CWE-0000")])
+            res = bs.generate(eng, vrt=self.vrt)
+            self.assertEqual(res["refused"], [])
+            self.assertIn("RS-2026-051", res["chains"])
+            md = (eng / "submissions" / "RS-2026-051.md").read_text(encoding="utf-8")
+            self.assertIn("select the highest-impact leg", md)
+
+    def test_chain_duplicate_still_excluded(self):
+        with tempfile.TemporaryDirectory() as td:
+            dup_chain = dict(self._chain("RS-2026-052"), status="duplicate")
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [dup_chain])
+            res = bs.generate(eng, vrt=self.vrt)
+            self.assertEqual(res["chains"], [])
+            self.assertEqual(res["written"], [])
+
+
+class ElevationAdvisory(unittest.TestCase):
+    """D3: a finding whose DEMONSTRATED severity out-ranks its resolved VRT baseline is surfaced as an
+    ADVISORY (prompting an argued elevation through the UNCHANGED gate) — it never changes the stamped VRT."""
+
+    def setUp(self):
+        self.vrt = FakeVrt()
+
+    def test_undercall_surfaced_and_vrt_unchanged(self):
+        # CRITICAL (P1) on a CWE-79 class whose baseline is P2 -> under-call advisory; stamped VRT stays P2.
+        info = bs.resolve_submission_vrt(F(sev="critical"), "bugcrowd", vrt=self.vrt)
+        self.assertEqual(info["priority"], "P2")                 # baseline stamped as-is (NOT auto-elevated)
+        self.assertIsNotNone(info["elevation"])
+        self.assertEqual(info["elevation"]["demonstrated"], "P1")
+        self.assertEqual(info["elevation"]["baseline"], "P2")
+
+    def test_no_advisory_when_severity_matches_baseline(self):
+        info = bs.resolve_submission_vrt(F(sev="high"), "bugcrowd", vrt=self.vrt)   # high == P2 baseline
+        self.assertIsNone(info["elevation"])
+
+    def test_generate_surfaces_elevation_candidate_and_callout(self):
+        with tempfile.TemporaryDirectory() as td:
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [F("RS-2026-060", sev="critical")])
+            res = bs.generate(eng, vrt=self.vrt)
+            self.assertEqual([e["id"] for e in res["elevation_candidates"]], ["RS-2026-060"])
+            md = (eng / "submissions" / "RS-2026-060.md").read_text(encoding="utf-8")
+            self.assertIn("UNDER-call", md)
+            self.assertIn("argued-elevation", md)
+
+    def test_already_argued_authored_block_is_not_flagged(self):
+        # an authored argued-elevation is the operator's explicit call -> no under-call advisory.
+        f = F(vrt={"path": "server_side_injection > content_spoofing > text_injection", "priority": "P3",
+                   "priority_basis": "argued-elevation", "priority_rationale": "demonstrated cross-user"})
+        info = bs.resolve_submission_vrt(f, "bugcrowd", vrt=self.vrt)
+        self.assertIsNone(info["elevation"])
 
 
 def _write_precedent(eng, reports):

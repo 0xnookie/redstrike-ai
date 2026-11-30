@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import http.cookiejar
 import ipaddress
 import json
@@ -665,25 +666,113 @@ def log_request(eng, entry: dict) -> None:
 
 
 # --------------------------------------------------------------------------- response + opener
+# The ONE correct evidence type for a self-captured HTTP exchange (finding.schema evidence enum). A
+# captured request/response pair IS a `request_response`, NEVER a `tool_output`: mis-typing it as
+# tool_output makes the DECISIVE artifact read as circular and trips the independent-evidence gate
+# (verify-base.md check #2 / evidence_score.INDEPENDENT_EVIDENCE_TYPES), under-scoring a genuinely
+# independent capture. A reviewer flagged exactly this mis-type, so rs_http emits the right type by
+# construction and bespoke probes stop hand-writing the response as a tool_output dump.
+HTTP_EVIDENCE_TYPE = "request_response"
+
+
 class Response:
-    """A minimal, dependency-free HTTP response. `status` is None on a transport error (`error` set)."""
+    """A minimal, dependency-free HTTP response. `status` is None on a transport error (`error` set).
 
-    __slots__ = ("status", "headers", "body", "url", "elapsed_ms", "error")
+    It also carries the REQUEST context (method / headers / body) so `http_text()` can render the full
+    request/response exchange and `capture_evidence()` can seal it into the vault as a `request_response`
+    artifact."""
 
-    def __init__(self, status, headers, body, url, elapsed_ms, error=None):
+    __slots__ = ("status", "headers", "body", "url", "elapsed_ms", "error",
+                 "method", "request_headers", "request_body")
+
+    def __init__(self, status, headers, body, url, elapsed_ms, error=None,
+                 method=None, request_headers=None, request_body=None):
         self.status = status
         self.headers = headers or {}
         self.body = body or b""
         self.url = url
         self.elapsed_ms = elapsed_ms
         self.error = error
+        self.method = method
+        self.request_headers = request_headers or {}
+        self.request_body = request_body
 
     @property
     def text(self) -> str:
         return self.body.decode("utf-8", "replace") if isinstance(self.body, (bytes, bytearray)) else str(self.body)
 
+    def http_text(self) -> str:
+        """The raw HTTP request/response exchange, REDACTED (secrets never reach disk) — the text body of a
+        `request_response` evidence artifact."""
+        return render_exchange(self.method or "GET", self.url, self.request_headers, self.request_body, self)
+
+    def capture_evidence(self, *, engagement, finding_id, filename=None) -> dict:
+        """Seal this request/response pair into the engagement evidence vault and return the embeddable
+        evidence object — always typed `request_response` (see HTTP_EVIDENCE_TYPE), never `tool_output`."""
+        return capture_evidence(self, engagement=engagement, finding_id=finding_id, filename=filename)
+
     def __repr__(self):
         return f"<Response {self.status} {self.url} {len(self.body)}B {self.elapsed_ms}ms>"
+
+
+def render_exchange(method, url, request_headers, request_body, response) -> str:
+    """Serialize a request/response pair as a raw HTTP exchange — the TEXT of a `request_response`
+    evidence artifact. Request + response headers are REDACTED (same policy as the JSONL log) and secret
+    query-string values in the request line are redacted via `redact_url`, so secrets never hit disk."""
+    red = urlsplit(redact_url(url))
+    target = urlunsplit(("", "", red.path or "/", red.query, "")) or "/"
+    lines = [f"{str(method or 'GET').upper()} {target} HTTP/1.1"]
+    host = urlsplit(url).netloc or host_of_url(url) or ""
+    if host and not any(str(k).lower() == "host" for k in (request_headers or {})):
+        lines.append(f"Host: {host}")
+    for k, v in redact_headers(request_headers or {}).items():
+        lines.append(f"{k}: {v}")
+    lines.append("")
+    if request_body:
+        body = (request_body.decode("utf-8", "replace")
+                if isinstance(request_body, (bytes, bytearray)) else str(request_body))
+        lines.append(body)
+    lines.append("")
+    status = response.status if getattr(response, "status", None) is not None else "(transport error)"
+    lines.append("<<< RESPONSE >>>")
+    lines.append(f"HTTP/1.1 {status}")
+    for k, v in redact_headers(getattr(response, "headers", {}) or {}).items():
+        lines.append(f"{k}: {v}")
+    lines.append("")
+    lines.append(response.text if hasattr(response, "text") else "")
+    return "\n".join(lines)
+
+
+def _evidence_slug(s: str, maxlen: int = 48) -> str:
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", str(s or "").strip()).strip("-.")
+    return (s or "x")[:maxlen]
+
+
+def capture_evidence(response, *, engagement, finding_id, filename=None) -> dict:
+    """Capture a Response's request/response pair into the engagement evidence vault and return the
+    embeddable evidence object — ALWAYS typed `request_response` (HTTP_EVIDENCE_TYPE), never `tool_output`.
+
+    Writes <engagement>/evidence/<finding-id>/request_response-<sha8>.http (the vault layout mirrors
+    scripts/evidence_capture.py) with the redacted exchange text, and returns
+    {type:'request_response', ref, sha256} where `ref` is relative to the engagement dir. Stdlib only."""
+    text = response.http_text()
+    data = text.encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    eng = Path(engagement)
+    vault = eng / "evidence" / _evidence_slug(finding_id)
+    vault.mkdir(parents=True, exist_ok=True)
+    base = _evidence_slug(filename.rsplit(".", 1)[0]) if filename else f"{HTTP_EVIDENCE_TYPE}-{digest[:8]}"
+    path = vault / f"{base}.http"
+    n = 2
+    while path.exists():
+        path = vault / f"{base}-{n}.http"
+        n += 1
+    path.write_text(text, encoding="utf-8")
+    try:
+        ref = path.resolve().relative_to(eng.resolve()).as_posix()
+    except Exception:
+        ref = path.as_posix()
+    return {"type": HTTP_EVIDENCE_TYPE, "ref": ref, "sha256": digest}
 
 
 def env_proxy() -> str | None:
@@ -836,7 +925,8 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
             "error": err,
         })
 
-    return Response(status, resp_headers, body, url, elapsed_ms, error=err)
+    return Response(status, resp_headers, body, url, elapsed_ms, error=err,
+                    method=method, request_headers=hdrs, request_body=body_bytes)
 
 
 # --------------------------------------------------------------------------- selftest (CI, no network)
@@ -914,7 +1004,25 @@ def selftest() -> int:
             _os.environ.pop(WRITE_GATE_ENV, None)
         else:
             _os.environ[WRITE_GATE_ENV] = _prev
-    print("rs_http.py selftest: OK (scope matching, global rps slot-reservation, redaction, write-gate)")
+    # captured-exchange evidence is typed request_response (NEVER tool_output), and secrets are redacted in
+    # the rendered exchange text (so a bespoke probe's captured response seals as an INDEPENDENT artifact).
+    assert HTTP_EVIDENCE_TYPE == "request_response"
+    resp = Response(200, {"Set-Cookie": "sess=C00KIESECRET"}, b"hello world",
+                    "https://app.example.com/me?token=T0PSECRET&p=1", 12.0,
+                    method="GET", request_headers={"Authorization": "Bearer AAABBBCCC"}, request_body=None)
+    txt = resp.http_text()
+    for secret in ("T0PSECRET", "C00KIESECRET", "AAABBBCCC"):
+        assert secret not in txt, f"{secret} must be redacted in the captured exchange"
+    assert REDACTED in txt and "p=1" in txt and "GET /me" in txt and "<<< RESPONSE >>>" in txt
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _td:
+        ev = resp.capture_evidence(engagement=_td, finding_id="RS-2026-001")
+        assert ev["type"] == "request_response" and ev["ref"].startswith("evidence/") \
+            and len(ev["sha256"]) == 64, ev
+        saved = (Path(_td) / ev["ref"]).read_text(encoding="utf-8")
+        assert "T0PSECRET" not in saved and REDACTED in saved, "secrets must not reach disk"
+    print("rs_http.py selftest: OK (scope matching, global rps slot-reservation, redaction, write-gate, "
+          "request_response evidence capture)")
     return 0
 
 
