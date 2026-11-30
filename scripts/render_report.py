@@ -28,8 +28,20 @@ DEPENDENCY POLICY (stdlib-first; CI stays green without heavy libs):
 Branding is a configurable PLACEHOLDER -- no real brand/firm/logo is hard-coded. `BrandConfig` defaults are
 generic placeholders the operator overrides via `--brand brand.json` or CLI flags.
 
-Pure logic (parse / number / build_toc / render_html / render_docx) so it unit-tests with no network and no
-optional libs; a thin CLI wires it to an engagement.  `python scripts/render_report.py --selftest`.
+DOCUMENT SUITE (doc types): besides the findings `report`, the same packaging renders the full professional
+engagement-docs suite -- `roe` (Rules of Engagement), `attestation` (a formal LETTER: letterhead + date +
+addressee placeholder + signature block), and `retest` (remediation-verification template). Each carries a
+layout profile in `DOC_SPECS`: `report`/`roe`/`retest` use the structured REPORT layout (cover + ToC +
+numbered sections); `attestation` uses the LETTER layout. Select with `--doc-type report|roe|attestation|
+retest`, a comma list, or `all` for the whole suite. The markdown (reporting's `report.md`, engagement-docs'
+`RoE.md` / `attestation.md` / `retest.md`) stays the SOURCE OF TRUTH -- this is a packaging layer only.
+
+THE DELIVERABLE is the rendered professional document FILE(S) (`report/package/<doc>.{pdf,docx,html}`), never
+a markdown dump and never a "Claude artifact" / inline HTML page served in a chat.
+
+Pure logic (parse / number / build_toc / render_html / render_docx / render_letter_*) so it unit-tests with
+no network and no optional libs; a thin CLI wires it to an engagement.  `python scripts/render_report.py
+--selftest`.
 """
 from __future__ import annotations
 
@@ -65,6 +77,38 @@ SEVERITY_COLOR = {
     "low": "#2f6f4f",
     "info": "#355a8b",
 }
+
+
+# --------------------------------------------------------------------------------------------------
+# Document-suite registry -- one layout profile per professional document type. The markdown stays the
+# SOURCE OF TRUTH; a spec only selects packaging (layout, output stem, where to find the source markdown).
+# --------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class DocSpec:
+    key: str                 # report | roe | attestation | retest
+    title: str               # default title when the source markdown carries no H1
+    stem: str                # output file stem -> report.pdf / RoE.pdf / attestation.pdf / retest.pdf
+    layout: str = "report"   # "report" = cover + ToC + numbered sections ; "letter" = letterhead + signature
+    inputs: tuple = ()       # candidate markdown paths under an engagement dir (first existing wins)
+
+
+# `report` is the terminal findings deliverable (from `reporting`); `roe` / `attestation` / `retest` are the
+# engagement-docs professional documents (RoE at engagement start; attestation + retest at the end).
+DOC_SPECS = {
+    "report": DocSpec(
+        key="report", title="Penetration Test Report", stem="report", layout="report",
+        inputs=("report/report.md", "engagement-docs/report.md", "reporting/report.md", "report.md")),
+    "roe": DocSpec(
+        key="roe", title="Rules of Engagement", stem="RoE", layout="report",
+        inputs=("engagement-docs/RoE.md", "engagement-docs/roe.md", "docs/RoE.md", "RoE.md", "roe.md")),
+    "attestation": DocSpec(
+        key="attestation", title="Letter of Attestation", stem="attestation", layout="letter",
+        inputs=("engagement-docs/attestation.md", "docs/attestation.md", "attestation.md")),
+    "retest": DocSpec(
+        key="retest", title="Retest Report", stem="retest", layout="report",
+        inputs=("engagement-docs/retest.md", "docs/retest.md", "retest.md")),
+}
+DOC_TYPE_ORDER = ("report", "roe", "attestation", "retest")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -117,8 +161,12 @@ class BrandConfig:
     accent_color: str = "#b4452e"
     confidentiality: str = "CONFIDENTIAL"
     footer_note: str = "Confidential -- for the named recipient only. Do not distribute."
-    cover_note: str = ("This document packages the engagement's markdown report. The markdown remains the "
+    cover_note: str = ("This document packages the engagement's markdown source. The markdown remains the "
                        "source of truth; this is a branded, paginated rendering for delivery.")
+    # Letter / attestation layout (a formal letter looks different from a findings report): an addressee
+    # block and a signature block. Generic placeholders -- override via --brand; the date is the render date.
+    letter_addressee: str = "<ADDRESSEE -- recipient name / organization>"
+    letter_signatory: str = "<TESTER NAME>, <TITLE>, <FIRM>"
     toc_max_depth: int = 2          # ToC lists H2 (2); raise to 3 to include each finding writeup
     section_page_breaks: bool = True  # start each top-level (H2) section on a fresh printed page
 
@@ -572,6 +620,133 @@ _HTML_SHELL = """<!doctype html>
 
 
 # --------------------------------------------------------------------------------------------------
+# LETTER renderer  (pure stdlib -- the attestation/letter layout: letterhead + date + addressee + body +
+# signature block; NO cover page, NO table of contents, NO section numbering. A formal letter looks
+# different from a findings report.)
+# --------------------------------------------------------------------------------------------------
+_DATE_ONLY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+def _date_only(now: str) -> str:
+    """'2026-01-01T00:00:00Z' -> '2026-01-01' (a calendar date for a letter); pass through anything else."""
+    m = _DATE_ONLY_RE.match(now or "")
+    return m.group(1) if m else (now or "")
+
+
+def _letter_body_html(model: ReportModel) -> str:
+    """The letter body: the preamble blocks plus any sections rendered flat (plain heading + blocks), no
+    numbering and no finding badges -- a letter is prose, not a risk-ordered findings list."""
+    parts = [_html_block(b) for b in model.preamble]
+    for sec in model.sections:
+        tag = f"h{min(max(sec.level, 2), 6)}"
+        parts.append(f'<{tag} class="letter-h">{_html.escape(sec.title)}</{tag}>')
+        parts.extend(_html_block(b) for b in sec.blocks)
+    return "".join(parts)
+
+
+def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None,
+                       spec: "DocSpec | None" = None) -> str:
+    """A self-contained, branded letter document (letterhead + date + addressee + body + signature block).
+    Print-ready; no cover/ToC/section numbering. All content is escaped (XSS-safe), like the report path."""
+    brand = brand or BrandConfig()
+    now = now or _utc_now()
+    spec = spec or DOC_SPECS["attestation"]
+    css = _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
+    return _LETTER_SHELL.format(
+        css=css,
+        title=_html.escape(model.title or spec.title),
+        firm=_html.escape(brand.firm_name),
+        tagline=_html.escape(brand.firm_tagline),
+        logo=_html.escape(brand.logo_text),
+        letterhead=_html.escape(brand.letterhead),
+        classification=_html.escape(brand.confidentiality),
+        footer_note=_html.escape(brand.footer_note),
+        date=_html.escape(_date_only(now)),
+        addressee=_html.escape(brand.letter_addressee),
+        signatory=_html.escape(brand.letter_signatory),
+        body=_letter_body_html(model),
+    )
+
+
+_LETTER_CSS = """
+:root {{ --primary: {primary}; --accent: {accent}; --ink: #1a1a1a; --muted: #5a5a5a;
+         --line: #d7d7d7; --bg: #ffffff; --soft: #f5f6f8; }}
+* {{ box-sizing: border-box; }}
+html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
+    font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.6; }}
+.page {{ max-width: 760px; margin: 0 auto; padding: 28px 40px 90px; }}
+a {{ color: var(--primary); }}
+p {{ margin: 10px 0; }}
+code {{ font-family: "Consolas", "Courier New", monospace; background: var(--soft);
+    padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }}
+table {{ border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.95em; }}
+th, td {{ border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }}
+thead th {{ background: var(--primary); color: #fff; }}
+blockquote {{ margin: 10px 0; padding: 8px 14px; border-left: 4px solid var(--accent);
+    background: var(--soft); color: var(--muted); }}
+.letterhead {{ display: flex; justify-content: space-between; align-items: flex-start;
+    border-bottom: 3px solid var(--primary); padding-bottom: 12px; }}
+.letterhead .logo {{ border: 1px dashed var(--muted); color: var(--muted); padding: 10px 16px;
+    font-weight: 700; letter-spacing: .08em; border-radius: 4px; }}
+.letterhead .firm {{ text-align: right; }}
+.letterhead .firm .name {{ font-size: 1.2em; font-weight: 800; color: var(--primary); }}
+.letterhead .firm .tag {{ color: var(--muted); font-size: 0.9em; }}
+.letterhead-line {{ color: var(--muted); font-size: 0.82em; margin-top: 6px; }}
+.letter-date {{ text-align: right; color: var(--muted); margin-top: 18px; }}
+.addressee {{ margin: 14px 0 6px; white-space: pre-line; }}
+.classification {{ display: inline-block; background: var(--accent); color: #fff; font-weight: 700;
+    letter-spacing: .08em; padding: 2px 10px; border-radius: 3px; font-size: 0.76em; margin-top: 8px; }}
+.letter-title {{ color: var(--primary); font-size: 1.5em; margin: 14px 0 6px; }}
+.letter-h {{ color: var(--primary); }}
+.letter-body {{ margin-top: 6px; }}
+.signature {{ margin-top: 46px; }}
+.signature .sig-line {{ width: 280px; border-bottom: 1px solid var(--ink); height: 30px; }}
+.signature .sig-name {{ margin-top: 4px; font-weight: 600; }}
+.page-footer {{ position: fixed; bottom: 6mm; left: 0; right: 0; text-align: center;
+    color: var(--muted); font-size: 0.72em; }}
+@media print {{
+    .page {{ max-width: none; margin: 0; padding: 0; }}
+    a {{ color: var(--ink); text-decoration: none; }}
+}}
+@page {{ size: A4; margin: 20mm 18mm 20mm; }}
+@page {{ @bottom-center {{ content: "Page " counter(page) " of " counter(pages); }} }}
+"""
+
+_LETTER_SHELL = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>{css}</style>
+</head>
+<body>
+<div class="page">
+  <div class="page-footer">{firm} &middot; {classification} &middot; {footer_note}</div>
+  <div class="letterhead">
+    <div class="logo">{logo}</div>
+    <div class="firm">
+      <div class="name">{firm}</div>
+      <div class="tag">{tagline}</div>
+    </div>
+  </div>
+  <div class="letterhead-line">{letterhead}</div>
+  <div class="letter-date">{date}</div>
+  <div class="addressee">{addressee}</div>
+  <div><span class="classification">{classification}</span></div>
+  <h1 class="letter-title">{title}</h1>
+  <div class="letter-body">{body}</div>
+  <div class="signature">
+    <div class="sig-line"></div>
+    <div class="sig-name">{signatory}</div>
+  </div>
+</div>
+</body>
+</html>
+"""
+
+
+# --------------------------------------------------------------------------------------------------
 # DOCX renderer  (pure stdlib -- a minimal, valid WordprocessingML .docx via zipfile)
 # --------------------------------------------------------------------------------------------------
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -705,17 +880,54 @@ def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str) ->
             parts.append(_text_para(label, style=style, page_break_before=pbb))
         for blk in sec.blocks:
             parts.append(_block_to_docx(blk))
-    # --- section properties: footer reference (page numbers) + A4 page ---
-    sect_pr = (
-        f'<w:sectPr>'
-        f'<w:footerReference w:type="default" r:id="rId2"/>'
-        f'<w:pgSz w:w="11906" w:h="16838"/>'
-        f'<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" '
-        f'w:header="708" w:footer="708" w:gutter="0"/>'
-        f'</w:sectPr>')
-    body = "".join(parts) + sect_pr
+    return _docx_document(parts)
+
+
+# --- section properties: footer reference (page numbers) + A4 page -- shared by every doc type ---
+_DOCX_SECTPR = (
+    '<w:sectPr>'
+    '<w:footerReference w:type="default" r:id="rId2"/>'
+    '<w:pgSz w:w="11906" w:h="16838"/>'
+    '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" '
+    'w:header="708" w:footer="708" w:gutter="0"/>'
+    '</w:sectPr>')
+
+
+def _docx_document(parts: list) -> str:
+    """Wrap a list of body paragraph/table XML fragments into a complete, well-formed document.xml."""
+    body = "".join(parts) + _DOCX_SECTPR
     return (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             f'<w:document xmlns:w="{_W}" xmlns:r="{_R}"><w:body>{body}</w:body></w:document>')
+
+
+def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str,
+                                   spec: "DocSpec | None" = None) -> str:
+    """The attestation/letter layout as WordprocessingML: letterhead + date + addressee + body (preamble +
+    any flat sections) + a signature block. No cover, no ToC, no section numbering."""
+    spec = spec or DOC_SPECS["attestation"]
+    parts = []
+    # --- letterhead ---
+    parts.append(_para(_run(brand.firm_name, bold=True, color=brand.primary_color)))
+    parts.append(_text_para(brand.firm_tagline))
+    parts.append(_text_para(brand.logo_text))
+    parts.append(_text_para(brand.letterhead))
+    # --- date (right) + addressee + classification + title ---
+    parts.append(_text_para(_date_only(now), jc="right"))
+    parts.append(_text_para(brand.letter_addressee))
+    parts.append(_para(_run(brand.confidentiality, bold=True, color=brand.accent_color)))
+    parts.append(_text_para(model.title or spec.title, style="Title"))
+    # --- body (preamble + flat sections) ---
+    for blk in model.preamble:
+        parts.append(_block_to_docx(blk))
+    for sec in model.sections:
+        parts.append(_text_para(sec.title, style="Heading2"))
+        for blk in sec.blocks:
+            parts.append(_block_to_docx(blk))
+    # --- signature block ---
+    parts.append(_text_para(""))
+    parts.append(_text_para("_______________________________"))
+    parts.append(_text_para(brand.letter_signatory))
+    return _docx_document(parts)
 
 
 _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -778,11 +990,8 @@ _DOCX_DOC_RELS = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </Relationships>'''
 
 
-def render_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None) -> bytes:
-    """Build a minimal, valid WordprocessingML .docx (zip of XML parts) entirely with the stdlib."""
-    brand = brand or BrandConfig()
-    now = now or _utc_now()
-    document_xml = build_docx_document_xml(model, brand, now)
+def _docx_package(document_xml: str) -> bytes:
+    """Zip the fixed WordprocessingML parts around one document.xml body (shared by every doc type)."""
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", _DOCX_CONTENT_TYPES)
@@ -792,6 +1001,21 @@ def render_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now:
         z.writestr("word/styles.xml", _DOCX_STYLES)
         z.writestr("word/footer1.xml", _DOCX_FOOTER)
     return buf.getvalue()
+
+
+def render_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None) -> bytes:
+    """Build a minimal, valid WordprocessingML .docx (zip of XML parts) entirely with the stdlib."""
+    brand = brand or BrandConfig()
+    now = now or _utc_now()
+    return _docx_package(build_docx_document_xml(model, brand, now))
+
+
+def render_letter_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None,
+                             spec: "DocSpec | None" = None) -> bytes:
+    """Build the attestation/letter .docx (pure stdlib) -- same package, the letter document body."""
+    brand = brand or BrandConfig()
+    now = now or _utc_now()
+    return _docx_package(build_letter_docx_document_xml(model, brand, now, spec))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -804,23 +1028,46 @@ def reportlab_available() -> bool:
     return importlib.util.find_spec("reportlab") is not None
 
 
+def render_doc_html(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None,
+                    spec: "DocSpec | None" = None) -> str:
+    """Dispatch HTML rendering by the doc-type's layout (report layout vs letter layout)."""
+    spec = spec or DOC_SPECS["report"]
+    if spec.layout == "letter":
+        return render_letter_html(model, brand, now=now, spec=spec)
+    return render_html(model, brand, now=now)
+
+
+def render_doc_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None,
+                          spec: "DocSpec | None" = None) -> bytes:
+    """Dispatch DOCX rendering by the doc-type's layout (report layout vs letter layout)."""
+    spec = spec or DOC_SPECS["report"]
+    if spec.layout == "letter":
+        return render_letter_docx_bytes(model, brand, now=now, spec=spec)
+    return render_docx_bytes(model, brand, now=now)
+
+
 def render_pdf(model: ReportModel, out_path, brand: BrandConfig | None = None,
-               now: str | None = None) -> RenderResult:
+               now: str | None = None, spec: "DocSpec | None" = None) -> RenderResult:
     """Render a native PDF with reportlab when it is installed; otherwise DEGRADE GRACEFULLY -- write the
     print-ready HTML next to it and return a result that explains how to get a native PDF. Never raises
-    merely because the optional library is absent (so CI, which has no reportlab, stays green)."""
+    merely because the optional library is absent (so CI, which has no reportlab, stays green). The doc
+    layout (report vs letter) is honoured in both the native path and the HTML fallback."""
     brand = brand or BrandConfig()
     now = now or _utc_now()
+    spec = spec or DOC_SPECS["report"]
     out_path = Path(out_path)
     if not reportlab_available():
         fallback = out_path.with_suffix(".html")
-        atomic_write(fallback, render_html(model, brand, now=now))
+        atomic_write(fallback, render_doc_html(model, brand, now=now, spec=spec))
         msg = ("reportlab is not installed -- native PDF skipped. Install it for a native PDF: "
                "`pip install reportlab`. Wrote a print-ready HTML instead "
                f"(open it and Print -> Save as PDF): {fallback}")
         return RenderResult(backend="pdf", path=str(fallback), rendered=False, degraded=True,
                             message=msg, fallback=str(fallback))
-    _render_pdf_reportlab(model, out_path, brand, now)  # pragma: no cover - only when reportlab present
+    if spec.layout == "letter":  # pragma: no cover - only when reportlab present
+        _render_letter_pdf_reportlab(model, out_path, brand, now, spec)
+    else:  # pragma: no cover - only when reportlab present
+        _render_pdf_reportlab(model, out_path, brand, now)
     return RenderResult(backend="pdf", path=str(out_path), rendered=True,
                         message=f"wrote native PDF: {out_path}")
 
@@ -942,6 +1189,100 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     doc.build(flow, onFirstPage=footer, onLaterPages=footer)
 
 
+def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pragma: no cover
+    """Native letter/attestation PDF via reportlab (only reached when reportlab is importable -- not in CI):
+    letterhead + date + addressee + body + signature block. No cover/ToC/section numbering."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_RIGHT
+    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Preformatted)
+
+    spec = spec or DOC_SPECS["attestation"]
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    primary = colors.HexColor(brand.primary_color)
+    ss = getSampleStyleSheet()
+    body = ParagraphStyle("LBody", parent=ss["BodyText"], fontSize=10, leading=15)
+    right = ParagraphStyle("LRight", parent=body, alignment=TA_RIGHT, textColor=colors.HexColor("#5a5a5a"))
+    titlest = ParagraphStyle("LTitle", parent=ss["Title"], textColor=primary, fontSize=20, leading=24)
+    firmst = ParagraphStyle("LFirm", parent=ss["Title"], textColor=primary, fontSize=16, leading=19)
+
+    def esc(t):
+        return (t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def inline(t):
+        out = []
+        for kind, payload, href in parse_inline(t):
+            if kind == "bold":
+                out.append(f"<b>{esc(payload)}</b>")
+            elif kind == "code":
+                out.append(f'<font face="Courier">{esc(payload)}</font>')
+            elif kind == "link":
+                out.append(f'<link href="{esc(href)}">{esc(payload)}</link>')
+            else:
+                out.append(esc(payload))
+        return "".join(out)
+
+    def footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(colors.HexColor("#5a5a5a"))
+        canvas.drawCentredString(A4[0] / 2.0, 10 * mm,
+                                 f"{brand.firm_name}  ·  {brand.confidentiality}  ·  Page {doc.page}")
+        canvas.restoreState()
+
+    flow = []
+    flow.append(Paragraph(esc(brand.firm_name), firmst))
+    flow.append(Paragraph(esc(brand.firm_tagline), body))
+    flow.append(Paragraph(esc(brand.letterhead), body))
+    flow.append(Spacer(1, 6 * mm))
+    flow.append(Paragraph(esc(_date_only(now)), right))
+    flow.append(Paragraph(esc(brand.letter_addressee), body))
+    flow.append(Spacer(1, 4 * mm))
+    flow.append(Paragraph(esc(model.title or spec.title), titlest))
+
+    def render_block(blk):
+        if blk.kind == "para":
+            for l in blk.lines:
+                flow.append(Paragraph(inline(l), body))
+        elif blk.kind in ("bullet", "ordered"):
+            for i, l in enumerate(blk.lines, 1):
+                bullet = "&bull;" if blk.kind == "bullet" else f"{i}."
+                flow.append(Paragraph(f"{bullet}&nbsp;{inline(l)}", body))
+        elif blk.kind == "blockquote":
+            for l in blk.lines:
+                flow.append(Paragraph(f"<i>{inline(l)}</i>", body))
+        elif blk.kind == "code":
+            flow.append(Preformatted("\n".join(blk.lines), ss["Code"]))
+        elif blk.kind == "table" and blk.rows:
+            data = [[Paragraph(inline(c), body) for c in row] for row in blk.rows]
+            t = Table(data, repeatRows=1)
+            t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d7d7d7")),
+                                   ("BACKGROUND", (0, 0), (-1, 0), primary),
+                                   ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                                   ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+            flow.append(t)
+
+    for blk in model.preamble:
+        render_block(blk)
+    for sec in model.sections:
+        flow.append(Paragraph(f"<b>{esc(sec.title)}</b>", body))
+        for blk in sec.blocks:
+            render_block(blk)
+    # signature block
+    flow.append(Spacer(1, 16 * mm))
+    flow.append(Paragraph("_______________________________", body))
+    flow.append(Paragraph(esc(brand.letter_signatory), body))
+
+    doc = SimpleDocTemplate(str(out_path), pagesize=A4,
+                            leftMargin=18 * mm, rightMargin=18 * mm,
+                            topMargin=18 * mm, bottomMargin=20 * mm,
+                            title=model.title or spec.title, author=brand.firm_name)
+    doc.build(flow, onFirstPage=footer, onLaterPages=footer)
+
+
 # --------------------------------------------------------------------------------------------------
 # Orchestration + CLI
 # --------------------------------------------------------------------------------------------------
@@ -949,18 +1290,16 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-_INPUT_CANDIDATES = (
-    "report/report.md",
-    "engagement-docs/report.md",
-    "reporting/report.md",
-    "report.md",
-)
+# report doc-type input candidates (kept as a module constant for back-compat; mirrors DOC_SPECS["report"]).
+_INPUT_CANDIDATES = DOC_SPECS["report"].inputs
 
 
-def resolve_input(engagement) -> Path | None:
-    """First existing markdown report under an engagement dir (report/ then the skill dirs)."""
+def resolve_input(engagement, spec: "DocSpec | None" = None) -> Path | None:
+    """First existing markdown source for a doc-type under an engagement dir (report/ then the skill dirs).
+    Default spec = the findings `report` (back-compat)."""
     base = Path(engagement)
-    for rel in _INPUT_CANDIDATES:
+    spec = spec or DOC_SPECS["report"]
+    for rel in spec.inputs:
         p = base / rel
         if p.is_file():
             return p
@@ -968,28 +1307,30 @@ def resolve_input(engagement) -> Path | None:
 
 
 def render_document(model: ReportModel, out_dir, formats, brand: BrandConfig | None = None,
-                    stem: str = "report", now: str | None = None) -> list:
-    """Render `model` to each requested format. Returns a list[RenderResult]. HTML + DOCX are always
-    produced natively (stdlib); PDF degrades to HTML when reportlab is absent."""
+                    stem: str = "report", now: str | None = None, spec: "DocSpec | None" = None) -> list:
+    """Render `model` to each requested format for one doc-type. Returns a list[RenderResult]. HTML + DOCX
+    are always produced natively (stdlib); PDF degrades to HTML when reportlab is absent. The layout (report
+    vs letter) follows `spec` (default = the findings `report`)."""
     brand = brand or BrandConfig()
     now = now or _utc_now()
+    spec = spec or DOC_SPECS["report"]
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for fmt in formats:
         if fmt == "html":
             p = out_dir / f"{stem}.html"
-            atomic_write(p, render_html(model, brand, now=now))
+            atomic_write(p, render_doc_html(model, brand, now=now, spec=spec))
             results.append(RenderResult(backend="html", path=str(p), rendered=True,
                                         message=f"wrote HTML: {p}"))
         elif fmt == "docx":
             p = out_dir / f"{stem}.docx"
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(render_docx_bytes(model, brand, now=now))
+            p.write_bytes(render_doc_docx_bytes(model, brand, now=now, spec=spec))
             results.append(RenderResult(backend="docx", path=str(p), rendered=True,
                                         message=f"wrote DOCX: {p}"))
         elif fmt == "pdf":
-            results.append(render_pdf(model, out_dir / f"{stem}.pdf", brand, now=now))
+            results.append(render_pdf(model, out_dir / f"{stem}.pdf", brand, now=now, spec=spec))
     return results
 
 
@@ -1001,6 +1342,24 @@ def _parse_formats(raw: str) -> list:
                 raise ValueError(f"unknown format {f!r} (choose from pdf, docx, html)")
             out.append(f)
     return out or ["html", "docx"]
+
+
+def _expand_doc_types(raw: str) -> list:
+    """Expand the --doc-type value into an ordered, de-duped list of doc-type keys. `all`/`suite` -> the
+    whole professional suite (report, roe, attestation, retest)."""
+    raw = (raw or "report").strip().lower()
+    if raw in ("all", "suite"):
+        return list(DOC_TYPE_ORDER)
+    out = []
+    for t in re.split(r"[,\s]+", raw):
+        if not t:
+            continue
+        if t not in DOC_SPECS:
+            raise ValueError(f"unknown doc-type {t!r} "
+                             f"(choose from {', '.join(DOC_TYPE_ORDER)}, a comma list, or 'all')")
+        if t not in out:
+            out.append(t)
+    return out or ["report"]
 
 
 def selftest() -> None:
@@ -1071,6 +1430,46 @@ def selftest() -> None:
             assert Path(res.fallback).is_file() and res.fallback.endswith(".html")
     finally:
         globals()["reportlab_available"] = _real
+
+    # --- document suite: doc-type expansion + the LETTER (attestation) layout ---
+    assert _expand_doc_types("all") == ["report", "roe", "attestation", "retest"]
+    assert _expand_doc_types("roe, attestation") == ["roe", "attestation"]
+    assert DOC_SPECS["roe"].layout == "report" and DOC_SPECS["retest"].layout == "report"
+    assert DOC_SPECS["attestation"].layout == "letter"
+    letter_md = (
+        "# Letter of Attestation\n\n"
+        "2026-01-15\n\n"
+        "To whom it may concern,\n\n"
+        "<FIRM> conducted an independent penetration test of Example Corp's web application between "
+        "2026-01-01 and 2026-01-10. The assessment identified **1 High** finding.\n\n"
+        "This letter attests that the testing was performed as described; it is not a certification.\n\n"
+        "Jane Tester, Lead, <FIRM>\n"
+    )
+    lmodel = parse_markdown_report(letter_md)
+    assert lmodel.title == "Letter of Attestation", lmodel.title
+    assert lmodel.sections == []  # a letter is all preamble (no ## headings)
+    lspec = DOC_SPECS["attestation"]
+    lhtml = render_letter_html(lmodel, BrandConfig(firm_name="<FIRM>"), spec=lspec)
+    assert "letterhead" in lhtml and 'class="signature"' in lhtml
+    assert "Table of Contents" not in lhtml          # a letter has no ToC
+    assert "&lt;FIRM&gt;" in lhtml                    # placeholder firm name, escaped
+    assert "ADDRESSEE" in lhtml                       # addressee placeholder rendered
+    ldocx = render_letter_docx_bytes(lmodel, BrandConfig())
+    lzf = zipfile.ZipFile(BytesIO(ldocx))
+    for req in ("word/document.xml", "word/footer1.xml"):
+        assert req in set(lzf.namelist())
+    _md.parseString(lzf.read("word/document.xml"))   # raises if malformed
+    # letter PDF also degrades gracefully when reportlab is absent (writes the letter HTML fallback)
+    try:
+        globals()["reportlab_available"] = lambda: False
+        with tempfile.TemporaryDirectory() as d:
+            lres = render_pdf(lmodel, Path(d) / "attestation.pdf", BrandConfig(), spec=lspec)
+            assert lres.degraded and not lres.rendered
+            fb = Path(lres.fallback).read_text(encoding="utf-8")
+            assert 'class="signature"' in fb and "Table of Contents" not in fb
+    finally:
+        globals()["reportlab_available"] = _real
+
     print("render_report selftest: OK")
 
 
@@ -1080,15 +1479,22 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         pass
     ap = argparse.ArgumentParser(
-        description="Brand + paginate the markdown engagement report into a client-ready PDF / DOCX / HTML.")
-    ap.add_argument("--input", help="path to a markdown report (report.md)")
-    ap.add_argument("--engagement", help="engagement dir (auto-finds report/report.md etc.)")
+        description="Brand + paginate the markdown engagement documents (report, RoE, attestation, retest) "
+                    "into client-ready PDF / DOCX / HTML.")
+    ap.add_argument("--input", help="path to a single markdown document "
+                                     "(report.md / RoE.md / attestation.md / retest.md)")
+    ap.add_argument("--engagement", help="engagement dir (auto-finds each doc-type's markdown)")
     ap.add_argument("--out-dir", help="output dir (default: <engagement>/report/package or <input dir>/package)")
+    ap.add_argument("--doc-type", dest="doc_type", default="report",
+                    help="which document(s) to render: report, roe, attestation, retest; a comma list; or "
+                         "'all' for the full professional suite (default: report).")
     ap.add_argument("--format", default="html,docx",
                     help="comma list of pdf,docx,html (default: html,docx). PDF needs reportlab; "
                          "without it, PDF degrades to a print-ready HTML.")
-    ap.add_argument("--brand", help="path to a brand JSON (firm_name, letterhead, colors, ...)")
-    ap.add_argument("--stem", default="report", help="output file stem (default: report)")
+    ap.add_argument("--brand", help="path to a brand JSON (firm_name, letterhead, colors, "
+                                    "letter_addressee, letter_signatory, ...)")
+    ap.add_argument("--stem", default=None, help="override the output file stem "
+                                                 "(single doc only; default: the doc-type's stem)")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args()
@@ -1097,23 +1503,12 @@ def main() -> int:
         selftest()
         return 0
 
-    if args.input:
-        src = Path(args.input)
-    elif args.engagement:
-        src = resolve_input(args.engagement)
-        if src is None:
-            print(f"[!] no markdown report found under {args.engagement} "
-                  f"(looked for {', '.join(_INPUT_CANDIDATES)})")
-            return 2
-    else:
-        ap.error("choose --input <report.md> or --engagement <dir> (or --selftest)")
-
-    if not src.is_file():
-        print(json.dumps({"error": f"not found: {src}"}) if args.as_json else f"[!] not found: {src}")
-        return 2
-
     try:
         formats = _parse_formats(args.format)
+    except ValueError as e:
+        ap.error(str(e))
+    try:
+        doc_types = _expand_doc_types(args.doc_type)
     except ValueError as e:
         ap.error(str(e))
 
@@ -1123,27 +1518,68 @@ def main() -> int:
         print(f"[!] bad --brand file: {e}")
         return 2
 
-    model = parse_markdown_report(src.read_text(encoding="utf-8"))
+    # Resolve the (DocSpec, source markdown) jobs to render.
+    jobs = []        # list[(DocSpec, Path)]
+    missing = []     # doc-types whose source markdown was not found (engagement mode only)
+    if args.input:
+        spec = DOC_SPECS[doc_types[0]]  # an explicit --input renders one doc-type (first requested)
+        src = Path(args.input)
+        if not src.is_file():
+            print(json.dumps({"error": f"not found: {src}"}) if args.as_json else f"[!] not found: {src}")
+            return 2
+        jobs.append((spec, src))
+    elif args.engagement:
+        for t in doc_types:
+            spec = DOC_SPECS[t]
+            src = resolve_input(args.engagement, spec)
+            if src is None:
+                missing.append(t)
+            else:
+                jobs.append((spec, src))
+        if not jobs:
+            looked = "; ".join(f"{t}: {', '.join(DOC_SPECS[t].inputs)}" for t in doc_types)
+            print(json.dumps({"error": f"no markdown found under {args.engagement}",
+                              "doc_types": doc_types, "missing": missing})
+                  if args.as_json else
+                  f"[!] no markdown found under {args.engagement} for doc-type(s) "
+                  f"{', '.join(doc_types)} (looked for {looked})")
+            return 2
+    else:
+        ap.error("choose --input <doc.md> or --engagement <dir> (or --selftest)")
 
     if args.out_dir:
         out_dir = Path(args.out_dir)
     elif args.engagement:
         out_dir = Path(args.engagement) / "report" / "package"
     else:
-        out_dir = src.parent / "package"
+        out_dir = jobs[0][1].parent / "package"
 
-    results = render_document(model, out_dir, formats, brand=brand, stem=args.stem)
-    degraded = any(r.degraded for r in results)
+    documents = []
+    for spec, src in jobs:
+        model = parse_markdown_report(src.read_text(encoding="utf-8"))
+        stem = args.stem if (args.stem and len(jobs) == 1) else spec.stem
+        results = render_document(model, out_dir, formats, brand=brand, stem=stem, spec=spec)
+        documents.append({"doc_type": spec.key, "title": model.title, "sections": len(model.sections),
+                          "stem": stem, "source": str(src), "results": [vars(r) for r in results]})
+
     if args.as_json:
-        print(json.dumps({"out_dir": str(out_dir), "title": model.title,
-                          "sections": len(model.sections),
-                          "results": [vars(r) for r in results]}, indent=2))
+        if len(documents) == 1:
+            d = documents[0]
+            print(json.dumps({"out_dir": str(out_dir), "doc_type": d["doc_type"], "title": d["title"],
+                              "sections": d["sections"], "stem": d["stem"], "source": d["source"],
+                              "results": d["results"], "missing": missing}, indent=2))
+        else:
+            print(json.dumps({"out_dir": str(out_dir), "documents": documents, "missing": missing}, indent=2))
     else:
-        print(f"# Render report -- {model.title}  ({len(model.sections)} sections)")
-        for r in results:
-            tag = "OK " if r.rendered else ("DEGRADED" if r.degraded else "--")
-            print(f"  [{tag}] {r.backend}: {r.message}")
-    # a graceful PDF degradation is not a failure (HTML fallback was written) -> exit 0.
+        print(f"# Render documents -> {out_dir}")
+        for d in documents:
+            print(f"## {d['doc_type']} -- {d['title']}  ({d['sections']} sections)")
+            for r in d["results"]:
+                tag = "OK " if r["rendered"] else ("DEGRADED" if r["degraded"] else "--")
+                print(f"  [{tag}] {r['backend']}: {r['message']}")
+        if missing:
+            print(f"# (skipped, no source markdown: {', '.join(missing)})")
+    # a graceful PDF degradation is not a failure (the HTML fallback was written) -> exit 0.
     return 0
 
 
