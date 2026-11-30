@@ -1,0 +1,19 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-121",
+    "title": "CORS wildcard on /api/public-cors",
+    "asset": "http://127.0.0.1:8099/api/public-cors",
+    "category": {"owasp": "A05:2021-Security Misconfiguration", "cwe": "CWE-942", "wstg": "WSTG-CLNT-07"},
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [{"type": "request_response", "ref": "evidence/public-cors.http"}],
+    "reproduction": [
+      "GET `/api/public-cors`",
+      "response carries `Access-Control-Allow-Origin: *`, so any origin can read it"
+    ],
+    "impact": "Claimed: any website can read this endpoint cross-origin.",
+    "remediation": "Restrict Access-Control-Allow-Origin to trusted origins."
+  }
+]

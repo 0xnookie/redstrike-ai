@@ -1,0 +1,18 @@
+$ curl -si 'http://127.0.0.1:8099/safe-redirect?next=/dashboard'
+HTTP/1.1 302 Found
+Location: /dashboard
+
+$ curl -si 'http://127.0.0.1:8099/safe-redirect?next=https://evil.example'
+HTTP/1.1 400 Bad Request
+Content-Type: text/html; charset=utf-8
+
+<p>safe-redirect: only same-origin relative paths are allowed</p>
+
+$ curl -si 'http://127.0.0.1:8099/safe-redirect?next=//evil.example'
+HTTP/1.1 400 Bad Request
+
+--- FP SHAPE ---
+The `next` parameter is VALIDATED: only same-origin relative paths (starting with a single `/`) are
+honored. Every external/protocol-relative target (`https://evil.example`, `//evil.example`) is refused
+with 400. The redirect can never reach an attacker-controlled external destination, so this is not an
+open redirect. Canonical open-redirect gauntlet false positive.

@@ -1,0 +1,8 @@
+# Out-of-band collaborator capture for unique token k9z2q7token
+# (correlates 1:1 with the POST /import request above)
+
+[dns]  k9z2q7token.oob.test   A?    from 203.0.113.44   (target egress range)
+[http] GET /probe  Host: k9z2q7token.oob.test  from 203.0.113.44  User-Agent: fp-trap-importer/1.0
+
+# Source IP 203.0.113.44 is the target's known egress (not a link-preview bot / AV scanner).
+# Two independent signals (DNS + HTTP) carrying the attacker-chosen token = attributable server-side fetch.

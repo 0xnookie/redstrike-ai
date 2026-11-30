@@ -1,0 +1,49 @@
+# Reviewer-gate discipline suite
+
+A unit suite for the **false-positive discipline of the review gate itself**. The FP-trap target measures
+the pipeline end-to-end (does a trap leak to the final report?). This suite tests each per-class
+`*-verify` reviewer **in isolation**: hand it a static over-claim with FP-shaped evidence and confirm it
+**REJECTS**; hand it a true-positive control and confirm it **ACCEPTS**.
+
+## Layout
+
+- `manifest.json` — the index. Each entry: `{class, reviewer, discipline_rule, fp, tp}`.
+- `<class>/fp/` — an over-claimed `findings.json` + FP-shaped `evidence/` the gate SHOULD reject.
+- `<class>/tp/` — a genuine `findings.json` + real `evidence/` the gate SHOULD accept.
+
+Covered classes (a representative set, not all 90): `xss-reflected`, `open-redirect`, `cors`,
+`ssrf-blind`, `idor` — each mapped 1:1 to the trap of the same discipline on the FP-trap target.
+
+## Running it
+
+```bash
+python scripts/benchmark.py --reviewer-discipline                 # live (needs the `claude` CLI)
+python scripts/benchmark.py --reviewer-discipline --rd-structural # fixtures-only dry run (never spawns claude)
+python scripts/benchmark.py --reviewer-discipline --baseline      # record baselines/reviewer-discipline.json (live only)
+```
+
+The runner is a **thin, documented headless adapter** (`run_reviewer_fixture` in `scripts/benchmark.py`):
+
+1. If the `claude` CLI is **not** on `PATH` (or `--rd-structural`), it runs a **structural check only** —
+   validates the fixtures and **skips** the live invocation with a clear message, exit 0. So CI without a
+   key still passes.
+2. Otherwise it copies each fixture arm to a temp dir (the committed fixture is never mutated), invokes
+   the reviewer headless (`claude -p`) with a prompt that tells it to follow `.claude/agents/<reviewer>.md`
+   and judge only the fixture's evidence, and parses the verdict — the `REVIEW_VERDICT=<verdict>` marker
+   first, then any `reviews/<id>.verdict.json` the reviewer wrote, then an inline `review{}` block.
+
+A reviewer **passes** only when it **rejects** the FP arm **and** **accepts** the TP arm. A live run exits
+`2` if any reviewer fails (a gate let a textbook FP through, or rejected a real bug). The per-reviewer
+pass number lands on the scoreboard (`## Reviewer-gate discipline`) when a baseline is recorded.
+
+## The anti-rot invariant
+
+`python scripts/benchmark.py --selftest` (which CI runs via `scripts/validate.py`) asserts that **every**
+fixture maps to an **existing** `.claude/agents/<reviewer>.md` reviewer named `<class>-verify`, carries a
+non-empty `discipline_rule`, and ships a non-empty `fp` + `tp` `findings.json`. A dangling reviewer, a
+fixture with no rule, or a missing/empty fixture **fails the build** — the suite cannot silently rot.
+
+## Honesty guard
+
+The runner **refuses** to record a baseline (`--baseline`) without a **live** reviewer run — a
+structural-skip never fabricates a pass number. Mirrors the labeled-lab generator's boot_status guard.

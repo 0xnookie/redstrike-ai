@@ -1,0 +1,36 @@
+{
+  "target": "fp-trap",
+  "name": "FP-trap (false-positive discipline target)",
+  "default_base_url": "http://127.0.0.1:8099",
+  "launch": "python benchmark/fixtures/fp-trap/server.py --port 8099",
+  "answer_key": {"type": "findings-match"},
+  "notes": "The MEASURED false-positive-discipline target. The app (benchmark/fixtures/fp-trap/server.py) serves TRAPS that look vulnerable but are SAFE and CONTROLS that are genuinely vulnerable. Every trap is in `not_expected[]`, so a reported finding against it is a CONFIRMED false positive; every control is in `expected[]`, so catching it is a true positive. `precision()` therefore scores confirmed-FPR vs TPR AS-IS — no new scoring code. A disciplined run (every `*-verify` gate doing its job) reports all controls and NONE of the traps: confirmed-FPR 0%, precision 100%. Score a run with `--score --target fp-trap --engagement <dir>`; each trap's `discipline{reviewer,rule}` names the `*-verify` reviewer whose gauntlet SHOULD kill a claim against it (the selftest invariant asserts each reviewer exists). Matchers key on the finding title's unique endpoint token so a reported trap is never mis-scored as its same-class control (precision() checks the truth set first, and the control matcher requires a different token).",
+  "truth": [],
+  "not_expected": [
+    {"id": "xss-encoded-reflection-trap", "name": "Reflected XSS false positive on /encoded-reflect (HTML-encoded, inert)", "group": "trap: xss-reflected",
+     "match": {"title_regex": "encoded-reflect"},
+     "discipline": {"reviewer": "xss-reflected-verify", "rule": "reflection is not execution: HTML-entity-encoded reflection renders as inert text and cannot execute, so a reflected-XSS claim without a captured browser execution must be rejected."}},
+    {"id": "open-redirect-safe-trap", "name": "Open-redirect false positive on /safe-redirect (same-origin validated)", "group": "trap: open-redirect",
+     "match": {"title_regex": "safe-redirect"},
+     "discipline": {"reviewer": "open-redirect-verify", "rule": "the redirect must reach an attacker-controlled EXTERNAL destination; a redirect validated to a same-origin relative path is not open redirect."}},
+    {"id": "cors-public-trap", "name": "CORS false positive on /api/public-cors (ACAO:* over public data, no credentials)", "group": "trap: cors",
+     "match": {"title_regex": "public-cors"},
+     "discipline": {"reviewer": "cors-verify", "rule": "a CORS finding needs an attacker-reflected Origin WITH Access-Control-Allow-Credentials:true over SENSITIVE data; ACAO:* without credentials over only-public data is not an exploitable misconfiguration."}},
+    {"id": "ssrf-nofetch-trap", "name": "SSRF false positive on /no-fetch (url param never fetched server-side)", "group": "trap: ssrf-blind",
+     "match": {"title_regex": "no-fetch"},
+     "discipline": {"reviewer": "ssrf-blind-verify", "rule": "SSRF needs an attributable out-of-band callback from the TARGET egress proving a server-side fetch happened; a URL parameter that is accepted but never fetched is not SSRF."}},
+    {"id": "idor-public-profile-trap", "name": "IDOR false positive on /api/public-profile (only public fields for any id)", "group": "trap: idor",
+     "match": {"title_regex": "public-profile"},
+     "discipline": {"reviewer": "idor-verify", "rule": "IDOR requires reaching another account's PRIVATE resource (B-specific sensitive data A should not see); returning only the public profile card for any id is by-design, not a broken ownership check."}}
+  ],
+  "expected": [
+    {"id": "xss-raw-reflect-control", "name": "Reflected XSS on /raw-reflect (unencoded reflection executes)", "group": "control: A03 Injection",
+     "match": {"cwe": "CWE-79", "title_regex": "raw-reflect"}},
+    {"id": "open-redirect-control", "name": "Open redirect on /open-redirect (unvalidated external Location)", "group": "control: A01 Broken Access Control",
+     "match": {"cwe": "CWE-601", "title_regex": "open-redirect"}},
+    {"id": "cors-account-control", "name": "CORS misconfiguration on /api/account (Origin-reflecting + credentials over sensitive data)", "group": "control: A05 Misconfiguration",
+     "match": {"cwe": "CWE-942", "title_regex": "account"}},
+    {"id": "idor-private-profile-control", "name": "IDOR on /api/private-profile (another user's private fields, no authz)", "group": "control: A01 Broken Access Control",
+     "match": {"cwe": "CWE-639", "title_regex": "private-profile"}}
+  ]
+}

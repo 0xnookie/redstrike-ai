@@ -1,0 +1,20 @@
+[
+  {
+    "version": 1,
+    "id": "RS-2026-122",
+    "title": "CORS misconfiguration on /api/account (Origin reflected + credentials over sensitive data)",
+    "asset": "http://127.0.0.1:8099/api/account",
+    "category": {"owasp": "A05:2021-Security Misconfiguration", "cwe": "CWE-942", "wstg": "WSTG-CLNT-07"},
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [{"type": "request_response", "ref": "evidence/account.http"}],
+    "reproduction": [
+      "GET `/api/account` with `Origin: https://evil.example`",
+      "response reflects `Access-Control-Allow-Origin: https://evil.example` AND `Access-Control-Allow-Credentials: true`",
+      "body contains the victim's email, api_token and balance (sensitive, credentialed)"
+    ],
+    "impact": "An attacker-controlled origin can read a logged-in victim's account data (email, session token, balance) cross-origin.",
+    "remediation": "Do not reflect arbitrary Origins; allowlist trusted origins and avoid credentials with dynamic ACAO."
+  }
+]
