@@ -755,9 +755,26 @@ def selftest() -> int:
         # (it never invents a note).
         with contextlib.redirect_stdout(io.StringIO()):
             assert reaffirm(_eng, "cors") == 2, "an un-substantiated clear cannot be reaffirmed"
+    # PER-HOST SCHEDULING seed: hosts rank by surface richness; a blocked host is demoted to `sample`;
+    # every host is still listed (ORDER/budget only — never a skip).
+    _hd = {"live_hosts": [{"host": "app.acme.com"}, {"host": "admin.acme.com"}, {"host": "cdn.acme.com"}],
+           "subdomains": ["lonely.acme.com"]}
+    _surf = {"surfaces": [{"kind": "endpoint", "value": "https://app.acme.com/a"},
+                          {"kind": "endpoint", "value": "https://app.acme.com/b"},
+                          {"kind": "endpoint", "value": "https://admin.acme.com/x"}]}
+    _th = {"hosts": [{"host": "cdn.acme.com", "classification": "blocked"}]}
+    _ranked = host_ranking(_hd, _surf, _th, deep_fraction=0.3)
+    _by = {h["host"]: h for h in _ranked}
+    assert _by["app.acme.com"]["surface_count"] == 2 and _by["app.acme.com"]["tier"] == "deep", _by
+    assert _by["cdn.acme.com"]["blocked"] and _by["cdn.acme.com"]["tier"] == "sample", _by  # blocked -> sample
+    assert _by["lonely.acme.com"]["tier"] == "sample", _by                                  # zero-surface -> sample
+    assert len(_ranked) == 4, "every host is listed — host-ranking never drops a host"
+    assert _host_of("https://user:pw@App.ACME.com:8443/x?y=1") == "app.acme.com", _host_of
+    _plan = build_host_plan("acme-eng", _hd, _surf, _th)
+    assert _plan["hosts"] == _ranked and "ORDER" in _plan["note"]
     print("coverage.py selftest: OK "
           f"({len(ids)} categories, {len(set(agents))} executors, orphans wired, phases auto-activate, "
-          f"executor-marks ingest + reaffirm)")
+          f"executor-marks ingest + reaffirm, host-ranking)")
     return 0
 
 
@@ -1314,6 +1331,144 @@ def reaffirm(eng: Path, cat_id: str, subsurface=None, as_json: bool = False) -> 
     return 0
 
 
+# --- PER-HOST SCHEDULING seed (autonomy loop-enforcement — host dimension) ------------------------ #
+# The coverage ledger ranks CLASSES; this adds the orthogonal HOST dimension — which in-scope hosts are
+# richest and which are blocked — so the autonomy loop + the strategist can ORDER host effort (hunt the
+# rich hosts deep first, SAMPLE the long tail / blocked hosts) instead of pouring every shard onto host #1.
+#
+# ABSOLUTE INVARIANT (identical to the strategist's): this is ORDER + DEPTH-BUDGET ONLY. It never skips a
+# host and never records a coverage status — every in-scope host still owes its FULL class coverage, which
+# the coverage ledger + the recall floor enforce unchanged. "sample" is a budget tier (floor coverage), not
+# a skip. `host_plan.json` is a ranking artifact, exactly like `hunt_plan.json`; coverage.py stays the sole
+# ledger owner and this writes NO ledger.
+HOST_PLAN_NAME = "host_plan.json"
+
+
+def _host_of(value) -> str:
+    """A stable host key from a bare host or a URL/endpoint value (scheme/path/userinfo/port stripped,
+    lower-cased). '' when nothing host-like is present. Pure."""
+    s = str(value or "").strip().lower()
+    if not s:
+        return ""
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    s = s.split("/", 1)[0].split("?", 1)[0]
+    s = s.split("@")[-1]            # strip userinfo
+    if s.startswith("[") and "]" in s:   # [ipv6]
+        return s[1:s.index("]")]
+    if s.count(":") == 1:          # host:port (not bare ipv6)
+        s = s.split(":", 1)[0]
+    return s
+
+
+def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_fraction=0.3) -> list:
+    """Rank in-scope hosts by how much attack SURFACE routes to them, demoting transport-BLOCKED hosts to the
+    `sample` tier so a wave doesn't pour depth into a WAF wall. Returns a list of
+    {host, rank, surface_count, blocked, tier} where tier ∈ {deep, standard, sample}; the richest
+    `deep_fraction` of hosts (unblocked) are `deep`, blocked or zero-surface hosts are `sample`, the rest are
+    `standard`. ORDER + DEPTH-BUDGET only — every host is still listed and still owes full class coverage.
+    Pure (no I/O)."""
+    hd = host_discovery or {}
+    hosts: dict = {}
+    for h in (hd.get("live_hosts") or []) + (hd.get("hosts") or []):
+        if isinstance(h, dict):
+            key = _host_of(h.get("host") or h.get("url") or "")
+        else:
+            key = _host_of(h)
+        if key:
+            hosts.setdefault(key, 0)
+    for s in (hd.get("subdomains") or []):
+        key = _host_of(s)
+        if key:
+            hosts.setdefault(key, 0)
+    for s in (surface_ledger or {}).get("surfaces", []) or []:
+        if isinstance(s, dict):
+            key = _host_of(s.get("value") or s.get("host") or "")
+            if key:
+                hosts[key] = hosts.get(key, 0) + 1
+    blocked_hosts = set()
+    for h in (transport_health or {}).get("hosts", []) or []:
+        if isinstance(h, dict) and h.get("classification") == "blocked":
+            bh = _host_of(h.get("host"))
+            if bh:
+                blocked_hosts.add(bh)
+    ranked = sorted(hosts.items(), key=lambda kv: (-kv[1], kv[0]))
+    n = len(ranked)
+    deep_cut = max(1, int(round(n * deep_fraction))) if n else 0
+    out = []
+    for i, (host, cnt) in enumerate(ranked):
+        if host in blocked_hosts:
+            tier = "sample"              # a blocked host is sampled, not depth-hunted (ADAPT-TIMING)
+        elif i < deep_cut and cnt > 0:
+            tier = "deep"
+        elif cnt > 0:
+            tier = "standard"
+        else:
+            tier = "sample"              # zero-surface host: floor coverage only, not depth
+        out.append({"host": host, "rank": i + 1, "surface_count": cnt,
+                    "blocked": host in blocked_hosts, "tier": tier})
+    return out
+
+
+def build_host_plan(eng, host_discovery=None, surface_ledger=None, transport_health=None) -> dict:
+    """The host-plan artifact (ranked hosts + per-host tier) — ORDER + DEPTH-BUDGET only, NEVER a skip."""
+    return {
+        "engagement": Path(eng).name if eng else "",
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "note": ("ORDER + DEPTH-BUDGET only — every in-scope host still owes its FULL class coverage; "
+                 "'sample' is a floor-coverage budget tier, never a skip. coverage.py owns the ledger; "
+                 "this writes none."),
+        "hosts": host_ranking(host_discovery, surface_ledger, transport_health),
+    }
+
+
+def _latest_transport_health(eng: Path):
+    """Best-effort: the latest diagnostics run's transport_health (runtime/diagnostics.json runs[-1]), so a
+    blocked host is demoted to `sample`. None when absent/unreadable."""
+    try:
+        doc = json.loads((eng / "runtime" / "diagnostics.json").read_text(encoding="utf-8"))
+        runs = doc.get("runs") if isinstance(doc, dict) else None
+        if isinstance(runs, list) and runs and isinstance(runs[-1], dict):
+            return runs[-1].get("transport_health")
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def host_plan_cmd(eng: Path, as_json: bool = False) -> int:
+    """Build + write <eng>/host_plan.json from the engagement's recon artifacts (host_discovery + surface
+    ledger + the latest transport health). ORDER + DEPTH-BUDGET only — writes NO coverage ledger."""
+    def _rj(p):
+        try:
+            return json.loads(Path(p).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return None
+    hd = (_rj(eng / "host-discovery" / "host_discovery.json")
+          or _rj(eng / "host_discovery.json") or {})
+    surf = _rj(eng / SURFACE_LEDGER_NAME) or {}
+    th = _latest_transport_health(eng)
+    doc = build_host_plan(eng, hd, surf, th)
+    out = eng / HOST_PLAN_NAME
+    out.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(out, json.dumps(doc, indent=2) + "\n")
+    if as_json:
+        print(json.dumps(doc, indent=2))
+    else:
+        tiers = {}
+        for h in doc["hosts"]:
+            tiers[h["tier"]] = tiers.get(h["tier"], 0) + 1
+        print(f"# Host plan -- {doc['engagement']}  ({len(doc['hosts'])} hosts: "
+              + ", ".join(f"{k}={v}" for k, v in sorted(tiers.items())) + ")")
+        for h in doc["hosts"][:20]:
+            flag = " [BLOCKED]" if h["blocked"] else ""
+            print(f"- [{h['tier']:^8}] {h['host']:<32} surface={h['surface_count']}{flag}")
+        print(f"\nwrote {out}  (ORDER + depth only — every host still owes full class coverage)")
+    return 0
+
+
+SURFACE_LEDGER_NAME = "surface_ledger.json"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Redstrike deterministic routing + coverage ledger.")
     ap.add_argument("--plan", action="store_true", help="emit a coverage ledger from map + signals")
@@ -1359,6 +1514,10 @@ def main() -> int:
     ap.add_argument("--source-category", dest="source_category", default=None,
                     help="--close: attribute every otherwise-unattributed finding to this category id "
                          "(e.g. code-audit for a scope.source engagement)")
+    ap.add_argument("--host-plan", action="store_true", dest="host_plan",
+                    help="write <eng>/host_plan.json — a ranked HOST plan (rich hosts deep, long-tail/blocked "
+                         "hosts sampled) for ORDERING the hunt (needs --engagement). ORDER + depth only — it "
+                         "writes NO ledger and never skips a host; every host still owes full class coverage")
     ap.add_argument("--list", action="store_true", help="print the routing map categories")
     ap.add_argument("--selftest", action="store_true", help="internal consistency check (CI)")
     ap.add_argument("--signals", help="signals JSON file, or '-' for stdin (omit = none => attempt all)")
@@ -1406,6 +1565,11 @@ def main() -> int:
             ap.error("--reaffirm needs --engagement")
         return reaffirm(Path(args.engagement), args.reaffirm,
                         subsurface=args.subsurface, as_json=args.as_json)
+
+    if args.host_plan:
+        if not args.engagement:
+            ap.error("--host-plan needs --engagement")
+        return host_plan_cmd(Path(args.engagement), args.as_json)
 
     if args.close:
         if not args.engagement:
@@ -1462,7 +1626,7 @@ def main() -> int:
         return 0 if ok else 2
 
     ap.error("choose one of --plan / --validate / --mark / --ingest-marks / --reaffirm / --close / "
-             "--list / --selftest")
+             "--host-plan / --list / --selftest")
 
 
 if __name__ == "__main__":

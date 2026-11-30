@@ -66,6 +66,12 @@ NO_PROGRESS = "no-progress"
 ENGINE_CRASH = "engine-crash"          # a leg's `claude -p` exited rc!=0 and could not be recovered
                                        # (retries + fresh-session fallback exhausted). DISTINCT from
                                        # no-progress: an ENGINE failure, never "the run is stuck".
+BLOCKED_ON_TRANSPORT = "blocked-on-transport"   # the egress transport is BLOCKED estate-wide (403/429/
+                                       # challenge) across consecutive legs — the 403/429 circuit breaker
+                                       # tripped so the loop stops rather than resume BLIND and burn budget.
+                                       # ADAPT-TIMING only: nothing is skipped/marked done, every category
+                                       # stays re-drivable, so coverage is simply "partial" (fully
+                                       # recoverable with --resume once the egress/WAF window cools).
 
 # --- ceilings / thresholds ---------------------------------------------------
 DEFAULT_MAX_INVOCATIONS = 10            # env REDSTRIKE_MAX_INVOCATIONS
@@ -76,6 +82,25 @@ STALL_LIMIT = 2                        # consecutive no-progress legs that trip 
 DEFAULT_CRASH_RETRIES = 2              # env REDSTRIKE_CRASH_RETRIES — bounded retries of a CRASHED
                                        # leg (rc!=0) with backoff BEFORE it counts as a failure
 RETRY_BACKOFF_SECONDS = 2.0           # env REDSTRIKE_RETRY_BACKOFF_SECONDS — linear per-attempt base
+
+# --- transport block-adaptation (DELIVER 1) ----------------------------------
+# The rate gate records a per-host block tally into runtime/rate_state.json (statuses/challenges/WAF
+# identity), which diagnostics.transport_rollup turns into an overall block_rate. Today that is consumed
+# only POST-RUN, so an estate-wide 403/429 makes the resume loop drive leg after leg BLIND into a wall and
+# burn the whole budget. These thresholds let the loop CONSUME that same recorded tally BETWEEN legs: pace
+# the next leg (pre-leg backoff), shrink the concurrent shard count (fewer parallel probes against a WAF
+# that is already throttling the shared egress IP), and — after enough consecutive blocked legs — trip an
+# honest circuit breaker (BLOCKED_ON_TRANSPORT) instead of spending more. This is the in-leg rs_http /
+# rate_gate throttle's between-leg complement over the SAME tally. It is ADAPT-TIMING ONLY — it never
+# skips, gates, or marks a category covered; the deterministic recall floor is untouched.
+TRANSPORT_HIGH_BLOCK_RATE = diagnostics.HIGH_BLOCK_RATE   # 0.5 — a leg counts as "blocked" at/above this
+DEFAULT_TRANSPORT_STALL_LIMIT = 2      # consecutive blocked legs that trip BLOCKED_ON_TRANSPORT
+                                       # (env REDSTRIKE_TRANSPORT_STALL_LIMIT)
+TRANSPORT_BACKOFF_BASE = 30.0          # seconds — first pre-leg cool-off after a blocked leg
+                                       # (env REDSTRIKE_TRANSPORT_BACKOFF_SECONDS)
+TRANSPORT_BACKOFF_CAP = 300.0          # cap on a single pre-leg backoff (env REDSTRIKE_TRANSPORT_BACKOFF_CAP)
+RECONVERGE_MAX_ROUNDS = 8              # safety bound on the in-loop re-convergence fixpoint (termination is
+                                       # guaranteed by reconverge.py's monotonicity; this guards a bad emitter)
 
 
 # --- small env helpers -------------------------------------------------------
@@ -189,6 +214,95 @@ def pending_approvals_count(eng_dir: Path) -> int:
     return 0
 
 
+# --- transport block-adaptation reads (fail-safe; DELIVER 1) -----------------
+def _transport_stall_limit() -> int:
+    return max(1, _env_int("REDSTRIKE_TRANSPORT_STALL_LIMIT", DEFAULT_TRANSPORT_STALL_LIMIT))
+
+
+def read_transport_rollup(eng_dir: Path) -> dict:
+    """The overall + per-host block rollup from the rate gate's recorded tally (runtime/rate_state.json),
+    via the diagnostics rollup — the SAME computation the post-run diagnostics pass uses. Reused in-loop so
+    block-adaptation reads exactly what diagnostics will later report. Empty/absent/unreadable ⇒ a healthy
+    rollup (block_rate 0)."""
+    rate_state = _read_json(Path(eng_dir) / "runtime" / "rate_state.json") or {}
+    try:
+        return diagnostics.transport_rollup(rate_state)
+    except Exception:
+        return {"hosts": [], "overall": {"block_rate": 0.0, "worst_host": None, "status": "healthy"}}
+
+
+def transport_block_rate(eng_dir: Path) -> float:
+    """The overall share of requests blocked/challenged so far this engagement (a FLOOR — the rate gate's
+    status parse is best-effort, so a low rate is never proof of a healthy transport, only a high one is
+    proof of an unhealthy one)."""
+    overall = (read_transport_rollup(eng_dir) or {}).get("overall") or {}
+    try:
+        return float(overall.get("block_rate", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _transport_detail(eng_dir: Path) -> tuple[float, str | None, str | None]:
+    """(block_rate, worst_host, waf) for the human stop reason, read from the rollup's worst host."""
+    roll = read_transport_rollup(eng_dir)
+    overall = (roll or {}).get("overall") or {}
+    try:
+        rate = float(overall.get("block_rate", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        rate = 0.0
+    worst = overall.get("worst_host")
+    waf = None
+    for h in (roll or {}).get("hosts") or []:
+        if isinstance(h, dict) and h.get("host") == worst:
+            waf = h.get("waf") or None
+            break
+    return rate, worst, waf
+
+
+def transport_backoff_seconds(stalls: int, *, base: float | None = None,
+                              cap: float | None = None) -> float:
+    """Pre-leg cool-off after ``stalls`` consecutive blocked legs: exponential (``base * 2**(stalls-1)``)
+    capped at ``cap`` — the same backoff SHAPE the rate gate's per-host breaker uses, lifted to the leg
+    boundary so the WHOLE next leg pauses to let a throttling egress IP / WAF window cool before we spend
+    more. Pure (no clock) so it is unit-tested directly. 0 when not blocked."""
+    if stalls <= 0:
+        return 0.0
+    base = _env_float("REDSTRIKE_TRANSPORT_BACKOFF_SECONDS", TRANSPORT_BACKOFF_BASE) if base is None else base
+    cap = _env_float("REDSTRIKE_TRANSPORT_BACKOFF_CAP", TRANSPORT_BACKOFF_CAP) if cap is None else cap
+    return min(max(0.0, base) * (2 ** (stalls - 1)), max(0.0, cap))
+
+
+def reduced_shards(models: list, transport_stalls: int) -> list:
+    """Shrink a wave's concurrent SHARD set when the transport is blocked: halve the shard count per
+    consecutive blocked leg (floored at 1), so N parallel `claude -p` legs don't pile onto a WAF that is
+    already throttling the shared egress IP (the exact estate-wide-ban risk). ADAPT-TIMING ONLY — this
+    changes CONCURRENCY, never coverage: every category is still driven, just with fewer parallel workers,
+    and the per-shard budget slice simply grows. ``transport_stalls==0`` returns the full set unchanged, so
+    the healthy path is byte-for-byte the legacy fan-out. Pure."""
+    ms = list(models)
+    if transport_stalls <= 0 or len(ms) <= 1:
+        return ms
+    keep = max(1, len(ms) >> transport_stalls)
+    return ms[:keep]
+
+
+def _apply_pre_leg_backoff(eng_dir: Path, transport_stalls: int, sleep, emit) -> float:
+    """If the prior leg(s) hit a high block rate, pause before the next leg (pre-leg exponential backoff).
+    Returns the delay applied (0 when not blocked). Best-effort — a sleep error never fails the leg."""
+    delay = transport_backoff_seconds(transport_stalls)
+    if delay <= 0:
+        return 0.0
+    rate, worst, _waf = _transport_detail(eng_dir)
+    emit(ui.warn(f"transport BLOCKED (~{round(rate * 100)}% of requests to {worst or 'the target'} "
+                 f"blocked/challenged) — pre-leg backoff {delay:.0f}s before resuming "
+                 f"(consecutive blocked leg {transport_stalls}); reducing pressure on the egress IP"))
+    try:
+        sleep(delay)
+    except Exception:
+        pass
+    return delay
+
+
 # --- chain-pressure (the SubagentStop chain_pressure hook writes runtime/chain-pending.json) ----------
 # A quality net, not a coverage gate: accepted findings in FEEDER classes (open-redirect/cors/info-
 # disclosure/csrf/…) that carry no chain reference are LOW alone and only earn their rating once chained.
@@ -228,6 +342,7 @@ class Snapshot:
     pending: frozenset = frozenset()
     findings: int = 0
     tool_calls: int = 0   # tool calls made DURING this leg (per-leg, from the RunSummary)
+    block_rate: float = 0.0   # overall transport block rate so far (0 when the transport is healthy/unknown)
 
 
 def snapshot(eng_dir: Path, res) -> Snapshot:
@@ -240,6 +355,7 @@ def snapshot(eng_dir: Path, res) -> Snapshot:
         pending=pending_ids(read_ledger(eng_dir)),
         findings=_findings_total(eng_dir),
         tool_calls=tool_calls,
+        block_rate=transport_block_rate(eng_dir),
     )
 
 
@@ -371,6 +487,56 @@ def _chain_pending_clause(eng_dir: Path, *, max_list: int = 12) -> str:
     )
 
 
+def _strategist_clause(eng_dir: Path) -> str:
+    """A resume-prompt directive when the loop DETECTED a skipped/stale strategist re-rank (DELIVER 2): tell
+    the next leg to (re-)invoke the strategist so the remaining queue is re-ranked for THIS leg's findings,
+    instead of the loop silently assuming the prose was followed. ORDER only — explicitly never a skip/floor
+    change. Empty string when the plan is current."""
+    st = strategist_rerank_status(eng_dir)
+    if st.get("present") and not st.get("stale"):
+        return ""
+    if not st.get("present"):
+        return (" STRATEGIST: no hunt_plan.json yet — invoke the `strategist` skill to emit a ranked "
+                "hunt_plan.json before the next wave (ORDER + depth-budget only; it can NEVER skip a class or "
+                "lower the recall floor).")
+    return (" STRATEGIST RE-RANK OWED: new findings landed since hunt_plan.json was last ranked "
+            f"(iteration {st.get('iteration')}) — RE-INVOKE the `strategist` skill to re-rank the REMAINING "
+            "queue (weighting chaining potential from the accepted findings) BEFORE the next wave. ORDER "
+            "only — it never changes WHICH classes run or lowers any floor.")
+
+
+def host_focus_clause(eng_dir: Path, *, shard_idx: int | None = None, n_shards: int = 1) -> str:
+    """PER-HOST SCHEDULING seam (DELIVER 3 — extension point). When coverage.py --host-plan has written
+    host_plan.json (a ranked host list + per-host tier), return a prompt annotation that ORDERS the wave's
+    host effort — hunt the rich/`deep` hosts first and deepest, SAMPLE the long-tail/blocked hosts — and, in
+    the concurrent pool, SLICE the deep hosts across shards (``shard_idx``/``n_shards``) so N shards don't all
+    pile onto host #1 against a throttling WAF.
+
+    ORDER + DEPTH-BUDGET ONLY — it honors the ABSOLUTE INVARIANT exactly like the strategist's class ranking:
+    every in-scope host still owes its FULL class coverage (the deterministic recall floor is untouched), so
+    "sample the long tail" means *floor* coverage there, never skip a host. Empty string when no host_plan
+    exists (the engine then treats all hosts uniformly — recall-safe)."""
+    plan = _read_json(Path(eng_dir) / "host_plan.json")
+    hosts = (plan or {}).get("hosts") if isinstance(plan, dict) else None
+    if not isinstance(hosts, list) or not hosts:
+        return ""
+    deep = [h.get("host") for h in hosts if isinstance(h, dict) and h.get("tier") == "deep" and h.get("host")]
+    sample = [h.get("host") for h in hosts
+              if isinstance(h, dict) and h.get("tier") == "sample" and h.get("host")]
+    if shard_idx is not None and n_shards > 1 and deep:
+        deep = deep[shard_idx::n_shards]   # partition the deep hosts across shards (no two pile on one)
+    if not deep and not sample:
+        return ""
+    parts = []
+    if deep:
+        parts.append("hunt these rich hosts DEEP first: " + ", ".join(deep[:12]))
+    if sample:
+        parts.append("and SAMPLE (floor coverage only — do NOT skip) the long-tail/blocked hosts: "
+                     + ", ".join(sample[:12]))
+    return (" HOST SCHEDULE (ORDER + depth only — every host still owes its FULL class coverage, never a "
+            "skip): " + "; ".join(parts) + ".")
+
+
 def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) -> str:
     """The resume prompt for leg 2+: name exactly what's left from the coverage ledger, ORDERED by the
     hunt_plan ranking (§2.5), and tell the engine to continue the orchestrator pipeline on those as ranked
@@ -401,6 +567,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
             "when one does, record it, skip that one step, and CONTINUE the rest — never halt the "
             "whole run at a gate."
             + chain_clause
+            + _strategist_clause(eng_dir)
         )
     shown = outstanding[:max_list]
     bullets = []
@@ -448,16 +615,28 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         "categories/surfaces it names and re-run it; only a `no_gaps_found` verdict reaches report-ready — "
         "then write the report."
         + chain_clause
+        + _strategist_clause(eng_dir)
     )
 
 
 # --- diagnostics overlay (pure) ----------------------------------------------
 def loop_degraded_reason(reason: str, *, invocations: int, cumulative_cost: float,
                          max_budget: float, pending_count: int, pending_approvals: int,
-                         crash_cause: str | None = None) -> str | None:
+                         crash_cause: str | None = None, block_rate: float = 0.0,
+                         worst_host: str | None = None, waf: str | None = None,
+                         transport_stalls: int = 0) -> str | None:
     """A human, honest one-liner for why the WHOLE looped run ended (None when it completed)."""
     if reason == DONE:
         return None
+    if reason == BLOCKED_ON_TRANSPORT:
+        pct = round(float(block_rate or 0.0) * 100)
+        waf_s = waf or "unidentified WAF/CDN"
+        return (f"run PAUSED after {invocations} invocation(s): the egress transport is BLOCKED "
+                f"(~{pct}% of requests to {worst_host or 'the target'} blocked/challenged by {waf_s}) "
+                f"across {transport_stalls} consecutive leg(s) — the 403/429 circuit breaker tripped so the "
+                f"loop stopped rather than resume BLIND and burn budget; {pending_count} category/ies still "
+                f"outstanding (coverage PARTIAL, NOT clean — nothing was skipped). Rest/rotate the egress IP "
+                f"or wait for the WAF window to cool, then relaunch with --resume")
     if reason == ENGINE_CRASH:
         cause = f" — {crash_cause}" if crash_cause else ""
         return (f"stopped after {invocations} invocation(s): the engine CRASHED and could not be "
@@ -617,6 +796,181 @@ def _run_script(repo: Path, rel: str, args: list, *, timeout: int = 120) -> bool
         return False
 
 
+def _run_script_rc(repo: Path, rel: str, args: list, *, timeout: int = 120) -> int | None:
+    """Like ``_run_script`` but RETURNS the script's exit code (int), or None when it could not be launched
+    (script absent / exception). Needed by the re-convergence fixpoint, which branches on rc (0 = converged,
+    2 = a delta was applied → loop again)."""
+    script = Path(repo) / "scripts" / rel
+    if not script.is_file():
+        return None
+    try:
+        p = subprocess.run([sys.executable, str(script), *args], cwd=str(repo), check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+        return int(p.returncode)
+    except Exception:
+        return None
+
+
+# --- in-loop DETERMINISTIC REPLANNING (DELIVER 2) ----------------------------
+# The orchestrator SKILL tells the model to re-converge, diff the surface, and re-rank the strategist on
+# resume — but "a step the workflow can route around isn't real" (the same lesson that moved the gates out
+# of the prompt). So the loop runs the deterministic parts ITSELF: it folds the mid-hunt discovery inbox
+# back into the ledgers to a FIXPOINT (reconverge.py --apply), diffs the recon SURFACE across the resume
+# boundary and routes the drift back (surface_diff.py), and DETECTS + flags a skipped strategist re-rank.
+# All ORDER / REPLAN only — re-convergence only ever RE-OPENS classes (flips a terminal state back to
+# `pending`); it can never skip one or lower the recall floor. coverage.py stays the SOLE ledger owner.
+
+BASELINE_SNAPSHOT_REL = "runtime/surface_baseline.json"   # normalized recon snapshot from the previous leg
+
+
+def _load_scripts_module(repo: Path, rel: str, mod_name: str):
+    """Best-effort path-load of a scripts/<rel>.py module (cli isn't a package from a bare scripts run, so we
+    load by path exactly as scripts/*.py load their siblings). Returns the module or None."""
+    try:
+        import importlib.util
+        p = Path(repo) / "scripts" / rel
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location(mod_name, str(p))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _append_inbox_observations(eng: Path, observations) -> int:
+    """Append re-convergence inbox observation records (machine-generated, vocab-safe — surface_diff only
+    emits valid `endpoint` surface) to reconvergence/inbox.jsonl. reconverge's ingest validates + quarantines
+    on READ, so a raw append can never corrupt the ledgers. Returns the count written. Best-effort."""
+    try:
+        inbox = Path(eng) / "reconvergence" / "inbox.jsonl"
+        inbox.parent.mkdir(parents=True, exist_ok=True)
+        n = 0
+        with open(inbox, "a", encoding="utf-8") as fh:
+            for o in observations or []:
+                fh.write(json.dumps(o) + "\n")
+                n += 1
+        return n
+    except Exception:
+        return 0
+
+
+def _surface_drift_step(repo: Path, eng: Path, *, emit=None) -> None:
+    """Diff the recon SURFACE across the resume boundary and route the drift back into re-convergence, then
+    refresh the baseline. The baseline is a NORMALIZED snapshot of the recon artifacts captured at the end of
+    the PREVIOUS leg's pre-steps; on each resume we diff it vs the CURRENT recon surface (a new subdomain, a
+    401/403→2xx auth-gate flip, a newly-exposed host) and append the new/newly-reachable surface as inbox
+    observations, which the re-convergence fixpoint (next step) folds in and re-opens the routed classes.
+    Entirely best-effort; never raises. ORDER/REPLAN only — it only ADDS surface to test, never removes any."""
+    emit = emit or (lambda _l: None)
+    repo, eng = Path(repo), Path(eng)
+    sd = _load_scripts_module(repo, "surface_diff.py", "rs_runloop_surface_diff")
+    if sd is None:
+        return
+    try:
+        current = sd.load_snapshot_from_dir(eng)   # normalized {subdomains, nodes, secrets}
+    except Exception:
+        return
+    baseline_path = eng / BASELINE_SNAPSHOT_REL
+    if baseline_path.is_file():
+        try:
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            report = sd.build_report(baseline, current, baseline_source="prev-leg", current_source="this-leg")
+            obs = sd.to_observations(report)
+            if obs:
+                n = _append_inbox_observations(eng, obs)
+                s = report.get("summary", {})
+                emit(ui.info(f"surface drift since last leg: +{s.get('new_subdomains', 0)} subs / "
+                             f"+{s.get('new_nodes', 0)} nodes / auth-gate opened {s.get('auth_gate_opened', 0)} "
+                             f"→ routed {n} observation(s) to re-convergence"))
+        except Exception:
+            pass
+    try:
+        baseline_path.parent.mkdir(parents=True, exist_ok=True)
+        baseline_path.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _reconverge_to_fixpoint(repo: Path, eng: Path, *, emit=None, max_rounds: int = RECONVERGE_MAX_ROUNDS) -> int:
+    """Run reconverge.py --apply until it REACHES A FIXPOINT (rc 0 = converged / nothing to fold; rc 2 = a
+    delta was applied → loop again). Each pass ingests the mid-hunt discovery inbox (incl. the surface-diff
+    drift) and re-opens the classes the new signal/surface routes to; the seen-set grows monotonically so the
+    delta empties after finitely many passes (``max_rounds`` only guards a misbehaving emitter). Returns the
+    number of apply rounds that changed the ledgers. Best-effort — a missing script / failure is a no-op."""
+    emit = emit or (lambda _l: None)
+    applied = 0
+    for _ in range(max(1, max_rounds)):
+        rc = _run_script_rc(repo, "reconverge.py", ["--apply", "--engagement", str(eng)])
+        if rc is None:          # script absent / failed to launch
+            return applied
+        if rc == 0:             # fixpoint: nothing (more) to fold in
+            break
+        applied += 1            # rc == 2: a delta was applied → re-check for the fixpoint
+    else:
+        emit(ui.warn("re-convergence did not reach a fixpoint within the round cap — "
+                     "see reconvergence/inbox.jsonl"))
+    if applied:
+        emit(ui.info(f"re-convergence folded {_plural(applied, 'round')} of mid-hunt discovery into the "
+                     f"ledgers (re-opened classes will be re-driven)"))
+    return applied
+
+
+def strategist_rerank_status(eng_dir: Path) -> dict:
+    """DETECT (never gate) whether the strategist re-ranked since the last findings landed. The continue-
+    prompt ASKS the model to re-invoke the strategist after each wave of findings; the loop can't force that,
+    so it VERIFIES it deterministically by comparing hunt_plan.json's age to the newest findings file.
+    Returns {present, stale, iteration, reason}.
+
+    A stale/absent plan is FLAGGED (warn + runtime marker + a continue-prompt directive), NEVER blocked:
+    ranking is an optimization ON TOP OF the recall-safe floor (the strategist's own ABSOLUTE INVARIANT), so
+    a skipped re-rank can only mis-order / waste budget — it can never cause a silent miss. Pure read."""
+    eng = Path(eng_dir)
+    plan_path = eng / "hunt_plan.json"
+    if not plan_path.is_file():
+        return {"present": False, "stale": False, "iteration": None,
+                "reason": "no hunt_plan.json — the engine runs in coverage-map order (recall-safe)"}
+    try:
+        plan_mtime = plan_path.stat().st_mtime
+    except OSError:
+        return {"present": True, "stale": False, "iteration": None, "reason": "hunt_plan.json unreadable"}
+    plan = _read_json(plan_path) or {}
+    iteration = plan.get("iteration")
+    newest = 0.0
+    for p in list(eng.glob("*/findings.json")) + [eng / "findings.json"]:
+        try:
+            if p.is_file():
+                newest = max(newest, p.stat().st_mtime)
+        except OSError:
+            continue
+    stale = newest > plan_mtime
+    if stale:
+        reason = (f"findings landed after hunt_plan.json was last ranked (iteration {iteration}) — the "
+                  f"strategist re-rank the continue-prompt asked for has not run; the remaining queue may be "
+                  f"mis-ordered (ORDER only — coverage/the recall floor are unaffected)")
+    else:
+        reason = f"hunt_plan.json is current (iteration {iteration})"
+    return {"present": True, "stale": stale, "iteration": iteration, "reason": reason}
+
+
+def flag_strategist_rerank(eng_dir: Path, *, emit=None) -> dict:
+    """Persist + surface the strategist re-rank status (runtime/strategist_status.json + a warn line when
+    stale/absent) so a skipped re-rank is VISIBLE in diagnostics/console instead of silent. Non-gating."""
+    emit = emit or (lambda _l: None)
+    status = strategist_rerank_status(eng_dir)
+    try:
+        marker = Path(eng_dir) / "runtime" / "strategist_status.json"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({**status, "checked_at": _dt.datetime.now(_dt.timezone.utc).isoformat()},
+                                     indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    if status.get("stale") or not status.get("present"):
+        emit(ui.warn(f"strategist: {status.get('reason')}"))
+    return status
+
+
 def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
     """Deterministic plan pre-steps the resume loop runs for itself (see the section note above). Entirely
     best-effort — never raises, never alters the loop outcome."""
@@ -632,6 +986,23 @@ def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
         if sig.is_file():
             args += ["--signals", str(sig)]
         _run_script(repo, "coverage.py", args)
+    # 3. surface DRIFT across the resume boundary → re-convergence inbox (DELIVER 2). Diff this engagement's
+    #    recon surface vs the baseline captured at the previous leg; route new/newly-reachable surface back.
+    try:
+        _surface_drift_step(repo, eng, emit=emit)
+    except Exception:
+        pass
+    # 4. DETERMINISTIC RE-CONVERGENCE to a fixpoint (DELIVER 2): fold the mid-hunt discovery inbox (incl. #3's
+    #    drift) into the ledgers, re-opening the classes the new signal/surface routes to, until convergence.
+    try:
+        _reconverge_to_fixpoint(repo, eng, emit=emit)
+    except Exception:
+        pass
+    # 5. FLAG a skipped strategist re-rank (DELIVER 2): detect, record + warn — never gate.
+    try:
+        flag_strategist_rerank(eng, emit=emit)
+    except Exception:
+        pass
 
 
 def annotate_record(record: dict, loop: "LoopResult") -> dict:
@@ -849,35 +1220,50 @@ def _run_leg(engine, prep, repo: Path, eng_dir: Path, *, prompt: str, resume: bo
 
 
 def _decide_stop(repo: Path, eng_dir: Path, *, gate_verify, prev: "Snapshot | None",
-                 cur: "Snapshot", stalls: int) -> tuple[str | None, int]:
+                 cur: "Snapshot", stalls: int, transport_stalls: int = 0) -> tuple[str | None, int, int]:
     """The SHARED post-leg / post-wave completion+stop decision, factored out so the single-session
     ``drive`` and the concurrent ``drive_pool`` evaluate the completion contract IDENTICALLY — one copy,
     no divergence. Given the freshly-written engagement state (read via ``eng_dir``) plus this leg/wave's
-    ``cur`` snapshot and the previous ``prev``, return ``(reason, stalls)``:
+    ``cur`` snapshot and the previous ``prev``, return ``(reason, stalls, transport_stalls)``:
 
-      * ``reason`` is a terminal stop reason (``DONE`` / ``BLOCKED_ON_APPROVAL`` / ``NO_PROGRESS``) or
-        ``None`` to keep looping;
-      * ``stalls`` is the updated consecutive-no-progress count the caller carries forward.
+      * ``reason`` is a terminal stop reason (``DONE`` / ``BLOCKED_ON_TRANSPORT`` / ``BLOCKED_ON_APPROVAL``
+        / ``NO_PROGRESS``) or ``None`` to keep looping;
+      * ``stalls`` is the updated consecutive-no-progress count the caller carries forward;
+      * ``transport_stalls`` is the updated consecutive-BLOCKED-leg count (drives the pre-leg backoff + shard
+        reduction the caller applies BEFORE the next leg, and this breaker).
 
     It deliberately does NOT handle an engine crash (the caller branches on rc / crash BEFORE calling this)
     nor the hard ceilings (budget / max-invocations / wall-clock, checked before each new leg/wave). The
-    order matches the original inline logic exactly: DONE first (gate clear AND nothing re-drivable — a gate
-    that merely PASSES while categories are still `blocked` is NOT finished — AND no accepted FEEDER finding
-    is still unchained, so the engagement can't reach report-ready with kill chains left uncomposed), then
-    blocked-on-approval (deferrals exist and this leg/wave made no OTHER progress), then the two-strike
-    no-progress breaker. The chain-pending set is BOUNDED (a feeder drops once chaining is attempted), and an
-    engine that never runs the chainer simply makes no progress and is caught by the breaker below."""
+    order: DONE first (gate clear AND nothing re-drivable — a gate that merely PASSES while categories are
+    still `blocked` is NOT finished — AND no accepted FEEDER finding is still unchained), then the 403/429
+    TRANSPORT circuit breaker (consecutive legs whose overall block_rate is high mean we are resuming BLIND
+    into an estate-wide block — stop rather than burn budget), then blocked-on-approval, then the two-strike
+    no-progress breaker.
+
+    The transport breaker is ADAPT-TIMING ONLY and honors the ABSOLUTE INVARIANT: it never skips, gates, or
+    marks a category covered. On BLOCKED_ON_TRANSPORT every category stays exactly as re-drivable as before
+    (pending/blocked), so coverage is simply "partial" — identical in kind to budget-exhausted — and a
+    `--resume` once the egress/WAF cools picks the work straight back up. The chain-pending set is BOUNDED (a
+    feeder drops once chaining is attempted), and an engine that never runs the chainer simply makes no
+    progress and is caught by the breaker below."""
     if (_gate_done(gate_verify, repo, eng_dir)
             and not redrivable_ids(read_ledger(eng_dir))
             and not chain_pending_ids(eng_dir)):
-        return DONE, stalls
+        return DONE, stalls, transport_stalls
+    # 403/429 circuit breaker: count consecutive legs whose overall block_rate is high; trip after the
+    # limit so the loop stops instead of resuming blind. The pre-leg backoff between legs (applied by the
+    # caller) gives the egress a chance to recover first — a transient spike clears the counter.
+    blocked = cur.block_rate >= TRANSPORT_HIGH_BLOCK_RATE
+    transport_stalls = transport_stalls + 1 if blocked else 0
+    if transport_stalls >= _transport_stall_limit():
+        return BLOCKED_ON_TRANSPORT, stalls, transport_stalls
     progressed = made_progress(prev, cur)
     if pending_approvals_count(eng_dir) and not progressed:
-        return BLOCKED_ON_APPROVAL, stalls
+        return BLOCKED_ON_APPROVAL, stalls, transport_stalls
     stalls = stalls + 1 if not progressed else 0
     if stalls >= STALL_LIMIT:
-        return NO_PROGRESS, stalls
-    return None, stalls
+        return NO_PROGRESS, stalls, transport_stalls
+    return None, stalls, transport_stalls
 
 
 def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_allow: list,
@@ -907,6 +1293,7 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
     cumulative_cost = 0.0
     invocations = 0
     stalls = 0
+    transport_stalls = 0
     budgets: list[float] = []
     legs: list[dict] = []
     prev: Snapshot | None = None
@@ -936,14 +1323,21 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
         if invocations == 0:
             prompt = first_prompt
         else:
-            # deterministic plan pre-steps (#4): ensure the ledgers the continue-prompt (hunt_plan
-            # ordering) + the completeness gates read are present/current BEFORE we build the resume
-            # prompt — don't rely on the model to have run them. Best-effort; never fails the leg.
+            # TRANSPORT block-adaptation (DELIVER 1): if the prior leg(s) hit a high block rate, COOL OFF
+            # before spending another leg — pre-leg exponential backoff gives the throttling egress IP / WAF
+            # window a chance to recover before we resume (the breaker in _decide_stop stops us if it doesn't).
+            if transport_stalls > 0:
+                _apply_pre_leg_backoff(eng_dir, transport_stalls, sleep, emit)
+            # deterministic plan pre-steps (#4 + DELIVER 2): ensure the ledgers the continue-prompt (hunt_plan
+            # ordering) + the completeness gates read are present/current AND re-converged BEFORE we build the
+            # resume prompt — don't rely on the model to have run them. Best-effort; never fails the leg.
             try:
                 run_plan_steps(repo, eng_dir, emit=emit)
             except Exception:
                 pass
-            prompt = continue_prompt(engagement_id, eng_dir)
+            # host-scheduling seam (DELIVER 3): order/sample the hosts when a host_plan exists (empty clause
+            # otherwise). ORDER + depth only — every host still owes its full class coverage.
+            prompt = continue_prompt(engagement_id, eng_dir) + host_focus_clause(eng_dir)
         budgets.append(leg_budget)
         outcome = _run_leg(
             engine, prep, repo, eng_dir, prompt=prompt, resume=resume, extra_allow=extra_allow,
@@ -971,7 +1365,9 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
         # engine mislabeled "approval-gated") is NOT a finished engagement — keep resuming so the
         # continue-prompt drives those categories to actually run.
         cur = snapshot(eng_dir, res)
-        stop, stalls = _decide_stop(repo, eng_dir, gate_verify=gate_verify, prev=prev, cur=cur, stalls=stalls)
+        stop, stalls, transport_stalls = _decide_stop(
+            repo, eng_dir, gate_verify=gate_verify, prev=prev, cur=cur, stalls=stalls,
+            transport_stalls=transport_stalls)
         if stop is not None:
             reason = stop
             break
@@ -993,10 +1389,12 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
     # --- combine the legs into one whole-run result for the single gate + diagnostics pass ---
     pending_count = len(redrivable_ids(read_ledger(eng_dir)))
     n_approvals = pending_approvals_count(eng_dir)
+    _block_rate, _worst, _waf = _transport_detail(eng_dir)
     detail = loop_degraded_reason(
         reason, invocations=invocations, cumulative_cost=cumulative_cost,
         max_budget=max_budget_usd, pending_count=pending_count, pending_approvals=n_approvals,
-        crash_cause=crash_cause,
+        crash_cause=crash_cause, block_rate=_block_rate, worst_host=_worst, waf=_waf,
+        transport_stalls=transport_stalls,
     )
 
     final_summary = getattr(last_res, "summary", None)
@@ -1156,6 +1554,7 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
     cumulative_cost = 0.0
     waves = 0
     stalls = 0
+    transport_stalls = 0
     budgets: list[float] = []     # the per-shard slice handed to each shard, one entry per wave
     legs: list[dict] = []
     prev: Snapshot | None = None
@@ -1189,6 +1588,9 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
         # --- wave prompt: the launch prompt only for a FRESH first wave; otherwise the continue-prompt,
         #     with the deterministic plan pre-steps run ONCE here (before fan-out), never per shard. ---
         if waves > 0 or first_resume:
+            # TRANSPORT block-adaptation (DELIVER 1): cool off before a wave whose predecessor was blocked.
+            if transport_stalls > 0:
+                _apply_pre_leg_backoff(eng_dir, transport_stalls, sleep, emit)
             try:
                 run_plan_steps(repo, eng_dir, emit=emit)
             except Exception:
@@ -1197,22 +1599,35 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
         else:
             wave_prompt = first_prompt
 
-        # --- partition the REMAINING global budget evenly across the shards (per-shard slice) ---
+        # --- TRANSPORT block-adaptation (DELIVER 1): when the transport is blocked, REDUCE the concurrent
+        #     shard count this wave so N parallel `claude -p` legs don't pile onto a WAF already throttling
+        #     the shared egress IP. ADAPT-TIMING only — every category is still driven (fewer workers, bigger
+        #     per-shard slice); transport_stalls==0 keeps the full fan-out, so the healthy path is unchanged. ---
+        active_models = reduced_shards(models, transport_stalls)
+        n_active = len(active_models)
+        if n_active < n:
+            emit(ui.warn(f"transport blocked — reducing the hunt pool {n}→{n_active} shard(s) this wave "
+                         f"to ease pressure on the egress IP"))
+
+        # --- partition the REMAINING global budget evenly across the ACTIVE shards (per-shard slice) ---
         remaining = max_budget_usd - cumulative_cost
-        shard_budget = max(remaining / n, BUDGET_FLOOR)
+        shard_budget = max(remaining / n_active, BUDGET_FLOOR)
         budgets.append(shard_budget)
 
         # --- one worker per shard: its OWN cloned prep + fresh session id, run as a fresh leg, fully
-        #     isolated so one shard raising/crashing can never kill the others or the pool. ---
-        def _run_shard(idx: int, model, _prompt=wave_prompt, _budget=shard_budget) -> _ShardResult:
+        #     isolated so one shard raising/crashing can never kill the others or the pool. The host-
+        #     scheduling seam (DELIVER 3) SLICES the deep hosts across shards so no two pile onto one. ---
+        def _run_shard(idx: int, model, _prompt=wave_prompt, _budget=shard_budget,
+                       _n=n_active) -> _ShardResult:
             shard_prep = copy.copy(prep)
             try:
                 shard_prep.session_id = str(uuid.uuid4())
             except Exception:
                 pass
+            shard_prompt = _prompt + host_focus_clause(eng_dir, shard_idx=idx, n_shards=_n)
             try:
                 outcome = _run_leg(
-                    engine, shard_prep, repo, eng_dir, prompt=_prompt, resume=False,
+                    engine, shard_prep, repo, eng_dir, prompt=shard_prompt, resume=False,
                     extra_allow=extra_allow, max_turns=max_turns, audit=_shard_audit(idx),
                     engagement_id=engagement_id, cost_so_far=0.0, max_budget_usd=_budget,
                     crash_retries=crash_retries, sleep=sleep, backoff=backoff, model=model,
@@ -1222,8 +1637,8 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
                 return _ShardResult(idx=idx, model=model, error=e)
 
         shard_results: list[_ShardResult] = []
-        with executor_factory(max_workers=n) as ex:
-            futs = [ex.submit(_run_shard, i, m) for i, m in enumerate(models)]
+        with executor_factory(max_workers=n_active) as ex:
+            futs = [ex.submit(_run_shard, i, m) for i, m in enumerate(active_models)]
             for fut in concurrent.futures.as_completed(futs):
                 try:
                     shard_results.append(fut.result())
@@ -1274,8 +1689,11 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
 
         # --- completion / stop decisions (the SAME shared contract as drive — see _decide_stop) ---
         cur = Snapshot(pending=pending_ids(read_ledger(eng_dir)),
-                       findings=_findings_total(eng_dir), tool_calls=wave_tool_calls)
-        stop, stalls = _decide_stop(repo, eng_dir, gate_verify=gate_verify, prev=prev, cur=cur, stalls=stalls)
+                       findings=_findings_total(eng_dir), tool_calls=wave_tool_calls,
+                       block_rate=transport_block_rate(eng_dir))
+        stop, stalls, transport_stalls = _decide_stop(
+            repo, eng_dir, gate_verify=gate_verify, prev=prev, cur=cur, stalls=stalls,
+            transport_stalls=transport_stalls)
         if stop is not None:
             reason = stop
             break
@@ -1297,9 +1715,11 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
     # --- combine the waves into one whole-run result for the single gate + diagnostics pass ---
     pending_count = len(redrivable_ids(read_ledger(eng_dir)))
     n_approvals = pending_approvals_count(eng_dir)
+    _block_rate, _worst, _waf = _transport_detail(eng_dir)
     detail = loop_degraded_reason(
         reason, invocations=waves, cumulative_cost=cumulative_cost, max_budget=max_budget_usd,
         pending_count=pending_count, pending_approvals=n_approvals, crash_cause=crash_cause,
+        block_rate=_block_rate, worst_host=_worst, waf=_waf, transport_stalls=transport_stalls,
     )
 
     final_summary = getattr(last_res, "summary", None)
