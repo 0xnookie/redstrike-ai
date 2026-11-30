@@ -31,6 +31,18 @@ For each finding you MUST rule out every item or it is NOT confirmed:
       artifact is recorded in `cleanup.md`; if the render surface is viewed by real users/admins,
       approval was obtained (RoE). Flag any payload left live without a cleanup entry.
 
+## Replay-before-blocked gate (a `blocked: needs-browser/server-action/OOB` verdict requires a prior captured-session replay)
+A `blocked` verdict whose reason is `needs-browser` / `needs-server-action` / `needs-oob` is valid ONLY if the
+executor FIRST auto-attempted the captured-session replay (`scripts/replay_server_action.py` →
+`confirm_via_captured_session` against `proxy-context/http_history.json`) and it returned `unavailable` (no
+captured session) or `not-confirmed`. If a captured session existed — a `proxy-context/http_history.json`
+`exchanges[]` server-action entry, or `hunt_plan.json session_state.status == "live"` — and the replay was
+never attempted, BOUNCE the verdict `needs-evidence` ("attempt the captured-session replay first"); it may NOT
+read `blocked` while a captured session sits unused (the recorded output-loss pattern). A `not-confirmed`
+replay leaves the finding a CANDIDATE — never `accepted`; the benign tracer / render readback that confirms it
+is never a destructive action. This gate ADDS to, and never relaxes, the per-finding cvss + evidence_score
+floors below.
+
 ## CVSS integrity (base check #4)
 Stored typically outranks reflected: it often drops `UI:R` (fires on normal view) and may be
 `S:C` (executes in a victim/admin context). A cross-user, no-interaction stored XSS in an

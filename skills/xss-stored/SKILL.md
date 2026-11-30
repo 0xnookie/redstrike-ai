@@ -58,6 +58,21 @@ session as a different user; it hands back the proven finding (under this class)
 de-dupe against this candidate. Degrade to a human capture only if no browser driver is available. The
 render-side cross-user execution confirmation (steps 7–9) is unchanged.
 
+**Replay-before-blocked (MANDATORY — never `blocked` while a captured session sits unused).** Before you
+may hand a stored-XSS candidate back as `blocked: needs-browser` / `needs-server-action` / `needs-oob`,
+you MUST FIRST auto-attempt confirmation from any captured session. Call `scripts/replay_server_action.py`
+→ `confirm_via_captured_session(...)` against `proxy-context/http_history.json` (the capture the live
+`session_state` in `hunt_plan.json` points at); it BENIGNLY replays the captured store server-action with
+only the benign stored-XSS tracer injected into the captured text field and reads the render-surface
+before/after for a confirm / not-confirmed / unavailable verdict
+(`… --confirm --inject <field>=<tracer> --before "<render>" --after "<render>"`; exit 0/3/4):
+- `confirmed` (the tracer landed + rendered) → EMIT the finding (still subject to the per-finding cvss +
+  evidence_score gates in `verify.md`), NOT blocked.
+- `not-confirmed` → the finding stays a CANDIDATE (never auto-accepted); you MAY then mark it blocked.
+- `unavailable` (no captured session / no server-action entry) → ONLY THEN mark `blocked`, naming the
+  specific missing item (e.g. `browser-declined` + "no captured session to replay"). The replay
+  confirmation stays BENIGN (benign marker / render readback); destructive exploitation stays approval-gated.
+
 ## Tools
 - **Ingest:** `jq` over `xss_context.json`
 - **Render mapping / crawl:** `katana`, `chrome-devtools-mcp`

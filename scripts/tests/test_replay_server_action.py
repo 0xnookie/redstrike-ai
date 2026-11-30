@@ -121,6 +121,138 @@ class Selection(unittest.TestCase):
             rsa.select_exchange(sample_history(), "nope")
 
 
+class ReplayBeforeBlocked(unittest.TestCase):
+    """The REPLAY-BEFORE-BLOCKED entry point: a write/state-confirmation-gated class MUST auto-attempt
+    a benign captured-session replay before it may mark a finding `blocked: needs-browser/server-action/
+    OOB`. Pins the trichotomy (unavailable=licenses blocked / not-confirmed=stays a candidate /
+    confirmed=emit), the benign marker-landing + false-positive guard, and the exactly-one-tamper rule."""
+
+    MK = "rs-canary-7a1f"
+
+    def setUp(self):
+        self.hist = sample_history()
+
+    def test_unavailable_when_no_captured_session(self):
+        # None, empty history, empty exchanges, and a GET-only history all => UNAVAILABLE (the ONLY
+        # state that licenses `blocked`), with the specific missing item named.
+        get_only = {"exchanges": [self.hist["exchanges"][1]]}
+        for empty in (None, {}, {"exchanges": []}, get_only):
+            r = rsa.confirm_via_captured_session(
+                empty, inject=("displayName", self.MK), readback={"before": "", "after": ""})
+            self.assertEqual(r.verdict, rsa.UNAVAILABLE)
+            self.assertFalse(r.confirmed)
+            self.assertEqual(r.missing, "captured-session")
+
+    def test_confirmed_when_benign_marker_lands(self):
+        r = rsa.confirm_via_captured_session(
+            self.hist, inject=("displayName", self.MK),
+            readback={"before": "<p>profile</p>", "after": f"<p>profile {self.MK}</p>"})
+        self.assertEqual(r.verdict, rsa.CONFIRMED)
+        self.assertTrue(r.confirmed)
+        # the benign replay carried the marker AND left the bound-state part byte-intact
+        self.assertIn(self.MK, r.replay_body)
+        self.assertIn("$ACTION_REF_0_bound_state_blob", r.replay_body)
+
+    def test_not_confirmed_marker_absent_stays_candidate(self):
+        r = rsa.confirm_via_captured_session(
+            self.hist, inject=("displayName", self.MK),
+            readback={"before": "<p>x</p>", "after": "<p>x</p>"})
+        self.assertEqual(r.verdict, rsa.NOT_CONFIRMED)
+        self.assertFalse(r.confirmed)
+
+    def test_false_positive_guard_preexisting_marker(self):
+        # a marker already present BEFORE the replay is NOT a confirmation
+        r = rsa.confirm_via_captured_session(
+            self.hist, inject=("displayName", self.MK),
+            readback={"before": f"old {self.MK}", "after": f"old {self.MK}"})
+        self.assertEqual(r.verdict, rsa.NOT_CONFIRMED)
+
+    def test_id_swap_confirmed_by_state_differential(self):
+        r = rsa.confirm_via_captured_session(
+            self.hist, id_swap=("userId", "1002"),
+            readback={"before": "owner=A total=10", "after": "owner=B total=99"})
+        self.assertEqual(r.verdict, rsa.CONFIRMED)
+        self.assertIn('name="userId"' + CRLF + CRLF + "1002" + CRLF, r.replay_body)
+
+    def test_end_to_end_via_fake_transport(self):
+        # a benign in-memory transport that stores the injected marker and echoes it on readback
+        mk = self.MK
+
+        def storing(action, payload):
+            storing.state = f"<render>{mk}</render>" if (
+                action == "replay" and mk in (payload or "")) else getattr(storing, "state", "<empty>")
+            return storing.state
+
+        r = rsa.confirm_via_captured_session(
+            self.hist, inject=("displayName", mk), transport=storing, readback_probe="/profile")
+        self.assertEqual(r.verdict, rsa.CONFIRMED)
+
+        def dropping(action, payload):
+            return "<empty>"  # output-sanitized: marker never lands
+
+        r = rsa.confirm_via_captured_session(
+            self.hist, inject=("displayName", mk), transport=dropping, readback_probe="/profile")
+        self.assertEqual(r.verdict, rsa.NOT_CONFIRMED)
+
+    def test_misuse_guards_raise(self):
+        with self.assertRaises(ValueError):  # both tampers
+            rsa.confirm_via_captured_session(
+                self.hist, inject=("displayName", self.MK), id_swap=("userId", "1"),
+                readback={"before": "", "after": ""})
+        with self.assertRaises(ValueError):  # neither tamper
+            rsa.confirm_via_captured_session(self.hist, readback={"before": "", "after": ""})
+        with self.assertRaises(ValueError):  # empty benign marker
+            rsa.confirm_via_captured_session(
+                self.hist, inject=("displayName", ""), readback={"before": "", "after": ""})
+        with self.assertRaises(ValueError):  # no observation channel
+            rsa.confirm_via_captured_session(self.hist, inject=("displayName", self.MK))
+
+    def test_verdict_is_json_serializable(self):
+        import json
+        r = rsa.confirm_via_captured_session(
+            self.hist, inject=("displayName", self.MK), readback={"before": "", "after": self.MK})
+        self.assertTrue(json.dumps(r.to_dict()))
+
+
+class ConfirmCLI(unittest.TestCase):
+    """The `--confirm` CLI gate returns the documented exit codes (0=confirmed, 3=not-confirmed,
+    4=unavailable) so an executor's bash step can branch on the replay verdict."""
+
+    def _run(self, argv):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return rsa._main(argv)
+
+    def _hist_file(self, payload=None):
+        import json, tempfile
+        fd = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        json.dump(sample_history() if payload is None else payload, fd)
+        fd.close()
+        return fd.name
+
+    def test_confirm_exit_codes(self):
+        import os
+        path = self._hist_file()
+        try:
+            self.assertEqual(0, self._run(
+                [path, "--confirm", "--inject", "displayName=mk", "--before", "p", "--after", "p mk"]))
+            self.assertEqual(3, self._run(
+                [path, "--confirm", "--inject", "displayName=mk", "--before", "p", "--after", "p"]))
+            self.assertEqual(0, self._run(
+                [path, "--confirm", "--swap", "userId=1002", "--before", "A", "--after", "B"]))
+        finally:
+            os.unlink(path)
+
+    def test_confirm_unavailable_exit_code(self):
+        import os
+        path = self._hist_file({"exchanges": []})
+        try:
+            self.assertEqual(4, self._run(
+                [path, "--confirm", "--swap", "userId=1", "--before", "A", "--after", "B"]))
+        finally:
+            os.unlink(path)
+
+
 class SelfTest(unittest.TestCase):
     def test_module_selftest_passes(self):
         rsa.selftest()  # raises on failure

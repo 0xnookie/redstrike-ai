@@ -18,6 +18,19 @@ reproducibly, benignly. Re-run the benign, bounded burst.
       Medium/High; vote/follow inflation → Low/Medium.
 - [ ] **Scope + approval.**
 
+## Replay-before-blocked gate (a `blocked: needs-browser/server-action/OOB` verdict requires a prior captured-session replay)
+A `blocked` verdict whose reason is `needs-browser` / `needs-server-action` / `needs-oob` is valid ONLY if the
+executor FIRST auto-attempted the captured-session replay (`scripts/replay_server_action.py` →
+`confirm_via_captured_session` against `proxy-context/http_history.json`, firing the captured single-use
+request as a BENIGN, BOUNDED burst) and it returned `unavailable` (no captured session) or `not-confirmed`. If
+a captured session existed — a `proxy-context/http_history.json` `exchanges[]` server-action entry, or
+`hunt_plan.json session_state.status == "live"` — and the replay was never attempted, BOUNCE the verdict
+`needs-evidence` ("attempt the captured-session replay first"); it may NOT read `blocked` while a captured
+session sits unused (the recorded output-loss pattern). A `not-confirmed` replay leaves the finding a
+CANDIDATE — never `accepted`; the benign bounded-burst + before/after state readback that confirms it stays
+benign and reverted, never a destructive action. This gate ADDS to, and never relaxes, the per-finding cvss +
+evidence_score floors below.
+
 ## CVSS integrity
 Rate from the demonstrated business impact of the broken invariant, not the mere existence of a race.
 

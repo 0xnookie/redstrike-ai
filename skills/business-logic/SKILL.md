@@ -45,6 +45,21 @@ drive that multi-step flow autonomously (login→navigate→action) — the capt
 state / step; it hands back the proven finding (under this class) + a replay-faithful capture — de-dupe
 against this candidate. Degrade to a human capture only if no browser driver is available.
 
+**Replay-before-blocked (MANDATORY — never `blocked` while a captured session sits unused).** Before you
+may hand a business-logic candidate back as `blocked: needs-browser` / `needs-server-action` / `needs-oob`,
+you MUST FIRST auto-attempt confirmation from any captured session. Call `scripts/replay_server_action.py`
+→ `confirm_via_captured_session(...)` against `proxy-context/http_history.json` (the capture the live
+`session_state` in `hunt_plan.json` points at); it BENIGNLY replays the captured workflow server-action with
+only the one invariant field under test tampered (a benign price / quantity / state / coupon value marker)
+and reads the before/after state for a confirm / not-confirmed / unavailable verdict
+(`… --confirm --inject <field>=<benign-value> --before "<state>" --after "<state>"`; exit 0/3/4):
+- `confirmed` (the invariant broke with impact) → EMIT the finding (still subject to the per-finding cvss +
+  evidence_score gates in `verify.md`), NOT blocked.
+- `not-confirmed` → the finding stays a CANDIDATE (never auto-accepted); you MAY then mark it blocked.
+- `unavailable` (no captured session / no server-action entry) → ONLY THEN mark `blocked`, naming the
+  specific missing item (e.g. `browser-declined` + "no captured session to replay"). The replay
+  confirmation stays BENIGN (benign value marker / state readback); destructive exploitation stays approval-gated.
+
 ## Tools
 - **Model/execute:** interceptor (Caido / mitmproxy), turbo-intruder (race/TOCTOU), multi-role `auth.env`
 - **Intended behavior:** `js-analysis/out/<site>/analysis/site-summary.md`, `findings/apis.jsonl`
