@@ -1007,6 +1007,105 @@ def cmd_session(args, repo: Path) -> int:
     return _session_import(eng_dir, args)
 
 
+def _load_program_intel(repo: Path):
+    """Load scripts/program_intel.py by path (it is not part of the installed CLI package). Returns
+    the module, or None when the repo doesn't carry it."""
+    import importlib.util
+    p = repo / "scripts" / "program_intel.py"
+    if not p.is_file():
+        return None
+    scripts_dir = str(p.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)  # so its `from atomicio import atomic_write` resolves
+    spec = importlib.util.spec_from_file_location("redstrike_program_intel", p)
+    mod = importlib.util.module_from_spec(spec)
+    # Register before exec: dataclass field resolution (3.10 _is_type) looks the module up in
+    # sys.modules by __module__, and a module loaded purely by path would otherwise be absent.
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_program_intel(args, repo: Path) -> int:
+    """Pull a bug-bounty program's PUBLIC scope/policy/disclosed-report intel into an engagement.
+
+    READ-ONLY: the named-platform adapters only READ public program data (the operator-run fetch is a
+    plain GET, or a `--source` local dump the operator downloaded). It writes program_scope.json,
+    hacktivity.md, precedent.json (the read-only de-dup oracle) and program_review.md, and MERGES only
+    the auto-admitted exact in-scope + out-of-scope into scope.yaml (wildcards/ambiguous assets land in
+    the manual-review bucket, never auto-admitted). It NEVER submits a report or writes to a platform.
+    """
+    pi = _load_program_intel(repo)
+    if pi is None:
+        print(ui.err(f"program_intel.py not found at {repo / 'scripts' / 'program_intel.py'}"))
+        return 2
+    if not args.no_banner:
+        ui.print_banner(f"program intel — {args.platform}:{args.handle}")
+
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if eng_dir is None:
+        # Allow seeding a fresh engagement (program_intel writes a minimal scope.yaml with an UNSIGNED
+        # authorized_by placeholder — a launch stays refused until a human fills + signs it).
+        cand = Path(args.engagement)
+        eng_dir = cand if cand.is_absolute() else (repo / "engagements" / args.engagement)
+        print(ui.info(f"new engagement dir: {eng_dir}"))
+
+    try:
+        provider = pi.get_provider(
+            args.platform, args.handle, source=args.source,
+            scope_url=args.scope_url, policy_url=args.policy_url, hacktivity_url=args.hacktivity_url)
+    except ValueError as exc:
+        print(ui.err(str(exc)))
+        return 2
+
+    if args.dry_run:
+        # Read-only preview (surface view): collect + print, write nothing.
+        try:
+            scope, policy, hacktivity = pi.collect_program_intel(provider)
+        except Exception as exc:  # noqa: BLE001 - never crash the operator; report it
+            print(ui.err(f"program-intel fetch failed: {exc}"))
+            return 1
+        print(ui.rule("surface (dry-run — nothing written)"))
+        print(ui.kv("scope_mode", scope.scope_mode))
+        print(ui.kv("in_scope (auto-admit)", str(len(scope.in_scope))))
+        for t in scope.in_scope:
+            print(f"    + {t.identifier}  ({t.match})")
+        print(ui.kv("out_of_scope", str(len(scope.out_of_scope))))
+        print(ui.kv("needs review", str(len(scope.needs_review))))
+        for t in scope.needs_review:
+            print(ui.warn(f"    ? {t.identifier} — {t.review_reason}"))
+        if policy and policy.conduct_rules:
+            print(ui.kv("conduct rules", ", ".join(policy.conduct_rules)))
+        print(ui.kv("disclosed reports", str(len(hacktivity))))
+        return 0 if not scope.is_placeholder else 3
+
+    result = pi.run(provider, eng_dir, do_merge=not args.no_merge)
+
+    print(ui.kv("scope_mode", result["scope_mode"]))
+    print(ui.kv("in_scope", f"{result['in_scope_count']} auto-admitted (exact / anchored)"))
+    print(ui.kv("out_scope", str(result["out_of_scope_count"])))
+    if result["needs_review_count"]:
+        print(ui.warn(f"needs manual review: {result['needs_review_count']} wildcard/ambiguous asset(s) "
+                      f"NOT auto-admitted — see {Path(result['program_review_md']).name}"))
+    if result["conduct_rules"]:
+        print(ui.kv("conduct", ", ".join(result["conduct_rules"])))
+    print(ui.kv("precedent", f"{result['hacktivity_count']} disclosed report(s) → "
+                             f"{Path(result['precedent_json']).name} (read-only de-dup oracle)"))
+
+    if result["scope_mode"] == "placeholder":
+        print(ui.err("FAIL-CLOSED: scope.yaml NOT merged (nothing auto-admissible / fetch failed)"))
+        print(ui.err(f"  reason: {result['placeholder_reason']}"))
+        print(ui.info(f"records written: {Path(result['program_scope_json']).name}, "
+                      f"{Path(result['program_review_md']).name}"))
+        return 3
+    if result["merged_scope_yaml"]:
+        print(ui.ok("scope.yaml merged (operator-owned keys preserved; review + SIGN before launch)"))
+    else:
+        print(ui.info("scope.yaml left unchanged (--no-merge)"))
+    print(ui.info("READ-ONLY: no report was submitted and nothing was written to the platform."))
+    return 0
+
+
 def cmd_scope(args, repo) -> int:
     """Seed a DRAFT scope.yaml from a natural-language description. The NL text is a convenience seed
     ONLY — it is NEVER the authorization-of-record. The draft's authorized_by is left as an UNSIGNED
@@ -1178,6 +1277,21 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--out", metavar="PATH", help="write the draft to PATH (default: print to stdout)")
     sc.add_argument("--force", action="store_true", help="overwrite --out if it already exists")
 
+    pi_ = sub.add_parser(
+        "program-intel",
+        help="pull a bug-bounty program's PUBLIC scope/policy/disclosed-report intel into an "
+             "engagement (read-only; merges exact in-scope into scope.yaml, never submits)")
+    pi_.add_argument("platform", help="program platform (hackerone | bugcrowd | intigriti | yeswehack | generic)")
+    pi_.add_argument("handle", help="program handle/identifier on that platform")
+    pi_.add_argument("engagement", help="engagement id or path to write the intel + scope merge into")
+    pi_.add_argument("--source", help="a LOCAL public-program dump the operator downloaded, or an "
+                                      "explicit public URL (default: the platform's public program URL)")
+    pi_.add_argument("--scope-url", help="(generic platform) JSON endpoint for the program scope")
+    pi_.add_argument("--policy-url", help="(generic platform) JSON endpoint for the program policy")
+    pi_.add_argument("--hacktivity-url", help="(generic platform) JSON endpoint for disclosed reports")
+    pi_.add_argument("--no-merge", action="store_true", help="write intel only; do NOT merge into scope.yaml")
+    pi_.add_argument("--dry-run", action="store_true", help="read-only surface preview; write nothing")
+
     ap_ = sub.add_parser("approve", help="review/approve autonomous deferrals, then --resume")
     ap_.add_argument("engagement")
     ap_.add_argument("--list", action="store_true", help="just list pending deferrals")
@@ -1230,6 +1344,7 @@ _DISPATCH = {
     "verify": cmd_verify,
     "status": cmd_status,
     "scope": cmd_scope,
+    "program-intel": cmd_program_intel,
     "approve": cmd_approve,
     "accounts": cmd_accounts,
     "session": cmd_session,
