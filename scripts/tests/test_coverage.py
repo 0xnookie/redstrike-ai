@@ -815,5 +815,108 @@ class ConcurrentWriters(unittest.TestCase):
             self.assertIsNone(c.update_ledger(pathlib.Path(d), lambda led: led))
 
 
+class EnablementGate(unittest.TestCase):
+    """DELIVER 2: a class whose faithful coverage REQUIRES an operator enablement (identity-B / oob /
+    browser) that is NOT provided is represented as blocked:needs-enablement — surface preserved,
+    re-drivable, never a false 'attempted'/clean — and build_plan never counts it as covered. The gate is
+    opt-in (provided_enablements=None => off => byte-identical legacy routing)."""
+
+    def setUp(self):
+        self.m = c.load_map()
+
+    def _authz(self, led):
+        return next(x for x in led["categories"] if x["id"] == "authz")
+
+    def test_gate_off_by_default_is_legacy_routing(self):
+        led = c.plan(self.m, {"objref:enumerable"}, {"web"})          # provided_enablements=None
+        self.assertEqual(self._authz(led)["status"], "pending")
+
+    def test_missing_identity_b_blocks_authz_needs_enablement(self):
+        led = c.plan(self.m, {"objref:enumerable"}, {"web"}, provided_enablements=set())
+        a = self._authz(led)
+        self.assertEqual(a["status"], "blocked")
+        self.assertEqual(a["blocked_kind"], "needs-enablement")
+        self.assertEqual(a["needs_enablement"], ["identity-B"])
+        self.assertTrue(a["reason"].startswith("needs-enablement:"))
+        self.assertEqual(sorted(a["blocked_subsurfaces"]), ["idor", "privesc"])  # whole family blocked
+        self.assertEqual(c.needs_enablement_ids(led), ["authz"])
+
+    def test_identity_b_provided_routes_pending(self):
+        led = c.plan(self.m, {"objref:enumerable"}, {"web"}, provided_enablements={"identity-B"})
+        self.assertEqual(self._authz(led)["status"], "pending")
+
+    def test_identity_b_implied_by_identities_multi_signal(self):
+        prov = c.resolve_enablements("", {"objref:enumerable", "identities:multi"})
+        self.assertEqual(prov, {"identity-B"})
+        led = c.plan(self.m, {"objref:enumerable", "identities:multi"}, {"web"}, provided_enablements=prov)
+        self.assertEqual(self._authz(led)["status"], "pending")
+
+    def test_resolve_none_is_gate_off(self):
+        self.assertIsNone(c.resolve_enablements(None, {"identities:multi"}))
+
+    def test_blocked_needs_enablement_is_not_counted_covered(self):
+        led = c.plan(self.m, {"objref:enumerable"}, {"web"}, provided_enablements=set())
+        self.assertIn("authz", c.redrivable_ids(led, self.m))        # re-drivable, i.e. NOT covered
+        self.assertNotEqual(self._authz(led)["status"], "attempted")
+
+    def test_family_block_passes_validation_cleanly(self):
+        # a fresh plan still errors on OTHER pending categories, but the authz family needs-enablement block
+        # itself (reason + enumerated legs) must raise NO validation complaint — it is accounted, not a mask.
+        led = c.plan(self.m, {"objref:enumerable"}, {"web"}, provided_enablements=set())
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "coverage_ledger.json").write_text(json.dumps(led), encoding="utf-8")
+            _ok, _lines, msgs = c.validate(eng, self.m)
+            self.assertFalse(any("authz" in msg for msg in msgs), msgs)
+
+    def test_requires_enablement_field_overrides_default_table(self):
+        self.assertEqual(c.category_enablements({"id": "x", "requires_enablement": ["oob"]}), ["oob"])
+        self.assertEqual(c.category_enablements({"id": "authz"}), ["identity-B"])   # built-in default
+        self.assertEqual(c.category_enablements({"id": "xss"}), [])                 # no requirement
+
+    def test_cli_enablements_flag_blocks_authz(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "signals.json").write_text(json.dumps(["objref:enumerable"]), encoding="utf-8")
+            argv = ["coverage.py", "--plan", "--engagement", str(eng),
+                    "--signals", str(eng / "signals.json"), "--enablements", "", "--json"]
+            old = sys.argv
+            sys.argv = argv
+            try:
+                with redirect_stdout(io.StringIO()):
+                    rc = c.main()
+            finally:
+                sys.argv = old
+            self.assertEqual(rc, 0)
+            led = json.loads((eng / "coverage_ledger.json").read_text(encoding="utf-8"))
+            self.assertEqual(self._authz(led)["blocked_kind"], "needs-enablement")
+
+
+class HostPlanWriter(unittest.TestCase):
+    """DELIVER 1 (writer side): coverage.py --host-plan builds a tiered host_plan.json from the recon
+    artifacts — rich hosts `deep`, long-tail/zero-surface hosts `sample` — ORDER/budget only, writing NO
+    coverage ledger and never dropping a host."""
+
+    def test_writes_tiered_host_plan_without_a_ledger(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "host-discovery").mkdir()
+            (eng / "host-discovery" / "host_discovery.json").write_text(json.dumps({
+                "live_hosts": [{"host": "app.x.com"}, {"host": "cdn.x.com"}],
+                "subdomains": ["lonely.x.com"]}), encoding="utf-8")
+            (eng / "surface_ledger.json").write_text(json.dumps({"surfaces": [
+                {"id": "a", "kind": "endpoint", "value": "https://app.x.com/a"},
+                {"id": "b", "kind": "endpoint", "value": "https://app.x.com/b"}]}), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                rc = c.host_plan_cmd(eng)
+            self.assertEqual(rc, 0)
+            doc = json.loads((eng / "host_plan.json").read_text(encoding="utf-8"))
+            by = {h["host"]: h for h in doc["hosts"]}
+            self.assertEqual(set(by), {"app.x.com", "cdn.x.com", "lonely.x.com"})   # never drops a host
+            self.assertEqual(by["app.x.com"]["tier"], "deep")                       # richest -> deep
+            self.assertEqual(by["lonely.x.com"]["tier"], "sample")                  # zero-surface -> sampled
+            self.assertNotIn("coverage_ledger.json", [p.name for p in eng.iterdir()])  # writes NO ledger
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
