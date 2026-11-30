@@ -1,6 +1,16 @@
 # Engagement document templates
 # Fill <PLACEHOLDERS> from scope.yaml + findings_consolidated.json. Accepted findings ONLY.
 # These are DRAFTS a human finalizes + signs. Be factual; never fabricate authorization or inflate severity.
+#
+# PACKAGING (the deliverable): each markdown document below is the SOURCE OF TRUTH; the handed-over
+# deliverable is the rendered PROFESSIONAL document file produced by scripts/render_report.py (NEVER a raw
+# markdown dump, NEVER a Claude artifact / inline HTML page). Map document -> --doc-type:
+#   Rules of Engagement (RoE.md) -> --doc-type roe           (structured doc: cover + ToC + sections)
+#   Penetration Test Report (report.md) -> --doc-type report (structured doc: cover + ToC + findings)
+#   Attestation Letter (attestation.md) -> --doc-type attestation (LETTER: letterhead + date + addressee + signature)
+#   Retest Template (retest.md) -> --doc-type retest         (structured doc)
+# Render the whole suite:  python scripts/render_report.py --engagement <dir> --doc-type all --format pdf,docx [--brand brand.json]
+# The generic letterhead / firm name / colours + the letter's addressee & signatory are configurable via --brand (BrandConfig); no real brand is hard-coded.
 
 ================================================================================
 ## 1. Rules of Engagement  (→ RoE.md)   — pre-engagement
