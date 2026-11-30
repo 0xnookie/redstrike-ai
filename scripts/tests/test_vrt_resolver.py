@@ -237,6 +237,54 @@ class ElevationErrors(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# elevation_candidate -- the ADVISORY under-call detector (never auto-elevates)
+# --------------------------------------------------------------------------- #
+class ElevationCandidate(unittest.TestCase):
+    SSI_TI = "server_side_injection > content_spoofing > text_injection"    # baseline P5 leaf
+    SSI_IF = "server_side_injection > content_spoofing > iframe_injection"  # baseline P3 leaf
+    XSS = "cross_site_scripting_xss > reflected > non_self"                  # baseline P3 leaf
+
+    def test_undercall_on_leaf_is_flagged(self):
+        adv = vrt.elevation_candidate(self.SSI_TI, demonstrated_severity="high")  # P2 vs baseline P5
+        self.assertIsNotNone(adv)
+        self.assertEqual(adv["baseline"], "P5")
+        self.assertEqual(adv["demonstrated"], "P2")
+        self.assertEqual(adv["suggested"], "P2")
+        self.assertFalse(adv["over_ceiling"])
+        self.assertIn("argued-elevation", adv["needs"])
+
+    def test_critical_demotes_to_p1_suggestion(self):
+        adv = vrt.elevation_candidate(self.XSS, demonstrated_severity="critical")  # P1 vs baseline P3
+        self.assertEqual(adv["baseline"], "P3")
+        self.assertEqual(adv["suggested"], "P1")
+
+    def test_advisory_never_bypasses_the_elevation_gate(self):
+        # the suggested elevation must STILL pass the UNCHANGED elevation_errors gate, and ONLY with a
+        # rationale (never auto-applied) — proving the advisory lowers no bar.
+        adv = vrt.elevation_candidate(self.SSI_TI, demonstrated_severity="high")
+        self.assertTrue(vrt.elevation_errors(self.SSI_TI, adv["suggested"], "argued-elevation", None))
+        self.assertEqual(
+            vrt.elevation_errors(self.SSI_TI, adv["suggested"], "argued-elevation",
+                                 "demonstrated account takeover, not plain text injection"), [])
+
+    def test_no_advisory_at_or_below_baseline(self):
+        self.assertIsNone(vrt.elevation_candidate(self.SSI_TI, demonstrated_severity="info"))   # P5 == P5
+        self.assertIsNone(vrt.elevation_candidate(self.SSI_IF, demonstrated_severity="low"))    # P4 < P3 (weaker)
+
+    def test_explicit_priority_overrides_severity(self):
+        self.assertEqual(
+            vrt.elevation_candidate(self.SSI_TI, demonstrated_priority="P1")["suggested"], "P1")
+
+    def test_varies_baseline_and_fabricated_path_make_no_advisory(self):
+        self.assertIsNone(
+            vrt.elevation_candidate("server_side_injection > content_spoofing", demonstrated_severity="critical"))
+        self.assertIsNone(vrt.elevation_candidate("not > a > real > path", demonstrated_severity="critical"))
+
+    def test_no_demonstrated_input_is_none(self):
+        self.assertIsNone(vrt.elevation_candidate(self.SSI_TI))
+
+
+# --------------------------------------------------------------------------- #
 # the verify_completion VRT-governance HARD gate
 # --------------------------------------------------------------------------- #
 class VrtGovernanceGate(unittest.TestCase):

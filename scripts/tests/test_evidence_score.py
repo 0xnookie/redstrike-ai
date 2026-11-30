@@ -207,6 +207,76 @@ class FindingExtraction(unittest.TestCase):
         self.assertIsInstance(i, es.EvidenceInputs)
 
 
+class OobCallbackSubstitution(unittest.TestCase):
+    """An attributable `oob_callback` is a first-class INDEPENDENT artifact (the blind/OOB family's
+    decisive proof) and substitutes for the request_response component — recovering findings whose proof
+    used to be mis-typed as tool_output/log (circular -> under-scored + probable_cap)."""
+
+    def test_oob_callback_is_independent_type(self):
+        self.assertIn("oob_callback", es.INDEPENDENT_EVIDENCE_TYPES)
+
+    def test_oob_callback_lifts_cap_and_substitutes_rr(self):
+        i = es.inputs_from_finding({"evidence": [{"type": "oob_callback", "ref": "oob/dns.json"}]})
+        self.assertTrue(i.oob_callback)
+        self.assertTrue(i.has_request_response)        # substitutes for the captured HTTP pair
+        self.assertTrue(i.has_independent_artifact)
+        r = es.score(i)
+        self.assertEqual(r.components["request_response"], es.W_REQUEST_RESPONSE)
+        self.assertFalse(r.probable_cap)               # an OOB callback is NOT circular
+        self.assertTrue(any("oob-callback" in f for f in r.flags))
+
+    def test_fully_proven_blind_finding_passes(self):
+        # oob callback + reviewer-confirmed readback + impact (deterministic) -> 75 PASS, not the
+        # circular DOWNGRADE+cap it used to land on.
+        r = es.score(es.EvidenceInputs(has_request_response=True, oob_callback=True,
+                                       has_independent_artifact=True, has_readback=True,
+                                       has_impact_artifact=True))
+        self.assertEqual(r.score, 75)
+        self.assertEqual(r.decision, es.DECISION_PASS)
+        self.assertFalse(r.probable_cap)
+
+    def test_oob_alone_derived_stays_below_kill_floor(self):
+        # a derived score (no reviewer readback/impact) from an oob callback alone stays KILL -> lowers no bar.
+        self.assertEqual(
+            es.score(es.inputs_from_finding({"evidence": [{"type": "oob_callback", "ref": "o"}]})).decision,
+            es.DECISION_KILL)
+
+    def test_real_request_response_wins_no_substitution_flag(self):
+        i = es.inputs_from_finding({"evidence": [{"type": "request_response", "ref": "a"},
+                                                 {"type": "oob_callback", "ref": "b"}]})
+        self.assertFalse(i.oob_callback)               # the real captured pair is present -> no substitution
+        self.assertTrue(i.has_request_response)
+        self.assertFalse(any("oob-callback" in f for f in es.score(i).flags))
+
+
+class DomCaptureSubstitution(unittest.TestCase):
+    """A `dom_capture` of the sink firing substitutes for the request_response component (parallel to the
+    white-box code_citation), so a fully-proven DOM-XSS stops scoring 70/DOWNGRADE on whether an
+    evidentially-irrelevant page-load request/response was saved."""
+
+    def test_dom_capture_substitutes_rr_and_keeps_browser(self):
+        i = es.inputs_from_finding({"evidence": [{"type": "dom_capture", "ref": "dom/exec.html"}]})
+        self.assertTrue(i.dom_capture)
+        self.assertTrue(i.has_request_response)        # substitution
+        self.assertTrue(i.has_browser_verification)    # AND still the browser component
+        self.assertTrue(i.has_independent_artifact)
+
+    def test_fully_proven_dom_xss_is_pass_90(self):
+        # 20 rr (dom substitution) + 20 readback + 20 impact + 15 browser + 15 reliability = 90 -> PASS.
+        r = es.score(es.EvidenceInputs(has_request_response=True, dom_capture=True,
+                                       has_browser_verification=True, has_independent_artifact=True,
+                                       has_readback=True, has_impact_artifact=True))
+        self.assertEqual(r.score, 90)
+        self.assertEqual(r.decision, es.DECISION_PASS)
+        self.assertTrue(any(f.startswith("browser:") for f in r.flags))
+
+    def test_dom_alone_derived_stays_below_kill_floor(self):
+        # dom_capture alone (derived) = 20 rr + 15 browser + 15 reliability = 50 < 55 -> KILL (no bar lowered).
+        r = es.score(es.inputs_from_finding({"evidence": [{"type": "dom_capture", "ref": "d"}]}))
+        self.assertEqual(r.score, 50)
+        self.assertEqual(r.decision, es.DECISION_KILL)
+
+
 class ToDict(unittest.TestCase):
     def test_shape_matches_schema(self):
         d = es.score_components(has_request_response=True, has_readback=True).to_dict()

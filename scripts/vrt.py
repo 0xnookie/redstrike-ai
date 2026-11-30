@@ -7,8 +7,8 @@ own baseline priority, so a bug-bounty submission's VRT is RESOLVED from the pin
 taxonomy instead of improvised. This exists because a FABRICATED VRT category once shipped
 in a submission (an operator caught it); the governance core makes that impossible to do
 silently. A sibling submission generator imports this module — the public interface
-(`load_vrt`, `path_exists`, `resolve_finding_vrt`, `elevation_errors`) is a contract, do
-not rename it.
+(`load_vrt`, `path_exists`, `resolve_finding_vrt`, `elevation_errors`, `elevation_candidate`)
+is a contract, do not rename it.
 
 Two offline data files, both pinned + vendored (no runtime egress):
   * skills/bug-bounty/refs/vrt/vulnerability-rating-taxonomy.json  -- the source of truth
@@ -288,6 +288,64 @@ def elevation_errors(path, priority, basis=None, rationale=None):
 
 
 # --------------------------------------------------------------------------- #
+# anti-UNDER-call: an ADVISORY elevation candidate (never auto-elevates)
+# --------------------------------------------------------------------------- #
+# Business severity -> the VRT priority rank it would typically justify (1 = P1 most severe .. 5 = P5).
+_SEVERITY_TO_PRIORITY = {"critical": 1, "high": 2, "medium": 3, "low": 4, "info": 5}
+
+
+def elevation_candidate(path, demonstrated_severity=None, demonstrated_priority=None):
+    """ADVISORY ONLY (never auto-elevates): flag a likely UNDER-call when the DEMONSTRATED impact ranks
+    MORE severe than the path's resolved VRT baseline. Counters systematic bounty under-calling, where a
+    finding is stamped at the taxonomy baseline even though its demonstrated severity is higher.
+
+    Returns an advisory dict when the demonstrated severity/priority out-ranks the baseline for `path`,
+    else None. It changes NOTHING: the resolved priority stays at baseline. The dict only PROMPTS the
+    operator to AUTHOR vrt.priority_basis='argued-elevation' + a priority_rationale, which is then checked
+    by the UNCHANGED `elevation_errors` gate (so an unargued, rationale-less, or ceiling-busting elevation
+    still fails exactly as before). It respects the variant CEILING — `suggested` is clamped to the
+    taxonomy's strongest variant under `path` (you cannot argue past it here; pick the matching variant).
+
+    `demonstrated_priority` (a P1-P5 value) wins when given; otherwise `demonstrated_severity`
+    (critical/high/medium/low/info) is mapped. A 'varies' baseline or an unresolvable path => None.
+
+    dict = {baseline, demonstrated, suggested, ceiling, over_ceiling, needs, note} (priorities as 'Pn')."""
+    baseline, ceiling, resolved = _baseline_and_ceiling(path)
+    if not resolved:
+        return None
+    dem = None
+    if demonstrated_priority is not None:
+        try:
+            dem = _prio_int(demonstrated_priority)
+        except VrtError:
+            dem = None
+    if dem is None and demonstrated_severity is not None:
+        dem = _SEVERITY_TO_PRIORITY.get(str(demonstrated_severity).strip().lower())
+    if dem is None or not isinstance(baseline, int):
+        return None  # no demonstrated rank, or a 'varies' baseline with no numeric default to under-call
+    if dem >= baseline:
+        return None  # demonstrated is NOT more severe than baseline (lower P-number = more severe)
+    over_ceiling = isinstance(ceiling, int) and dem < ceiling
+    suggested = ceiling if over_ceiling else dem
+    note = (f"demonstrated severity ranks {_prio_str(dem)} but the resolved VRT baseline for {path!r} is "
+            f"{_prio_str(baseline)} — a likely UNDER-call. If the demonstrated impact supports it, author "
+            f"vrt.priority={_prio_str(suggested)} with priority_basis='argued-elevation' + a "
+            f"priority_rationale (validated by elevation_errors; NEVER auto-applied).")
+    if over_ceiling:
+        note += (f" NOTE: the strongest variant the taxonomy places under {path!r} is {_prio_str(ceiling)}, "
+                 f"so {_prio_str(dem)} is unreachable at this path — pick a more severe sibling variant/path.")
+    return {
+        "baseline": _prio_str(baseline),
+        "demonstrated": _prio_str(dem),
+        "suggested": _prio_str(suggested),
+        "ceiling": _prio_str(ceiling),
+        "over_ceiling": over_ceiling,
+        "needs": "priority_basis=argued-elevation + priority_rationale",
+        "note": note,
+    }
+
+
+# --------------------------------------------------------------------------- #
 # self-test (imported by scripts/validate.py; asserts, raising on failure)
 # --------------------------------------------------------------------------- #
 def selftest() -> None:
@@ -341,6 +399,29 @@ def selftest() -> None:
     assert elevation_errors(ssi_ti, None, "baseline", None) == [], "None priority is not a claim"
     # bad priority token
     assert elevation_errors(ssi_ti, "P9", "baseline", None), "a bad priority token must fail"
+
+    # --- elevation_candidate (ADVISORY under-call detector; NEVER auto-elevates) ---
+    # a demonstrated HIGH (P2) on a P5-baseline text_injection leaf -> under-call advisory suggesting P2.
+    adv = elevation_candidate(ssi_ti, demonstrated_severity="high")
+    assert adv and adv["baseline"] == "P5" and adv["demonstrated"] == "P2" and adv["suggested"] == "P2", adv
+    assert "argued-elevation" in adv["needs"] and adv["over_ceiling"] is False
+    # the advisory only PROMPTS: the elevation it suggests must STILL pass the UNCHANGED gate, and only WITH
+    # a rationale (never auto-applied) — proving elevation_candidate lowers no bar.
+    assert elevation_errors(ssi_ti, adv["suggested"], "argued-elevation", None), "no rationale still fails"
+    assert elevation_errors(ssi_ti, adv["suggested"], "argued-elevation",
+                            "demonstrated account takeover, not plain text injection") == []
+    # a demonstrated CRITICAL (P1) on a P3-baseline reflected-XSS leaf -> advisory suggesting P1.
+    xss = "cross_site_scripting_xss > reflected > non_self"
+    cadv = elevation_candidate(xss, demonstrated_severity="critical")
+    assert cadv and cadv["baseline"] == "P3" and cadv["suggested"] == "P1", cadv
+    # NO advisory when demonstrated severity is at-or-below the baseline (not an under-call).
+    assert elevation_candidate(ssi_ti, demonstrated_severity="info") is None       # P5 vs baseline P5
+    assert elevation_candidate(ssi_if, demonstrated_severity="low") is None        # P4 vs baseline P3 (weaker)
+    # an explicit demonstrated_priority wins over the severity map.
+    assert elevation_candidate(ssi_ti, demonstrated_priority="P1")["suggested"] == "P1"
+    # a 'varies'-baseline parent and a fabricated path make no advisory.
+    assert elevation_candidate("server_side_injection > content_spoofing", demonstrated_severity="critical") is None
+    assert elevation_candidate("not > a > real > path", demonstrated_severity="critical") is None
 
 
 def _selftest_cli() -> int:

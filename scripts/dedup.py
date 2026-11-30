@@ -10,13 +10,21 @@ WHY THIS EXISTS:
   or two genuinely different bugs collapsed. This makes the merge DETERMINISTIC.
 
 THE CANONICAL KEY (what makes two findings "the same"):
-    (asset-host, normalized endpoint path, query-param-name set, vuln-class)
+    (asset-host, normalized endpoint path, query-param-name set, vuln-class, http-method)
   - asset-host : registrable host of the finding's asset (scheme/userinfo/port/path stripped).
   - path+params: the endpoint locus -- path lower-cased + trailing-slash-trimmed, plus the SET of query
                  parameter names (so ?q=a and ?q=b are one locus, but ?q and ?id are not).
   - vuln-class : category.cwe if present, else category.owasp, else category.wstg, else 'uncategorized'
                  -- so object-level authz reported as CWE-639 by two agents merges, while a function-level
                  CWE-285 (privesc) on the same endpoint does NOT (different root cause).
+  - http-method: the request VERB when the finding records one (GET/POST/PUT/PATCH/DELETE/... from an
+                 explicit method field, a method-prefixed asset, or the first reproduction step), else ''.
+                 A DISTINCT method on the same endpoint+class is a DISTINCT bug -- `GET /admin/users` and
+                 `POST /admin/users` are two separate function-level authz holes (both CWE-285) and must
+                 NOT collapse to one. Unknown (no method on either) stays '' for BOTH, so existing
+                 method-less findings merge exactly as before (backward-compatible). This is strictly
+                 LESS-aggressive de-dup: it can only PRESERVE a distinct finding, never create a false
+                 positive -- any residual double-count is caught by triage.
   Findings that share the key are one bug. The group's PRIMARY is chosen deterministically (strongest:
   highest severity, then confidence, then evidence count, then lexicographically smallest id); the rest
   get `status:"duplicate"`. Reporting lists the primary once and excludes the duplicates from the counts.
@@ -173,11 +181,40 @@ def _class_key(finding: dict) -> str:
     return "uncategorized"
 
 
+# HTTP request verbs we recognise at the start of a method-prefixed asset / reproduction step.
+_METHOD_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT)\b", re.IGNORECASE)
+
+
+def _method_key(finding: dict) -> str:
+    """The HTTP method discriminator, normalized UPPER, or '' when the finding records none.
+
+    Source order (first hit wins): an explicit `method`/`http_method` field, a method-prefixed `asset`
+    (e.g. 'POST https://h/x'), then the first reproduction step that STARTS with a verb (after stripping
+    list numbering + backticks). '' when nothing records a method -- so two method-less findings keep the
+    SAME key and merge exactly as before (backward-compatible); only KNOWN-and-DIFFERENT verbs split."""
+    for field in ("method", "http_method"):
+        v = finding.get(field)
+        if isinstance(v, str):
+            m = _METHOD_RE.match(v.strip())
+            if m:
+                return m.group(1).upper()
+    am = _METHOD_RE.match(str(finding.get("asset") or "").strip())
+    if am:
+        return am.group(1).upper()
+    for step in (finding.get("reproduction") or []):
+        s = re.sub(r"^\s*\d+[.)]\s*", "", str(step).strip())   # drop "1. " / "2) " ordinals
+        s = s.lstrip("`").strip()
+        sm = _METHOD_RE.match(s)
+        if sm:
+            return sm.group(1).upper()
+    return ""
+
+
 def canonical_key(finding: dict) -> tuple:
     """Deterministic identity of a finding for de-duplication (see module docstring)."""
     asset = finding.get("asset", "")
     path, params = _path_and_params(asset)
-    return (_host(asset), path, params, _class_key(finding))
+    return (_host(asset), path, params, _class_key(finding), _method_key(finding))
 
 
 def _strength(finding: dict) -> tuple:
@@ -218,7 +255,7 @@ def propose_merges(findings: list) -> list:
         primary = _pick_primary(grp)
         dups = sorted(str(f["id"]) for f in grp if f["id"] != primary["id"])
         merges.append({
-            "key": {"host": k[0], "path": k[1], "params": sorted(k[2]), "class": k[3]},
+            "key": {"host": k[0], "path": k[1], "params": sorted(k[2]), "class": k[3], "method": k[4]},
             "primary": str(primary["id"]),
             "duplicates": dups,
             "members": sorted(str(f["id"]) for f in grp),
@@ -278,6 +315,27 @@ def selftest() -> None:
          "category": {"cwe": "CWE-639"}, "severity": "low", "confidence": "tentative",
          "evidence": [{"type": "log", "ref": "e"}]}
     assert canonical_key(a) != canonical_key(d)
+
+    # HTTP METHOD split: same endpoint + same class (CWE-285) but a DIFFERENT verb is a DISTINCT bug.
+    # GET /admin/users and POST /admin/users are two separate function-level authz holes -> NOT merged.
+    g = {"id": "RS-2026-005", "asset": "https://app.acme.com/admin/users", "category": {"cwe": "CWE-285"},
+         "severity": "high", "confidence": "confirmed", "reproduction": ["GET `/admin/users` as a low-priv user"],
+         "evidence": [{"type": "log", "ref": "g"}]}
+    p = {"id": "RS-2026-006", "asset": "https://app.acme.com/admin/users", "category": {"cwe": "CWE-285"},
+         "severity": "high", "confidence": "confirmed", "reproduction": ["POST `/admin/users` as a low-priv user"],
+         "evidence": [{"type": "log", "ref": "h"}]}
+    assert _method_key(g) == "GET" and _method_key(p) == "POST"
+    assert canonical_key(g) != canonical_key(p), "different verbs on the same endpoint+class must NOT merge"
+    assert propose_merges([g, p]) == [], "GET vs POST on /admin/users are distinct bugs, not a merge"
+    # TWO findings on the SAME verb DO still merge (the method only SPLITS distinct verbs).
+    p2 = {"id": "RS-2026-007", "asset": "https://app.acme.com/admin/users", "category": {"cwe": "CWE-285"},
+          "severity": "medium", "confidence": "probable", "reproduction": ["POST /admin/users (duplicate find)"],
+          "evidence": [{"type": "log", "ref": "i"}]}
+    assert canonical_key(p) == canonical_key(p2)
+    pm = propose_merges([p, p2])
+    assert len(pm) == 1 and pm[0]["primary"] == "RS-2026-006" and pm[0]["key"]["method"] == "POST"
+    # method-less findings keep '' for both and merge exactly as before (backward-compatible).
+    assert _method_key(a) == "" and canonical_key(a)[4] == ""
 
     # propose + apply: a and b merge; a is the primary (stronger: high>medium); b -> duplicate.
     merges = propose_merges([a, b, c, d])
@@ -344,7 +402,8 @@ def main() -> int:
             print("  no cross-agent duplicates (every finding has a distinct canonical key).")
         for m in merges:
             k = m["key"]
-            loc = f"{k['host']}{k['path']}" + (f"?{{{','.join(k['params'])}}}" if k["params"] else "")
+            verb = f"{k['method']} " if k.get("method") else ""
+            loc = f"{verb}{k['host']}{k['path']}" + (f"?{{{','.join(k['params'])}}}" if k["params"] else "")
             print(f"  - {m['primary']} <= {', '.join(m['duplicates'])}  [{k['class']} @ {loc}]")
         print(f"\n{len(merges)} merge group(s); {dup_count} finding(s) -> status:duplicate "
               f"(excluded from the report counts).")

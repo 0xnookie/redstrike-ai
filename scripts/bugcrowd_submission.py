@@ -248,18 +248,32 @@ def extract_findings(data) -> list:
     return [f for f in items if isinstance(f, dict)]
 
 
-def is_reportable(finding: dict) -> bool:
-    """accepted/blocked (or already `verified`), NOT a merged duplicate, NOT a non-additive composite
-    kill-chain (same rule the reporting + export_formats filters use)."""
-    if finding.get("composite"):
-        return False
-    status = str(finding.get("status", "")).lower()
-    if status == "duplicate":
+def _accepted_nondup(finding: dict) -> bool:
+    """accepted/blocked (or already `verified`) AND not a merged duplicate — the acceptance gate shared by
+    both the ordinary-finding and the composite-chain reportable filters."""
+    if str(finding.get("status", "")).lower() == "duplicate":
         return False
     verdict = str(((finding.get("review") or {}).get("verdict")) or "").lower()
     if verdict:
         return verdict in _REPORTABLE_VERDICTS
-    return status == "verified"
+    return str(finding.get("status", "")).lower() == "verified"
+
+
+def is_reportable(finding: dict) -> bool:
+    """accepted/blocked (or already `verified`), NOT a merged duplicate, NOT a non-additive composite
+    kill-chain (same rule the reporting + export_formats filters use). Composites are handled SEPARATELY
+    by is_reportable_chain so they get a submission draft without entering the severity counts."""
+    if finding.get("composite"):
+        return False
+    return _accepted_nondup(finding)
+
+
+def is_reportable_chain(finding: dict) -> bool:
+    """A composite/kill-chain finding that IS submittable: composite:true + accepted/blocked + non-duplicate.
+    Every leg was already independently reviewer-accepted (attack-chain-discovery-verify), so a chain draft
+    makes no new unverified claim. Kept OUT of severity counts (it is non-additive), but IN submissions —
+    closing the 'a verified chain had no submission' leak."""
+    return bool(finding.get("composite")) and _accepted_nondup(finding)
 
 
 # ====================================================================================================
@@ -463,15 +477,37 @@ class _Refused(Exception):
     """A VRT that cannot be emitted (fabricated path / inflated priority / unresolvable on bugcrowd)."""
 
 
-def resolve_submission_vrt(finding: dict, platform: str, vrt=None):
-    """Return a normalized vrt_info dict to stamp, or None when no VRT is carried (allowed on hackerone).
+def _elevation_advisory(vrt, path, severity, basis):
+    """ADVISORY under-call check via the vrt core: when the DEMONSTRATED `severity` ranks MORE severe than
+    the path's taxonomy baseline, return the advisory dict prompting an argued elevation (never auto-
+    applied). Returns None otherwise. Defensive: the parallel-built vrt core (and the test fakes) may not
+    implement elevation_candidate, and it is only meaningful for a BASELINE priority (an already-argued
+    elevation/reduction is the operator's explicit call, not an under-call to flag)."""
+    fn = getattr(vrt, "elevation_candidate", None)
+    if not callable(fn) or str(basis or "baseline") != "baseline" or not path or not severity:
+        return None
+    try:
+        return fn(path, demonstrated_severity=severity)
+    except Exception:
+        return None
+
+
+def resolve_submission_vrt(finding: dict, platform: str, vrt=None, strict_bucket: bool = True):
+    """Return a normalized vrt_info dict to stamp, or None when no VRT is carried (allowed on hackerone,
+    and on a composite chain when strict_bucket is False -- a chain must never be LOST to a hard refusal).
 
     Raises `_Refused(reason)` when a VRT is present/required but invalid -- the caller turns that into a
-    named, written-nothing refusal so a fabricated/inflated VRT is structurally impossible to emit.
+    named, written-nothing refusal so a fabricated/inflated VRT is structurally impossible to emit. An
+    AUTHORED-and-invalid vrt{} block is ALWAYS refused (fabrication/inflation integrity), regardless of
+    strict_bucket; only an UNRESOLVABLE bucket on bugcrowd relaxes to None when strict_bucket is False.
 
-    vrt_info = {path, id, priority(Pn|''), baseline(int|None), basis, rationale, source}
+    `vrt_info` also carries an advisory `elevation` (None unless the demonstrated severity out-ranks the
+    baseline) -- an ADVISORY only; it never changes the stamped priority.
+
+    vrt_info = {path, id, priority(Pn|''), baseline(int|None), basis, rationale, source, elevation}
     """
     vrt = vrt or _require_vrt()
+    severity = str(finding.get("severity") or "").strip().lower() or None
 
     # (1) An AUTHORED vrt{} block on the finding -> validate THAT (any platform; invalid -> refuse loudly).
     block = finding.get("vrt")
@@ -488,14 +524,16 @@ def resolve_submission_vrt(finding: dict, platform: str, vrt=None):
         )
         if errs:
             raise _Refused("authored vrt failed validation -- " + "; ".join(errs))
+        basis = block.get("priority_basis", "baseline")
         return {
             "path": block.get("path") or ref,
             "id": block.get("id"),
             "priority": _p_str(block.get("priority")),
             "baseline": None,
-            "basis": block.get("priority_basis", "baseline"),
+            "basis": basis,
             "rationale": str(block.get("priority_rationale") or ""),
             "source": "authored",
+            "elevation": _elevation_advisory(vrt, block.get("path") or ref, severity, basis),
         }
 
     # (2) No authored block -> RESOLVE from the finding's CWE/category.
@@ -503,20 +541,20 @@ def resolve_submission_vrt(finding: dict, platform: str, vrt=None):
     hint = _category_hint(finding)
     resolved = vrt.resolve_finding_vrt(cwe=cwe, category=hint)
     if not isinstance(resolved, dict) or not (resolved.get("path") or resolved.get("id")):
-        if platform == "bugcrowd":
+        if platform == "bugcrowd" and strict_bucket:
             raise _Refused(
                 f"no VRT resolves from cwe={cwe!r} / category={hint!r} -- bugcrowd requires a VRT "
                 f"technical-severity bucket; add a finding.vrt{{}} block or a mappable category.cwe")
-        return None  # hackerone: VRT is optional -> omit it, headline is CWE/CVSS
+        return None  # hackerone (or a lenient chain): VRT is optional -> omit it, headline is CWE/CVSS
 
     ref = str(resolved.get("path") or resolved.get("id"))
     if not vrt.path_exists(ref):
-        if platform == "bugcrowd":
+        if platform == "bugcrowd" and strict_bucket:
             raise _Refused(f"resolved VRT {ref!r} failed the taxonomy existence check")
         return None
     errs = vrt.elevation_errors(ref, resolved.get("priority"), "baseline", "")
     if errs:
-        if platform == "bugcrowd":
+        if platform == "bugcrowd" and strict_bucket:
             raise _Refused("resolved VRT failed validation -- " + "; ".join(errs))
         return None
     base = resolved.get("baseline")
@@ -528,6 +566,7 @@ def resolve_submission_vrt(finding: dict, platform: str, vrt=None):
         "source": "resolved",
         "basis": "baseline",
         "rationale": "",
+        "elevation": _elevation_advisory(vrt, resolved.get("path") or ref, severity, "baseline"),
     }
 
 
@@ -569,7 +608,15 @@ def _severity_headline(finding: dict, platform: str, vrt_info) -> str:
     cvss = str(finding.get("cvss_vector") or "").strip()
     cwe = str((finding.get("category") or {}).get("cwe") or "").strip()
     if platform == "bugcrowd":
-        # VRT path + priority IS the headline (vrt_info is guaranteed present for bugcrowd).
+        if not vrt_info:
+            # only reachable for a composite chain whose VRT couldn't be resolved (strict_bucket=False):
+            # still submit (never LOSE the chain), but tell the operator to pick the bucket by hand.
+            line = "**VRT:** _select the highest-impact leg's taxonomy bucket (not auto-resolvable for a chain)_"
+            extra = f"  \nDemonstrated severity: **{sev}**"
+            if cvss:
+                extra += f" - CVSS `{cvss}`"
+            return line + extra
+        # VRT path + priority IS the headline.
         prio = vrt_info.get("priority") or "per taxonomy baseline"
         line = f"**VRT:** `{vrt_info['path']}` - **{prio}**"
         if vrt_info.get("basis") and vrt_info["basis"] != "baseline":
@@ -588,12 +635,18 @@ def _severity_headline(finding: dict, platform: str, vrt_info) -> str:
     return head
 
 
-def render_submission(finding: dict, program: dict, platform: str, vrt_info, precedent=None) -> str:
+def render_submission(finding: dict, program: dict, platform: str, vrt_info, precedent=None,
+                      is_chain: bool = False) -> str:
     """Render one form-structured, paste-ready submission markdown for the given platform.
 
     `precedent` is an optional list of disclosed-report matches (the read-only de-dup oracle); when
     non-empty, a loud ADVISORY callout is prepended so the operator verifies non-duplicate before
-    sending. It never blocks or submits — the human decides."""
+    sending. It never blocks or submits — the human decides.
+
+    `is_chain` marks a composite kill-chain submission (every leg already independently reviewer-accepted):
+    a chain callout is prepended, and the draft is submitted as a chained-impact report. `vrt_info` may
+    carry an advisory `elevation` (a likely under-call); when present a callout prompts the operator to
+    author an argued elevation through the UNCHANGED elevation gate — it NEVER changes the stamped VRT."""
     fid = str(finding.get("id") or "RS-UNKNOWN")
     title = redact(str(finding.get("title") or "(untitled finding)")).strip()
     asset = str(finding.get("asset") or "").strip()
@@ -613,6 +666,20 @@ def render_submission(finding: dict, program: dict, platform: str, vrt_info, pre
     out.append(f"> Paste-ready {platform_label} submission for `{fid}`. Generated from "
                f"`report/findings_consolidated.json`; a human reviews + sends it.")
     out.append("")
+    if is_chain:
+        out.append("> **Composite kill-chain.** Every leg below was INDEPENDENTLY verified by its own "
+                   "`*-verify` reviewer (via attack-chain-discovery); this draft re-states them as one "
+                   "chained-impact report. It makes NO new unverified claim, and it is EXCLUDED from the "
+                   "report's severity counts (non-additive) — it is submitted for the combined impact only.")
+        out.append("")
+    elev = (vrt_info or {}).get("elevation") if isinstance(vrt_info, dict) else None
+    if elev:
+        out.append(f"> **Possible UNDER-call — consider an argued elevation.** The demonstrated severity "
+                   f"ranks **{elev.get('demonstrated')}** but the stamped VRT baseline is "
+                   f"**{elev.get('baseline')}**. If the impact supports it, author `priority_basis: "
+                   f"argued-elevation` + a `priority_rationale` at `{elev.get('suggested')}` "
+                   f"(validated by the elevation gate; NEVER auto-applied). Baseline is stamped as-is.")
+        out.append("")
     if precedent:
         out.append(f"> **POSSIBLE DUPLICATE ({len(precedent)}) — verify before sending.** This finding "
                    "matches already-disclosed report(s) on the program:")
@@ -686,10 +753,19 @@ def generate(engagement_dir=None, *, findings_path=None, scope_path=None, out_di
     """Emit the submissions/ set for a program-flagged engagement.
 
     Returns a result dict:
-        {platform, program, written:[{id,path,vrt,precedent}], refused:[{id,reason}], skipped_scope:[id],
-         precedent_flagged:[{id,matches}], skipped_precedent:[id], precedent_count:int,
-         skipped_total:int, is_program:bool}
+        {platform, program, written:[{id,path,vrt,precedent,composite}], refused:[{id,reason}],
+         skipped_scope:[id], precedent_flagged:[{id,matches}], skipped_precedent:[id], precedent_count:int,
+         skipped_total:int, chains:[id], elevation_candidates:[{id,advisory}], is_program:bool}
     No-op (is_program False, nothing written) for a non-program engagement.
+
+    COMPOSITE KILL-CHAINS: a composite finding whose every leg was independently reviewer-accepted
+    (attack-chain-discovery-verify) ALSO gets a submission draft (closing the 'a verified chain had no
+    submission' leak) — marked as a chain, kept OUT of the severity counts, and allowed to omit the VRT
+    bucket rather than be LOST to a hard refusal (strict_bucket=False).
+
+    ELEVATION CANDIDATES: a finding whose demonstrated severity out-ranks its resolved VRT baseline is
+    surfaced as an advisory (prompting an argued elevation through the UNCHANGED elevation gate) — it never
+    changes the stamped VRT.
 
     READ-ONLY de-dup: a local precedent artifact (precedent.json / program_scope.json disclosed_reports,
     written by the operator-run program_intel feeder) is consulted as an advisory oracle. A matched
@@ -707,7 +783,8 @@ def generate(engagement_dir=None, *, findings_path=None, scope_path=None, out_di
     platform = platform_of(program)
     result = {"platform": platform, "program": program, "written": [], "refused": [],
               "skipped_scope": [], "precedent_flagged": [], "skipped_precedent": [],
-              "precedent_count": 0, "skipped_total": 0, "is_program": bool(platform)}
+              "precedent_count": 0, "skipped_total": 0, "chains": [], "elevation_candidates": [],
+              "is_program": bool(platform)}
     if not platform:
         return result  # ordinary pentest -> no-op, byte-identical to before
 
@@ -716,30 +793,37 @@ def generate(engagement_dir=None, *, findings_path=None, scope_path=None, out_di
     result["precedent_count"] = len(precedent)
     findings = _load_findings(findings_p) if findings_p else []
     reportable = [f for f in findings if is_reportable(f)]
-    result["skipped_total"] = len(findings) - len(reportable)
+    chains = [f for f in findings if is_reportable_chain(f)]
+    result["skipped_total"] = len(findings) - len(reportable) - len(chains)
 
-    for finding in reportable:
+    # Ordinary findings first, then composite kill-chains (tagged + VRT-lenient so a chain is never LOST).
+    for finding in reportable + chains:
         fid = str(finding.get("id") or "RS-UNKNOWN")
+        is_chain = bool(finding.get("composite"))
         if not asset_in_scope(finding.get("asset", ""), scope):
             result["skipped_scope"].append(fid)
             continue
         try:
-            vrt_info = resolve_submission_vrt(finding, platform, vrt=vrt)
+            vrt_info = resolve_submission_vrt(finding, platform, vrt=vrt, strict_bucket=not is_chain)
         except _Refused as r:
             result["refused"].append({"id": fid, "reason": str(r)})
             continue
+        if isinstance(vrt_info, dict) and vrt_info.get("elevation"):
+            result["elevation_candidates"].append({"id": fid, "advisory": vrt_info["elevation"]})
         matches = precedent_matches(finding, precedent) if precedent else []
         if matches:
             result["precedent_flagged"].append({"id": fid, "matches": matches})
             if skip_precedent_dupes:
                 result["skipped_precedent"].append(fid)
                 continue
-        md = render_submission(finding, program, platform, vrt_info, precedent=matches)
+        md = render_submission(finding, program, platform, vrt_info, precedent=matches, is_chain=is_chain)
         target = submissions_dir / f"{fid}.md"
         atomic_write(target, md)
+        if is_chain:
+            result["chains"].append(fid)
         result["written"].append({"id": fid, "path": str(target),
                                   "vrt": (vrt_info or {}).get("path"),
-                                  "precedent": bool(matches)})
+                                  "precedent": bool(matches), "composite": is_chain})
     return result
 
 
@@ -754,6 +838,7 @@ def _print_report(result: dict, quiet: bool = False) -> None:
         if not quiet:
             print(f"  WROTE  {w['id']} -> {w['path']}"
                   + (f"  [VRT {w['vrt']}]" if w.get("vrt") else "")
+                  + ("  [CHAIN]" if w.get("composite") else "")
                   + ("  [POSSIBLE DUP]" if w.get("precedent") else ""))
     for s in result["skipped_scope"]:
         if not quiet:
@@ -764,6 +849,11 @@ def _print_report(result: dict, quiet: bool = False) -> None:
     for f in result.get("precedent_flagged", []):
         titles = "; ".join(m.get("title", "") for m in f.get("matches", []))[:120]
         print(f"  DUP?   {f['id']} -- possible duplicate of disclosed report(s): {titles}", file=sys.stderr)
+    for ec in result.get("elevation_candidates", []):
+        adv = ec.get("advisory") or {}
+        print(f"  ELEV?  {ec['id']} -- possible under-call: demonstrated {adv.get('demonstrated')} vs "
+              f"baseline {adv.get('baseline')} (consider an argued elevation to {adv.get('suggested')})",
+              file=sys.stderr)
     for r in result["refused"]:
         print(f"  REFUSED {r['id']} -- {r['reason']}", file=sys.stderr)
     if not quiet:
@@ -771,6 +861,10 @@ def _print_report(result: dict, quiet: bool = False) -> None:
         if result.get("precedent_count"):
             extra = (f", {len(result.get('precedent_flagged', []))} possible-dup vs "
                      f"{result['precedent_count']} precedent(s)")
+        if result.get("chains"):
+            extra += f", {len(result['chains'])} chain(s)"
+        if result.get("elevation_candidates"):
+            extra += f", {len(result['elevation_candidates'])} elevation-candidate(s)"
         print(f"bugcrowd_submission[{plat}]: {len(result['written'])} written, "
               f"{len(result['refused'])} refused, {len(result['skipped_scope'])} out-of-scope{extra}.")
 
@@ -796,6 +890,10 @@ class _FakeVrt:
     def path_exists(self, ref):
         return str(ref).strip().lower() in {p.lower() for p in self._REAL}
 
+    _BASELINE = {"cross_site_scripting > stored": 2, "stored": 2,
+                 "server_side_injection > content_spoofing > text_injection": 5, "text_injection": 5}
+    _SEV2P = {"critical": 1, "high": 2, "medium": 3, "low": 4, "info": 5}
+
     def elevation_errors(self, path, priority, basis, rationale):
         base = {"server_side_injection > content_spoofing > text_injection": 5}.get(
             str(path).strip().lower())
@@ -807,6 +905,20 @@ class _FakeVrt:
             if not str(rationale or "").strip():
                 return ["argued-elevation requires a priority_rationale"]
         return []
+
+    def elevation_candidate(self, path, demonstrated_severity=None, demonstrated_priority=None):
+        base = self._BASELINE.get(str(path).strip().lower())
+        dem = None
+        if demonstrated_priority is not None:
+            pr = _p_str(demonstrated_priority)
+            dem = int(pr[1:]) if pr else None
+        if dem is None and demonstrated_severity is not None:
+            dem = self._SEV2P.get(str(demonstrated_severity).strip().lower())
+        if dem is None or not isinstance(base, int) or dem >= base:
+            return None
+        return {"baseline": f"P{base}", "demonstrated": f"P{dem}", "suggested": f"P{dem}",
+                "ceiling": None, "over_ceiling": False,
+                "needs": "priority_basis=argued-elevation + priority_rationale", "note": "under-call"}
 
 
 def selftest() -> int:
@@ -856,6 +968,47 @@ def selftest() -> int:
         check("no-bad-file", not (eng / "submissions" / "RS-2026-002.md").is_file())
         md = (eng / "submissions" / "RS-2026-001.md").read_text(encoding="utf-8")
         check("bugcrowd-vrt-headline", "VRT:" in md and "cross_site_scripting > stored" in md)
+        check("no-spurious-elevation", res["elevation_candidates"] == [])  # high == baseline P2
+
+    # composite kill-chain + elevation advisory + VRT-lenient chain
+    with tempfile.TemporaryDirectory() as td:
+        eng = Path(td) / "eng"
+        (eng / "report").mkdir(parents=True)
+        (eng / "scope.yaml").write_text(
+            "engagement: t\nprogram:\n  platform: bugcrowd\n  name: acme\n  taxonomy: vrt\n"
+            "in_scope:\n  domains:\n    - '*.example.com'\n", encoding="utf-8")
+        # a CRITICAL (P1) finding on a CWE-79 (baseline P2) class -> an under-call elevation advisory.
+        undercalled = dict(base_find, id="RS-2026-010", severity="critical")
+        # a composite chain whose category resolves -> written as a chain, OUT of counts.
+        chain = {"id": "RS-2026-011", "title": "IDOR + XSS account takeover chain",
+                 "asset": "https://app.example.com/acct", "category": {"cwe": "CWE-79"},
+                 "severity": "critical", "status": "verified", "composite": True,
+                 "impact": "full account takeover", "remediation": "fix both legs",
+                 "evidence": [{"type": "request_response", "ref": "poc/chain.http", "sha256": "b" * 64}],
+                 "reproduction": ["leg 1: IDOR", "leg 2: stored XSS fires"],
+                 "review": {"verdict": "accepted", "reviewer": "attack-chain-discovery-verify"}}
+        # a composite chain whose VRT does NOT resolve -> still written (strict_bucket=False), not refused.
+        chain_novrt = {"id": "RS-2026-012", "title": "Multi-step logic chain",
+                       "asset": "https://app.example.com/flow", "category": {"cwe": "CWE-0000"},
+                       "severity": "high", "status": "verified", "composite": True,
+                       "impact": "privilege drift", "remediation": "add invariant",
+                       "evidence": [{"type": "request_response", "ref": "poc/flow.http", "sha256": "c" * 64}],
+                       "reproduction": ["step 1", "step 2"],
+                       "review": {"verdict": "accepted", "reviewer": "attack-chain-discovery-verify"}}
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps([undercalled, chain, chain_novrt]), encoding="utf-8")
+        res = generate(eng, vrt=fake)
+        check("elevation-flagged", "RS-2026-010" in [e["id"] for e in res["elevation_candidates"]])
+        emd = (eng / "submissions" / "RS-2026-010.md").read_text(encoding="utf-8")
+        check("elevation-callout", "UNDER-call" in emd and "argued-elevation" in emd)
+        check("chains-written", sorted(res["chains"]) == ["RS-2026-011", "RS-2026-012"])
+        check("chain-not-refused", res["refused"] == [])
+        cmd = (eng / "submissions" / "RS-2026-011.md").read_text(encoding="utf-8")
+        check("chain-callout", "Composite kill-chain" in cmd and "EXCLUDED from the report's severity" in cmd)
+        nmd = (eng / "submissions" / "RS-2026-012.md").read_text(encoding="utf-8")
+        check("chain-novrt-written", "select the highest-impact leg" in nmd)
+        check("chain-ids-in-written", {"RS-2026-011", "RS-2026-012"} <=
+              {w["id"] for w in res["written"] if w.get("composite")})
 
     # non-program -> no-op
     with tempfile.TemporaryDirectory() as td:

@@ -32,9 +32,19 @@ WHY THIS EXISTS:
 COMPONENTS (each independent; the weights are NAMED, documented constants, summing to 100):
 
   request_response     (20)  a real captured HTTP request/response pair (`request_response` evidence).
-                             WHITE-BOX substitution: a `code_citation` (verbatim vulnerable source at
-                             file:line) is the white-box analogue of the captured HTTP pair and satisfies
-                             this component when no request_response exists (flagged, so it is never silent).
+                             THREE substitutions satisfy this component when no request_response exists,
+                             each flagged so it is never silent (and each only STRENGTHENS precision — it
+                             lowers no bar, it stops a DECISIVE artifact being mis-typed and under-scored):
+                               * WHITE-BOX: a `code_citation` (verbatim vulnerable source at file:line) is
+                                 the white-box analogue of the captured HTTP pair.
+                               * OOB: an attributable `oob_callback` (token->1 probe + target-egress
+                                 source) is the blind/OOB family's (SSRF/XXE/deser/cmd-inj/blind-SQLi)
+                                 decisive proof and is MORE independent than a self-captured pair — the
+                                 server itself reached out. Recording it as tool_output/log is circular;
+                                 typed as `oob_callback` it is the independent artifact it actually is.
+                               * BROWSER: a `dom_capture` of the sink firing (DOM-XSS) IS the proof the
+                                 effect executed; whether an evidentially-irrelevant page-load request/
+                                 response was also saved must not decide the score.
   readback             (20)  in-band read-back / confirmation that the effect actually occurred — the data
                              returned, the marker observed, the traced sink reached — not merely that a
                              payload was sent. SEMANTIC: the reviewer asserts it (CLI flag); the finding-file
@@ -97,9 +107,12 @@ DECISION_DOWNGRADE = "downgrade"
 DECISION_PASS = "pass"
 
 # Evidence types that are INDEPENDENT, reproducible artifacts (verify-base.md check #2 / R1). Anything
-# resting ONLY on the producing skill's own `log`/`tool_output` is circular -> probable_cap.
+# resting ONLY on the producing skill's own `log`/`tool_output` is circular -> probable_cap. An
+# `oob_callback` (an attributable out-of-band callback: token->1 probe + target-egress source) is the
+# blind/OOB family's decisive artifact and is MORE independent than a self-captured pair (the TARGET
+# reached out), so it belongs here — mis-typing it as tool_output/log is the leak this closes.
 INDEPENDENT_EVIDENCE_TYPES = frozenset(
-    {"request_response", "poc_script", "screenshot", "dom_capture", "code_citation"}
+    {"request_response", "poc_script", "screenshot", "dom_capture", "code_citation", "oob_callback"}
 )
 # A dom_capture is the signal that a real browser rendered/confirmed the effect (browser-exploit class).
 _BROWSER_EVIDENCE_TYPES = frozenset({"dom_capture"})
@@ -128,7 +141,9 @@ class EvidenceInputs:
     reliability_runs: int = 0
     reliability_hits: int = 0
     chain_depth: int = 0
-    white_box: bool = False  # set when request_response credit came from a code_citation substitution
+    white_box: bool = False  # request_response credit came from a code_citation substitution (white-box)
+    oob_callback: bool = False  # request_response credit came from an attributable oob_callback (blind/OOB)
+    dom_capture: bool = False  # request_response credit came from a dom_capture of the sink firing (browser)
 
 
 @dataclass
@@ -193,6 +208,14 @@ def score(inputs: EvidenceInputs) -> EvidenceScore:
     comp["request_response"] = W_REQUEST_RESPONSE if inputs.has_request_response else 0
     if inputs.has_request_response and inputs.white_box:
         flags.append("white-box: a code_citation substitutes for the HTTP request/response artifact")
+    if inputs.has_request_response and inputs.oob_callback:
+        flags.append("oob-callback: an attributable out-of-band callback (blind/OOB class) is the decisive "
+                     "independent proof and substitutes for a self-captured HTTP request/response artifact "
+                     "(an OOB callback is MORE independent — the target itself reached out)")
+    if inputs.has_request_response and inputs.dom_capture:
+        flags.append("browser: a dom_capture of the sink firing substitutes for the HTTP request/response "
+                     "artifact (the execution IS the proof; a page-load request/response is "
+                     "evidentially irrelevant to a proven DOM sink)")
     comp["readback"] = W_READBACK if inputs.has_readback else 0
     comp["impact_artifact"] = W_IMPACT_ARTIFACT if inputs.has_impact_artifact else 0
     comp["browser_verification"] = W_BROWSER_VERIFICATION if inputs.has_browser_verification else 0
@@ -279,9 +302,15 @@ def inputs_from_finding(finding: dict) -> EvidenceInputs:
     types = [e.get("type") for e in ev if isinstance(e, dict)]
     has_rr = "request_response" in types
     has_code = "code_citation" in types
-    white_box = has_code and not has_rr
+    has_oob = "oob_callback" in types
+    has_browser = any(t in _BROWSER_EVIDENCE_TYPES for t in types)   # dom_capture
     has_independent = any(t in INDEPENDENT_EVIDENCE_TYPES for t in types)
-    has_browser = any(t in _BROWSER_EVIDENCE_TYPES for t in types)
+    # The three request_response SUBSTITUTIONS, each only when no real captured pair is present (so a real
+    # request_response always wins and the substitution flag never mislabels). Each lowers no bar — it stops
+    # a DECISIVE independent artifact being mis-scored as if it were the missing self-captured pair:
+    white_box = has_code and not has_rr      # verbatim source at file:line (white-box analogue)
+    oob_sub = has_oob and not has_rr         # attributable OOB callback (blind/OOB family, MORE independent)
+    dom_sub = has_browser and not has_rr     # dom_capture of the sink firing (DOM-XSS: execution IS proof)
 
     prior = finding.get("evidence_score") if isinstance(finding.get("evidence_score"), dict) else {}
     try:
@@ -303,7 +332,7 @@ def inputs_from_finding(finding: dict) -> EvidenceInputs:
             pass
 
     return EvidenceInputs(
-        has_request_response=has_rr or white_box,
+        has_request_response=has_rr or white_box or oob_sub or dom_sub,
         has_readback=False,
         has_browser_verification=has_browser,
         has_impact_artifact=False,
@@ -312,6 +341,8 @@ def inputs_from_finding(finding: dict) -> EvidenceInputs:
         reliability_hits=hits,
         chain_depth=depth,
         white_box=white_box,
+        oob_callback=oob_sub,
+        dom_capture=dom_sub,
     )
 
 
@@ -598,6 +629,39 @@ def selftest() -> None:
     assert not circ.has_independent_artifact
     rc = score(circ)
     assert rc.probable_cap is True and rc.decision == DECISION_KILL, rc
+
+    # 11a) OOB-CALLBACK substitution (blind/OOB family): an attributable oob_callback is an INDEPENDENT
+    #      artifact and substitutes for the request/response component — it lifts the probable_cap and is
+    #      the decisive proof the blind SSRF/XXE/deser/cmd-inj recorded. Previously this proof was logged as
+    #      tool_output (circular) and mislabeled probable_cap/under-scored; now it scores as the artifact it is.
+    oob = inputs_from_finding({"evidence": [{"type": "oob_callback", "ref": "oob/dns-hit.json"}]})
+    assert oob.oob_callback and oob.has_request_response and oob.has_independent_artifact
+    ro = score(oob)
+    assert ro.components["request_response"] == W_REQUEST_RESPONSE and ro.probable_cap is False
+    assert any("oob-callback" in f for f in ro.flags), ro
+    # a FULLY-proven blind finding (oob callback + reviewer-confirmed readback + impact, deterministic) -> PASS,
+    # not the circular-only DOWNGRADE+cap it used to land on.
+    rof = score(EvidenceInputs(has_request_response=True, oob_callback=True, has_independent_artifact=True,
+                               has_readback=True, has_impact_artifact=True))
+    assert rof.score == 75 and rof.decision == DECISION_PASS and rof.probable_cap is False, rof
+
+    # 11b) BROWSER dom_capture substitution: a dom_capture of the sink firing substitutes for the request/
+    #      response component (parallel to white-box) AND still earns browser_verification — a fully-proven
+    #      DOM-XSS no longer scores 70/DOWNGRADE on whether an evidentially-irrelevant page-load pair was saved.
+    dom = inputs_from_finding({"evidence": [{"type": "dom_capture", "ref": "dom/exec.html"}]})
+    assert dom.dom_capture and dom.has_request_response and dom.has_browser_verification
+    rd = score(EvidenceInputs(has_request_response=True, dom_capture=True, has_browser_verification=True,
+                              has_independent_artifact=True, has_readback=True, has_impact_artifact=True))
+    # 20 rr + 20 readback + 20 impact + 15 browser + 15 reliability = 90 -> PASS (was 70 DOWNGRADE without rr).
+    assert rd.score == 90 and rd.decision == DECISION_PASS, rd
+    assert any(f.startswith("browser:") for f in rd.flags), rd
+    # a dom_capture ALONE (derived, no reviewer readback/impact) stays BELOW the kill floor -> lowers no bar.
+    assert score(inputs_from_finding({"evidence": [{"type": "dom_capture", "ref": "d"}]})).decision == DECISION_KILL
+    # a real request_response always wins: no substitution flag fires when the captured pair is present.
+    rr_present = inputs_from_finding({"evidence": [{"type": "request_response", "ref": "a"},
+                                                   {"type": "oob_callback", "ref": "b"},
+                                                   {"type": "dom_capture", "ref": "c"}]})
+    assert not rr_present.oob_callback and not rr_present.dom_capture and rr_present.has_request_response
 
     # 12) aggregate: measured numbers over a mixed set (one reviewer-scored PASS + one derived KILL).
     agg = aggregate([
