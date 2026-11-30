@@ -392,6 +392,79 @@ class AcceptWriter(unittest.TestCase):
         self.assertEqual(data[0]["reason"], "second")
 
 
+class ReconDepthFold(unittest.TestCase):
+    """The black-box recon-depth floor folds into load_and_audit: a live host with no / shallow
+    content-discovery recon_depth declaration surfaces as a `recon-depth-incomplete` recall gap."""
+
+    RUNGS = ("dir_file_bruteforce", "build_artifact_probe", "historical_urls",
+             "param_mining", "recursive_mount")
+
+    def _eng(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        eng = pathlib.Path(self._tmp.name)
+        # a minimal (valid) coverage ledger so load_and_audit runs its full pipeline
+        (eng / "coverage_ledger.json").write_text(
+            json.dumps({"categories": [{"id": "sqli", "status": "attempted", "findings_count": 1}]}),
+            encoding="utf-8")
+        return eng
+
+    def _hosts(self, eng, names):
+        (eng / "host-discovery").mkdir(parents=True, exist_ok=True)
+        (eng / "host-discovery" / "host_discovery.json").write_text(
+            json.dumps({"live_hosts": [{"host": h} for h in names]}), encoding="utf-8")
+
+    def test_live_host_no_depth_decl_surfaces_gap(self):
+        eng = self._eng()
+        self._hosts(eng, ["app.acme.com"])  # no recon_depth.json -> incomplete recon
+        res = ra.load_and_audit(eng)
+        self.assertTrue(any(g["type"] == "recon-depth-incomplete" and "app.acme.com" in g["detail"]
+                            for g in res["gaps"]), res["gaps"])
+        self.assertEqual(res["summary"]["by_type"].get("recon-depth-incomplete"), 1)
+
+    def test_fully_mapped_host_no_gap(self):
+        eng = self._eng()
+        self._hosts(eng, ["app.acme.com"])
+        (eng / "content-discovery").mkdir(parents=True, exist_ok=True)
+        (eng / "content-discovery" / "recon_depth.json").write_text(json.dumps({"hosts": [
+            {"host": "app.acme.com",
+             "rungs": {r: {"ran": True, "evidence": "ran"} for r in self.RUNGS}}]}), encoding="utf-8")
+        res = ra.load_and_audit(eng)
+        self.assertFalse(any(g["type"] == "recon-depth-incomplete" for g in res["gaps"]), res["gaps"])
+
+    def test_no_live_host_no_recon_gap(self):
+        eng = self._eng()  # no host_discovery.json at all
+        res = ra.load_and_audit(eng)
+        self.assertFalse(any(g["type"] == "recon-depth-incomplete" for g in res["gaps"]), res["gaps"])
+
+
+class NeedsEnablementBlocker(unittest.TestCase):
+    """The up-front enablement preflight's honest-close path: an authz class genuinely blocked on a missing
+    enablement closes through the SAME accept writer with the new `needs-enablement` blocker."""
+
+    def _blocked_eng(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        eng = pathlib.Path(self._tmp.name)
+        (eng / "coverage_ledger.json").write_text(json.dumps(
+            {"categories": [{"id": "auth", "status": "blocked", "reason": "needs-enablement: 2nd identity",
+                             "triggers_matched": ["flow:auth"]}]}), encoding="utf-8")
+        return eng
+
+    def test_needs_enablement_is_in_closed_vocab(self):
+        self.assertIn("needs-enablement", ra._BLOCKER_VOCAB)
+
+    def test_accept_blocked_gap_with_needs_enablement(self):
+        eng = self._blocked_eng()
+        ok, msg = ra.write_accept(eng, "blocked-unverified:auth", blockers=["needs-enablement"],
+                                  ladder_run=[], reason="no 2nd identity provided; operator ask WAIVED")
+        self.assertTrue(ok, msg)
+        data = json.loads((eng / "reviews" / "recall_audit_accepts.json").read_text(encoding="utf-8"))
+        self.assertEqual(data[0]["blocker"], ["needs-enablement"])
+
+
 class SelfTest(unittest.TestCase):
     def test_module_selftest(self):
         ra.selftest()
