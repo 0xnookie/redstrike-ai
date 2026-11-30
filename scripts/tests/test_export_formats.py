@@ -126,8 +126,117 @@ class JUnit(unittest.TestCase):
         self.assertEqual(root.find("testsuite").get("tests"), "0")
 
 
+class Issues(unittest.TestCase):
+    def test_one_ticket_per_reportable_finding(self):
+        arr = [
+            F("RS-2026-001", verdict="accepted"),
+            F("RS-2026-002", verdict="rejected", status="rejected"),   # excluded
+            F("RS-2026-003", verdict="accepted", status="duplicate"),  # excluded
+        ]
+        doc = ef.build_issues(ef.reportable_findings(arr), now="t")
+        self.assertEqual(doc["count"], 1)
+        self.assertEqual(doc["tool"], "redstrike")
+        self.assertEqual(doc["issues"][0]["finding_id"], "RS-2026-001")
+
+    def test_severity_to_priority_and_jira_priority(self):
+        rows = {"critical": ("P1", "Highest"), "high": ("P2", "High"), "medium": ("P3", "Medium"),
+                "low": ("P4", "Low"), "info": ("P5", "Lowest")}
+        for sev, (prio, jira) in rows.items():
+            issue = ef.build_issue(F("RS-2026-001", sev=sev))
+            self.assertEqual(issue["priority"], prio, sev)
+            self.assertEqual(issue["jira"]["fields"]["priority"]["name"], jira, sev)
+
+    def test_title_and_labels(self):
+        issue = ef.build_issue(F("RS-2026-001", cwe="CWE-89", sev="medium"))
+        self.assertEqual(issue["title"], "[Medium] Finding RS-2026-001")
+        self.assertIn("security", issue["labels"])
+        self.assertIn("redstrike", issue["labels"])
+        self.assertIn("severity:medium", issue["labels"])
+        self.assertIn("cwe-89", issue["labels"])
+
+    def test_component_is_asset_host(self):
+        issue = ef.build_issue(F("RS-2026-001", asset="https://api.acme.com/items?id=1"))
+        self.assertEqual(issue["component"], "api.acme.com")
+
+    def test_github_projection_shape(self):
+        issue = ef.build_issue(F("RS-2026-001"))
+        gh = issue["github"]
+        self.assertEqual(set(gh), {"title", "body", "labels"})   # no assignee without tracking
+        self.assertEqual(gh["title"], issue["title"])
+
+    def test_jira_projection_shape(self):
+        issue = ef.build_issue(F("RS-2026-001", impact="x", remediation="y"))
+        fields = issue["jira"]["fields"]
+        self.assertEqual(fields["issuetype"], {"name": "Bug"})
+        self.assertEqual(fields["summary"], issue["title"])
+        self.assertIn("Remediation", fields["description"])
+
+    def test_remediation_tracking_flows_through(self):
+        f = F("RS-2026-001", remediation_tracking={
+            "sla": "7d", "due": "2026-07-01", "status": "in-progress", "assignee": "appsec",
+            "ticket": "JIRA-42"})
+        issue = ef.build_issue(f)
+        self.assertEqual(issue["status"], "in-progress")
+        self.assertEqual(issue["due"], "2026-07-01")
+        self.assertEqual(issue["sla"], "7d")
+        self.assertEqual(issue["ticket"], "JIRA-42")
+        self.assertEqual(issue["github"]["assignees"], ["appsec"])
+        self.assertEqual(issue["jira"]["fields"]["duedate"], "2026-07-01")
+        self.assertEqual(issue["jira"]["fields"]["assignee"], {"name": "appsec"})
+
+    def test_default_status_open_when_untracked(self):
+        issue = ef.build_issue(F("RS-2026-001"))
+        self.assertEqual(issue["status"], "open")
+        self.assertNotIn("due", issue)        # absent, not empty
+        self.assertNotIn("assignees", issue["github"])
+
+    def test_empty_issues_wellformed(self):
+        doc = ef.build_issues([], now="t")
+        self.assertEqual(doc["count"], 0)
+        self.assertEqual(doc["issues"], [])
+
+
+class RetestRollup(unittest.TestCase):
+    def _diff(self, **over):
+        s = {"new": 1, "fixed": 2, "unchanged": 3, "severity_changed": 1, "net_delta": -1}
+        s.update(over)
+        return {"summary": s}
+
+    def test_delta_echoes_scan_diff_summary(self):
+        roll = ef.retest_rollup(self._diff(), [], now="2026-01-15T00:00:00Z")
+        self.assertEqual(roll["delta"],
+                         {"new": 1, "fixed": 2, "unchanged": 3, "severity_changed": 1, "net_delta": -1})
+        self.assertEqual(roll["as_of"], "2026-01-15")
+
+    def test_status_counts_and_tracked(self):
+        findings = [
+            F("RS-2026-001", remediation_tracking={"status": "open"}),
+            F("RS-2026-002", remediation_tracking={"status": "fixed"}),
+            F("RS-2026-003"),   # untracked
+        ]
+        roll = ef.retest_rollup(self._diff(), findings, now="2026-01-15T00:00:00Z")
+        self.assertEqual(roll["tracked"], 2)
+        self.assertEqual(roll["untracked"], 1)
+        self.assertEqual(roll["status_counts"], {"open": 1, "fixed": 1, "untracked": 1})
+
+    def test_overdue_flags_past_due_not_closed(self):
+        findings = [
+            F("RS-2026-001", remediation_tracking={"due": "2025-12-01", "status": "open"}),        # overdue
+            F("RS-2026-002", remediation_tracking={"due": "2025-12-01", "status": "fixed"}),       # closed
+            F("RS-2026-003", remediation_tracking={"due": "2025-12-01", "status": "risk-accepted"}),  # closed
+            F("RS-2026-004", remediation_tracking={"due": "2099-01-01", "status": "open"}),        # future
+        ]
+        roll = ef.retest_rollup(self._diff(), findings, now="2026-01-15T00:00:00Z")
+        self.assertEqual([o["finding_id"] for o in roll["overdue"]], ["RS-2026-001"])
+        self.assertEqual(roll["overdue"][0]["due"], "2025-12-01")
+
+    def test_handles_missing_summary(self):
+        roll = ef.retest_rollup({}, [], now="2026-01-15T00:00:00Z")
+        self.assertEqual(roll["delta"]["net_delta"], 0)
+
+
 class WriteExports(unittest.TestCase):
-    def test_writes_both_files_parseable(self):
+    def test_writes_all_files_parseable(self):
         with tempfile.TemporaryDirectory() as d:
             out = pathlib.Path(d) / "exports"
             data = [F("RS-2026-001"), F("RS-2026-002", verdict="rejected", status="rejected")]
@@ -138,6 +247,21 @@ class WriteExports(unittest.TestCase):
             self.assertEqual(len(sarif["runs"][0]["results"]), 1)
             root = ET.parse(out / "junit.xml").getroot()
             self.assertEqual(root.find("testsuite").get("tests"), "1")
+            issues = json.loads((out / "issues.json").read_text(encoding="utf-8"))
+            self.assertEqual(issues["count"], 1)
+            self.assertEqual(issues["issues"][0]["finding_id"], "RS-2026-001")
+            self.assertNotIn("retest_rollup", res)   # no scan_diff -> no rollup
+
+    def test_scan_diff_writes_retest_rollup(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / "exports"
+            data = [F("RS-2026-001", remediation_tracking={"due": "2025-01-01", "status": "open"})]
+            diff = {"summary": {"new": 0, "fixed": 1, "unchanged": 0, "severity_changed": 0, "net_delta": -1}}
+            res = ef.write_exports(data, out, scan_diff=diff)
+            self.assertIn("retest_rollup", res)
+            roll = json.loads((out / "retest_rollup.json").read_text(encoding="utf-8"))
+            self.assertEqual(roll["delta"]["fixed"], 1)
+            self.assertEqual(roll["tracked"], 1)
 
 
 class Cli(unittest.TestCase):
@@ -156,6 +280,22 @@ class Cli(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((out / "findings.sarif").is_file())
             self.assertTrue((out / "junit.xml").is_file())
+            self.assertTrue((out / "issues.json").is_file())
+
+    def test_cli_scan_diff_writes_rollup(self):
+        with tempfile.TemporaryDirectory() as d:
+            dp = pathlib.Path(d)
+            cons = dp / "findings_consolidated.json"
+            cons.write_text(json.dumps({"findings": [F("RS-2026-001")]}), encoding="utf-8")
+            diff = dp / "scan_diff.json"
+            diff.write_text(json.dumps({"summary": {"new": 1, "fixed": 0, "unchanged": 0,
+                                                    "severity_changed": 0, "net_delta": 1}}), encoding="utf-8")
+            out = dp / "exports"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "export_formats.py"),
+                                "--input", str(cons), "--out-dir", str(out), "--scan-diff", str(diff)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((out / "retest_rollup.json").is_file())
 
     def test_cli_engagement_layout(self):
         with tempfile.TemporaryDirectory() as d:

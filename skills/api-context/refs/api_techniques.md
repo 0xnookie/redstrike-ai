@@ -436,3 +436,85 @@ done
   so the executor confirms it, rather than re-deriving the version axis.
 - Honesty: an old version that returns the SAME enforcement as the current one is NOT a finding — only a
   behavioural *difference that removes a security control* is. Don't file "an old version exists".
+
+---
+
+## Extended arsenal — shadow / undocumented-version discovery (where the regression surface lives)
+# The version-regression diff above needs a version AXIS to diff against. These are the places an old or
+# undocumented version hides even when the current spec lists only `/v2`. Discovery is scope-gated + rate-limited;
+# every hit is RETESTED with the version-regression method (a bare 200 on `/v1` is not a finding by itself).
+- **Path shapes:** `/v1 /v2 /v3 /v0`, `/api/v1` vs `/api/v2`, date versions (`/2021-06-01/`, `/20210601/`),
+  float versions (`/1.0 /1.1 /2.0-beta`), and un-versioned siblings of a versioned route (`/orders` next to
+  `/v2/orders`). The un-versioned sibling frequently predates the version layer's authz (see the gRPC §).
+- **Header / negotiated versions** (no path change, so a crawler misses them): `X-API-Version: 1`,
+  `Accept: application/vnd.<app>.v1+json`, `Accept-Version: 1`, `api-version=2019-07-01` query, a custom
+  `X-Api-Build` / `X-Release` the SPA sends. Replay the SAME request downgrading only the version token.
+- **Spec drift = the map:** diff the live OpenAPI/Swagger (`/openapi.json`, `/swagger.json`, `/v2/api-docs`) against
+  an ARCHIVED one (wayback / an older bundle / a git-history `swagger.json`) — an operation present in the old spec
+  and absent from the new one is a SHADOW endpoint still deployed but no longer documented (and so no longer
+  reviewed). Also mine JS bundles / mobile apps for paths the current web app never calls.
+- **Deploy-preview / staging hosts** sharing the same API (`api-staging.`, `api-dev.`, `*.preview.`, a numbered
+  canary) often run an older build with the old checks — cross-reference `host_discovery.json`; stay in scope.
+- Record each as a version-diff candidate `{operation, version_axis, how_reached}` for the regression pass; the
+  api-context FEEDER lists the axis, the executor confirms the behavioural diff.
+
+---
+
+## Extended arsenal — webhook attacks (SSRF / replay / forgery / unsigned)
+# Webhooks are a two-sided surface: the app is a SENDER (it fetches an attacker-registered callback URL — an SSRF
+# vector) AND a RECEIVER (it accepts inbound event POSTs — a forgery/replay vector if they are unauthenticated).
+# Enumerate both sides from the API/OpenAPI and the webhook/integration settings. Keep probes benign: a tester-owned
+# OOB collector, TEST events only, a FEW replays — never flood the receiver or fire at internal targets from here.
+
+### A. Outbound — attacker-registered callback URL = SSRF (hand off to ssrf-context / ssrf-*)
+The register-a-webhook / "test connection" / callback-config field is a server-side fetcher you control. It is a
+first-class SSRF sink (also catalogued in `ssrf-context` under the `webhook`/`callback` param names).
+- Register a webhook / integration whose target URL is a tester-owned OOB host; trigger it (save, "send test",
+  or the real event). A hit from the TARGET's egress IP proves a server-side fetch → SSRF.
+```bash
+# register a benign OOB callback, then fire the vendor's "test" button / event (benign, one shot)
+curl -s https://TARGET/api/webhooks -H 'content-type: application/json' \
+  --data '{"url":"http://OOB_TOKEN.oob.example/","events":["ping"]}'
+```
+- Escalation lives in the SSRF variants, NOT here: does the fetcher follow redirects (`302`→internal), honour
+  `http`/`https` only or also `file`/`gopher`/`dict`, resolve `169.254.169.254` / `localhost` / RFC1918 (DNS-rebind),
+  strip or forward headers? Record the fetcher's shape and set `variant_hint` (`cloud` if it looks cloud-hosted) —
+  the metadata/internal probe is `ssrf-cloud`/`ssrf-inband`'s approval-gated job. Here: confirm the OOB fetch + route.
+- The sender also LEAKS: capture what the server sends to your OOB host — a signing secret in a header, a bearer it
+  attaches, internal hostnames, a verbose UA/version. A leaked secret → `secrets` (redacted).
+
+### B. Inbound — receiver authenticity: unsigned / forgeable / replayable events
+The receive endpoint (`/webhooks/<provider>`, `/callbacks/…`, `/hooks/…`, an IPN/notify URL) consumes events that
+drive STATE (mark an invoice paid, provision a plan, add a member, flip a feature). If their authenticity is not
+verified, an attacker forges or replays them. This is the api-context finding; a payload that detonates downstream
+(SQLi/XSS/SSTI in an event field) routes to its owning injection class.
+
+| Weakness | How to confirm BENIGNLY (TEST event / tester-owned object) | Impact |
+|---|---|---|
+| **Unsigned / no verification** | POST a well-formed event with NO signature header → accepted + state changed on your TEST object | full forgery: mint any event |
+| **Signature present but unverified** | send a GARBAGE/empty signature header (`X-Signature: 0`) → still accepted | verification is cosmetic |
+| **Weak/guessable secret** | sign a TEST event with a guessed/leaked shared secret (from the sender leak in §A, a bundle, a default) → accepted | forge as a trusted sender |
+| **Algorithm confusion** | HMAC provider that also accepts `md5`/`none`, or a verifier that compares with `==` (timing) | forge / bypass |
+| **No timestamp / nonce → replay** | re-POST a legitimately-captured TEST event 2-3× → the effect applies again (double-provision/credit) | replay for N× effect |
+| **Wrong body hashed** | signature covers headers but the verifier recomputes over a re-serialized/partial body → body tamper passes | tamper a signed event |
+
+```bash
+# forgery probe — a benign TEST event with no/garbage signature, aimed at a tester-owned object (benign, one shot)
+curl -s https://TARGET/webhooks/payments -H 'content-type: application/json' \
+  -H 'X-Signature: 0' \
+  --data '{"type":"invoice.paid","data":{"invoice":"<YOUR-TEST-INVOICE>","amount":0}}'
+# -> if it marks YOUR test invoice paid, authenticity is not enforced. Confirm by reading the object back.
+```
+- **Confirm with a state read-back**, never by trusting the `200`: forge/replay the event against your OWN test
+  object, then re-fetch it to show the state actually changed (and a serial/no-op control did not). Two identities
+  when the forged event crosses a tenant boundary (your event lands on B's object).
+- **Replay discipline:** a webhook replay IS a race/idempotency question — a FEW replays to prove the effect
+  re-applies; the concurrency-overrun variant (fire N in parallel to beat a dedup window) hands off to
+  `race-condition`. Never flood the receiver (that is DoS — report feasibility, don't run it).
+- **Verification side-channels to note (benign):** does the endpoint answer differently for a bad vs good signature
+  (timing / error body) — a verification oracle? Is the secret per-endpoint or a single global secret (one leak =
+  forge everything)? Is the delivery URL predictable/guessable (an unauthenticated inbound path)?
+- **Routing + de-dupe:** the forgery/replay authenticity break is this skill's finding (CWE-345 insufficient
+  verification of data authenticity). An SSRF via the outbound callback → `ssrf-context`/`ssrf-*`. A leaked signing
+  secret → `secrets`. An injectable event field that detonates → the matching injection class. A cross-tenant event
+  landing → `bola-bfla`/`idor`. A signature/JWT-in-the-event crypto break → `jwt`/`crypto-attacks`.

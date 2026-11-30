@@ -375,3 +375,98 @@ Same discipline: the verify call proves reachability; the escalation is approval
 
 - Offline/read-only spotting: enumerate effective perms first (`gcloud projects get-iam-policy`, the SA IAM
   policies), map to the table, and only PROVE reachability with the verify call — never fire the escalation here.
+
+---
+
+## Extended arsenal — serverless depth (Lambda / Azure Functions / Cloud Functions / Cloud Run)
+
+Serverless flips the usual cloud model: there is no instance to shell, so the attack surface is the FUNCTION's
+event sources, its execution (exec) role, its URL/trigger exposure, and its billing. Each item below is benign +
+read-only to CONFIRM; exec-role escalation and any write are APPROVAL-GATED + single-test-principal + reverted.
+
+### 1. Event-source injection — the trigger IS the untrusted input boundary
+A function trusts whatever its trigger hands it. If an UPSTREAM source (an object store, a queue, an API-gateway
+route, an email/SNS topic, a DynamoDB stream) is attacker-writable, the attacker controls the function's input
+WITHOUT ever calling the function — a confused-deputy path a URL scan never sees.
+```
+# Enumerate each function's trigger/source (read-only) and ask: can an attacker write to that source?
+aws lambda list-event-source-mappings --function-name <f> --query 'EventSourceMappings[].[EventSourceArn,State]' --output text
+aws lambda get-policy --function-name <f>                       # resource policy: who/what may invoke (S3/SNS/APIGW/EventBridge)
+#   S3 ObjectCreated trigger + a public-writable/misscoped bucket -> upload a benign marker object -> the function
+#   runs on attacker-chosen bytes (filename, content, metadata). SQS/SNS/EventBridge trigger + a world-publishable
+#   topic/queue (see the SNS/SQS §: Publish/SendMessage perms) -> inject an event.
+az functionapp function show -g <rg> -n <app> --function-name <fn> --query 'config.bindings'   # trigger bindings (blob/queue/http/eventhub)
+gcloud functions describe <fn> --region <r> --format='value(eventTrigger.eventType,eventTrigger.resource)'
+```
+- The payload lands in the function's handler — a filename/key into a path sink, an event field into a query /
+  command / template / deserializer. That detonation ROUTES to the owning injection class (`command-injection`,
+  `sqli-*`, `ssti`, `deserialization`, `path-traversal-lfi`). Here: prove the source is attacker-writable + the
+  function consumes it (a benign marker object/message + the function's observable reaction), then hand off.
+- Benign proof ceiling = ONE marker object/message to a TEST-scoped key/queue + the function's reaction (a log line,
+  an output artifact, an OOB callback). Never bulk-publish or poison a production queue.
+
+### 2. Execution-role (exec-role) privesc — the function's identity is the prize
+Every function runs AS a role/managed identity/service account. Compromising the function's code path (via §1 event
+injection, an SSRF to the local creds endpoint, or a dependency) yields that identity — often far broader than the
+app needs. The finding is the OVER-SCOPED exec role; confirm reachability read-only, map to the IAM privesc tables.
+```
+# AWS: the function's role + its effective perms (read-only) -> run against the IAM privesc table above
+aws lambda get-function-configuration --function-name <f> --query 'Role'                         # the exec role ARN
+aws iam list-attached-role-policies --role-name <execrole> ; aws iam list-role-policies --role-name <execrole>
+#   from INSIDE a compromised function the creds arrive via the runtime env (AWS_* vars / the
+#   http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI endpoint) -> sts get-caller-identity = identity proof only.
+# Azure: the Function App's managed identity + its RBAC
+az functionapp identity show -g <rg> -n <app>                                                    # system/user-assigned MI
+az role assignment list --assignee <mi-principal-id> -o table
+# GCP: the function's runtime service account + its grants
+gcloud functions describe <fn> --region <r> --format='value(serviceAccountEmail)'
+gcloud projects get-iam-policy <proj> --flatten=bindings --filter="bindings.members:<sa>"
+```
+- Spot the classic over-grant: an exec role with `*:*`, `iam:PassRole`, `sts:AssumeRole`, `secretsmanager:*`,
+  `s3:*`, Contributor/Owner, or `roles/editor` — then the §-above privesc primitives apply AS the function. The
+  verify call proves the role is REACHABLE; the escalation is approval-gated. `UpdateFunctionCode` on a
+  higher-priv function (AWS table) is the write-side version — overwrite a privileged function to run as its role.
+
+### 3. Function-URL / public-trigger leak — unauthenticated direct invoke
+A function can be exposed on a direct HTTPS URL or an anonymous HTTP trigger that BYPASSES the API gateway's authz —
+a shadow entry point the main app never links.
+```
+# AWS Lambda Function URL — AuthType NONE = anyone with the URL invokes it unauthenticated
+aws lambda get-function-url-config --function-name <f> --query '[AuthType,FunctionUrl]' --output text   # NONE = public
+aws lambda list-functions --query 'Functions[].FunctionName' --output text                              # then check each for a URL
+#   also: an API Gateway route/method with authorization NONE, a Lambda resource policy allowing Principal "*".
+# Azure: an HTTP-trigger function with authLevel "anonymous"
+az functionapp function show -g <rg> -n <app> --function-name <fn> --query 'config.bindings[?type==`httpTrigger`].authLevel'
+# GCP: a Cloud Function / Cloud Run that granted invoker to allUsers
+gcloud functions get-iam-policy <fn> --region <r>        # look for allUsers/allAuthenticatedUsers as cloudfunctions.invoker
+gcloud run services get-iam-policy <svc> --region <r>    # same for run.invoker
+```
+- Find the URL (config above, or scraped from the SPA/bundle/`aws-exports`), then a BENIGN unauthenticated GET/POST
+  that shows it runs un-gated (a reflected marker / a 200 doing work the app gates elsewhere). The finding is the
+  unauth reachability; what the function DOES (data read, state change, an injectable param) routes to its owning
+  class. Keep it benign: one probe, no data pull, no state change.
+
+### 4. Denial-of-wallet (DoW) — ASSESS & REPORT, never run
+Serverless bills per-invocation/GB-second, so an unauthenticated, uncapped, or amplifiable function is a COST
+attack, not just an availability one. This is the serverless twin of the GraphQL DoS catalogue: assess the guard
+rails with ONE benign request and REPORT the gap — NEVER loop invocations to run up a bill.
+
+| DoW vector | What makes it possible | Safe signal (do NOT amplify) |
+|---|---|---|
+| Unauth public function URL | AuthType NONE / anonymous trigger (§3) | is there auth / WAF / API-key in front? |
+| No concurrency cap | reserved-concurrency unset | `aws lambda get-function-concurrency --function-name <f>` (unset = uncapped) |
+| Recursive / fan-out trigger | function writes to the SAME source that triggers it (S3→Lambda→S3) | read the trigger + the function's write target — a loop? |
+| Large timeout × memory | long max duration at high GB | `get-function-configuration` Timeout/MemorySize (cost per call) |
+| Attacker-sized work | input controls loop/size/pagination | is the work bounded server-side? |
+| No budget alarm | no billing alert / spend cap | note the absence (config-level) |
+
+- Benign assessment = read the config (concurrency unset, high timeout×memory, unauth URL, a self-triggering
+  write path) and state the DoW feasibility. A missing concurrency cap + an unauth URL IS the finding, proven by
+  configuration — never by a flood. Redact nothing public; do not estimate a bill by actually incurring one.
+
+### Serverless benign-proof contract
+- Event-source: ONE marker object/message to a TEST key/queue + the function's reaction; injection detonation hands
+  off. Exec-role: read-only role+perms enumeration + ONE identity call; escalation approval-gated. Function-URL:
+  ONE benign unauth probe. DoW: config read only — CATALOGUED-NOT-FIRED, never loop invocations.
+- Every token/cred recovered from a function env/runtime → `REDACTED (len N, prefix 4)`; single test principal;
+  revert any test artifact (uploaded marker object, test message, test URL) in cleanup.md.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-export_formats.py -- engagement-wide SARIF 2.1.0 + JUnit XML exporters (the reporting flow). Stdlib only.
+export_formats.py -- engagement-wide SARIF 2.1.0 + JUnit XML + issue-tracker exporters (the reporting flow).
+Stdlib only.
 
 WHY THIS EXISTS:
   The recon JS-analysis skill already emits SARIF 2.1.0 for its own narrow finding set (secrets + DOM
@@ -9,6 +10,42 @@ WHY THIS EXISTS:
   into a failing CI test case so a pipeline can gate a release on "no new confirmed findings". This promotes
   the SAME SARIF rule/result/severity->level mapping from recon-only to engagement-wide, reading the
   reporting skill's `findings_consolidated.json` and writing `exports/findings.sarif` + `exports/junit.xml`.
+
+ISSUE-TRACKER EXPORT (exports/issues.json -- per-finding remediation ticket):
+  SARIF/JUnit feed dashboards + CI gates; neither hands a remediation OWNER a ticket. `build_issues` emits one
+  remediation ticket per reportable finding in a tracker-NEUTRAL shape that ALSO carries ready-to-POST `github`
+  and `jira` projections, so a consumer can create issues without re-deriving the mapping. Mechanism/schema only
+  -- this writes a JSON file; it never calls a tracker API. The `issues.json` shape:
+    {
+      "version": 1, "generated": <iso>, "tool": "redstrike", "count": <n>,
+      "issues": [ {
+        "finding_id": "RS-2026-001",
+        "title": "[High] Reflected XSS in search",       # [<Severity>] <finding title>
+        "severity": "high", "priority": "P2",            # P1(critical)..P5(info)
+        "status": "open",                                # remediation_tracking.status or "open"
+        "due": "2026-07-01", "sla": "30d", "assignee": "appsec",   # from remediation_tracking (omitted if absent)
+        "component": "app.acme.com", "asset": "https://app.acme.com/search?q=1",
+        "labels": ["security","redstrike","severity:high","cwe-79"],
+        "cwe": "CWE-79", "owasp": "A03", "cvss_vector": "...",     # when present on the finding
+        "references": [...],
+        "body": "<markdown: impact / reproduction / evidence / remediation / references>",
+        # ready-to-POST projections (documented mapping, not invoked here):
+        "github": { "title":..., "body":..., "labels":[...], "assignees":[...] },   # POST /repos/{o}/{r}/issues
+        "jira":   { "fields": { "summary":..., "description":..., "issuetype":{"name":"Bug"},
+                                "labels":[...], "priority":{"name":"High"}, "duedate":"..." } }   # POST /rest/api/3/issue
+      } ]
+    }
+  Severity -> GitHub `priority`/label + Jira priority name: critical=P1/Highest, high=P2/High, medium=P3/Medium,
+  low=P4/Low, info=P5/Lowest. The GitHub projection drops the `jira`/neutral-only keys; the Jira projection maps
+  the body into `fields.description` and `due` into `fields.duedate`. A consumer POSTs `issue["github"]` to the
+  GitHub Issues REST API or `issue["jira"]` to the Jira create-issue API verbatim.
+
+RETEST-STATUS ROLLUP (exports/retest_rollup.json -- optional, needs a scan_diff report):
+  `retest_rollup` CONSUMES the mechanical delta scripts/scan_diff.py already computes (new/fixed/unchanged/
+  severity-changed per canonical key) and folds it together with each finding's OPTIONAL
+  `remediation_tracking.{sla,due,status}` block into a remediation SLA / retest summary: per-status counts,
+  tracked-vs-untracked, and an OVERDUE list (a `due` date in the past whose status is not yet closed). It does
+  the status accounting; scan_diff stays the single owner of the same-bug delta.
 
 WHAT COUNTS AS A REPORTED FINDING (what both exports include):
   The consolidated file is reporting's output, so it already holds the accepted + blocked findings with the
@@ -64,6 +101,26 @@ SEVERITY_TO_LEVEL = {
 
 # verdicts that make a finding reportable (mirrors reporting's accept+blocked filter).
 _REPORTABLE_VERDICTS = {"accepted", "blocked"}
+
+# severity -> issue-tracker priority. P1(critical)..P5(info) for the neutral/GitHub label; a Jira priority NAME
+# for the Jira projection. Deterministic, config-free.
+SEVERITY_TO_PRIORITY = {
+    "critical": "P1",
+    "high": "P2",
+    "medium": "P3",
+    "low": "P4",
+    "info": "P5",
+}
+SEVERITY_TO_JIRA_PRIORITY = {
+    "critical": "Highest",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+    "info": "Lowest",
+}
+
+# remediation-tracking statuses that mean the fix is CLOSED (so an overdue `due` no longer counts against it).
+_CLOSED_RETEST_STATUSES = {"fixed", "risk-accepted", "wont-fix"}
 
 
 def _utc_now() -> str:
@@ -278,22 +335,225 @@ def build_junit(findings: list, suite_name: str = TOOL_NAME, now: str | None = N
     return ET.tostring(testsuites, encoding="utf-8", xml_declaration=True)
 
 
+# ------------------------------- issue-tracker export ------------------------------- #
+def _priority(severity: str) -> str:
+    """P1(critical)..P5(info) -- the neutral/GitHub priority token."""
+    return SEVERITY_TO_PRIORITY.get(str(severity).lower(), "P5")
+
+
+def _jira_priority(severity: str) -> str:
+    """Jira priority NAME (Highest..Lowest)."""
+    return SEVERITY_TO_JIRA_PRIORITY.get(str(severity).lower(), "Lowest")
+
+
+def _component(finding: dict) -> str:
+    """The affected component for a ticket: the asset's host (falls back to the raw asset)."""
+    asset = str(finding.get("asset", "")).strip()
+    if not asset:
+        return ""
+    m = re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://([^/]+)", asset)
+    return m.group(1) if m else asset
+
+
+def _issue_labels(finding: dict) -> list:
+    """Stable label set: security + tool + severity + the vuln-class ids present on the finding."""
+    labels = ["security", TOOL_NAME, f"severity:{_severity(finding)}"]
+    cat = finding.get("category") or {}
+    for k in ("cwe", "owasp", "wstg"):
+        v = str(cat.get(k) or "").strip()
+        if v:
+            labels.append(_slug(v))
+    return labels
+
+
+def _issue_body(finding: dict) -> str:
+    """Markdown remediation-ticket body: impact, reproduction, evidence refs, remediation, references."""
+    parts = []
+    fid = str(finding.get("id", "")).strip()
+    sev = _severity(finding)
+    header = f"**Finding `{fid}`** · severity **{sev}** · priority **{_priority(sev)}**" if fid \
+        else f"severity **{sev}** · priority **{_priority(sev)}**"
+    parts.append(header)
+    asset = str(finding.get("asset", "")).strip()
+    if asset:
+        parts.append(f"**Asset:** `{asset}`")
+    impact = str(finding.get("impact") or "").strip()
+    if impact:
+        parts.append(f"### Impact\n{impact}")
+    repro = finding.get("reproduction") or []
+    if isinstance(repro, list) and repro:
+        steps = "\n".join(f"{i}. {step}" for i, step in enumerate(repro, 1))
+        parts.append(f"### Reproduction\n{steps}")
+    ev_refs = []
+    for ev in finding.get("evidence") or []:
+        if isinstance(ev, dict):
+            ev_refs.append(str(ev.get("ref") or ev.get("file") or ev.get("type") or ""))
+    ev_refs = [e for e in ev_refs if e]
+    if ev_refs:
+        parts.append("### Evidence\n" + "\n".join(f"- {e}" for e in ev_refs))
+    remediation = str(finding.get("remediation") or "").strip()
+    if remediation:
+        parts.append(f"### Remediation\n{remediation}")
+    refs = finding.get("references") or []
+    if isinstance(refs, list) and refs:
+        parts.append("### References\n" + "\n".join(f"- {r}" for r in refs))
+    return "\n\n".join(parts)
+
+
+def build_issue(finding: dict) -> dict:
+    """One tracker-neutral remediation ticket for a finding, with ready-to-POST `github` + `jira` projections.
+    The neutral core is human-readable; the projections map 1:1 onto the GitHub Issues / Jira create APIs."""
+    fid = str(finding.get("id", "")).strip()
+    sev = _severity(finding)
+    title_text = str(finding.get("title") or _rule_name(finding))
+    title = f"[{sev.capitalize()}] {title_text}"
+    labels = _issue_labels(finding)
+    body = _issue_body(finding)
+    cat = finding.get("category") or {}
+    track = finding.get("remediation_tracking") or {}
+
+    issue = {
+        "finding_id": fid,
+        "title": title,
+        "severity": sev,
+        "priority": _priority(sev),
+        "status": str(track.get("status") or "open"),
+        "component": _component(finding),
+        "asset": str(finding.get("asset", "")),
+        "labels": labels,
+        "body": body,
+    }
+    # optional remediation-tracking fields (omitted when absent, so a fresh finding yields a lean ticket)
+    for k in ("sla", "due", "assignee", "ticket"):
+        v = str(track.get(k) or "").strip()
+        if v:
+            issue[k] = v
+    # optional vuln-class + scoring context
+    for k in ("cwe", "owasp", "wstg"):
+        if cat.get(k):
+            issue[k] = str(cat[k])
+    if finding.get("cvss_vector"):
+        issue["cvss_vector"] = str(finding["cvss_vector"])
+    refs = finding.get("references") or []
+    if isinstance(refs, list) and refs:
+        issue["references"] = [str(r) for r in refs]
+
+    assignee = str(track.get("assignee") or "").strip()
+
+    # GitHub Issues projection: POST /repos/{owner}/{repo}/issues  {title, body, labels, assignees}
+    github = {"title": title, "body": body, "labels": labels}
+    if assignee:
+        github["assignees"] = [assignee]
+    issue["github"] = github
+
+    # Jira projection: POST /rest/api/3/issue  {fields:{summary, description, issuetype, labels, priority, ...}}
+    jira_fields = {
+        "summary": title,
+        "description": body,
+        "issuetype": {"name": "Bug"},
+        "labels": labels,
+        "priority": {"name": _jira_priority(sev)},
+    }
+    due = str(track.get("due") or "").strip()
+    if due:
+        jira_fields["duedate"] = due
+    if assignee:
+        jira_fields["assignee"] = {"name": assignee}
+    issue["jira"] = {"fields": jira_fields}
+
+    return issue
+
+
+def build_issues(findings: list, now: str | None = None) -> dict:
+    """The issues.json artifact: one remediation ticket per reportable finding (tracker-neutral + projections)."""
+    now = now or _utc_now()
+    issues = [build_issue(f) for f in findings]
+    return {
+        "version": 1,
+        "generated": now,
+        "tool": TOOL_NAME,
+        "count": len(issues),
+        "issues": issues,
+    }
+
+
+# ------------------------------- retest-status rollup ------------------------------- #
+def _today(now: str | None = None) -> str:
+    """The UTC date (YYYY-MM-DD) used to flag overdue remediations; derived from `now` for determinism."""
+    s = now or _utc_now()
+    return s[:10] if len(s) >= 10 else datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def retest_rollup(diff_report: dict, findings=None, today: str | None = None,
+                  now: str | None = None) -> dict:
+    """Fold the mechanical scan_diff delta together with the findings' remediation_tracking into a retest
+    summary. `diff_report` is a scan_diff.py artifact (its `summary` carries new/fixed/unchanged/severity-changed/
+    net_delta); `findings` is the current reportable set (for the per-finding tracking block). Pure: no I/O."""
+    now = now or _utc_now()
+    today = today or _today(now)
+    summary = (diff_report or {}).get("summary") or {}
+    delta = {k: summary.get(k, 0) for k in
+             ("new", "fixed", "unchanged", "severity_changed", "net_delta")}
+
+    status_counts: dict = {}
+    overdue = []
+    tracked = 0
+    findings = findings or []
+    for f in findings:
+        track = f.get("remediation_tracking") or {}
+        raw_status = str(track.get("status") or "").strip().lower()
+        if track:
+            tracked += 1
+        status = raw_status or "untracked"
+        status_counts[status] = status_counts.get(status, 0) + 1
+        due = str(track.get("due") or "").strip()
+        if due and due < today and raw_status not in _CLOSED_RETEST_STATUSES:
+            overdue.append({
+                "finding_id": str(f.get("id", "")),
+                "severity": _severity(f),
+                "due": due,
+                "status": raw_status or "open",
+            })
+    overdue.sort(key=lambda r: (r["due"], r["finding_id"]))
+
+    return {
+        "version": 1,
+        "generated": now,
+        "as_of": today,
+        "delta": delta,
+        "tracked": tracked,
+        "untracked": len(findings) - tracked,
+        "status_counts": status_counts,
+        "overdue": overdue,
+    }
+
+
 def load_consolidated(path) -> object:
     """Read a findings_consolidated.json (bare array or report object). Raises on unreadable/invalid JSON."""
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def write_exports(data, out_dir) -> dict:
-    """Write exports/findings.sarif + exports/junit.xml from a loaded consolidated artifact.
-    Returns {sarif, junit, count}. Atomic writes so a reader never sees a torn file."""
+def write_exports(data, out_dir, scan_diff=None) -> dict:
+    """Write exports/findings.sarif + exports/junit.xml + exports/issues.json from a loaded consolidated
+    artifact. When `scan_diff` (a loaded scan_diff.py report) is given, ALSO write exports/retest_rollup.json.
+    Returns {sarif, junit, issues, count[, retest_rollup]}. Atomic writes so a reader never sees a torn file."""
     out = Path(out_dir)
     findings = reportable_findings(data)
     now = _utc_now()
     sarif_path = out / "findings.sarif"
     junit_path = out / "junit.xml"
+    issues_path = out / "issues.json"
     atomic_write(sarif_path, json.dumps(build_sarif(findings, now=now), indent=2) + "\n")
     atomic_write(junit_path, build_junit(findings, now=now).decode("utf-8") + "\n")
-    return {"sarif": str(sarif_path), "junit": str(junit_path), "count": len(findings)}
+    atomic_write(issues_path, json.dumps(build_issues(findings, now=now), indent=2) + "\n")
+    res = {"sarif": str(sarif_path), "junit": str(junit_path), "issues": str(issues_path),
+           "count": len(findings)}
+    if scan_diff is not None:
+        rollup_path = out / "retest_rollup.json"
+        atomic_write(rollup_path,
+                     json.dumps(retest_rollup(scan_diff, findings, now=now), indent=2) + "\n")
+        res["retest_rollup"] = str(rollup_path)
+    return res
 
 
 def _resolve_input(args) -> Path | None:
@@ -366,6 +626,39 @@ def selftest() -> None:
     empty_junit = ET.fromstring(build_junit([], now="2026-01-01T00:00:00Z"))
     assert empty_junit.find("testsuite").get("tests") == "0"
 
+    # issues.json: one remediation ticket per reportable finding, with github + jira projections.
+    issues = build_issues(reportable_findings(arr), now="2026-01-01T00:00:00Z")
+    assert issues["count"] == 2 and len(issues["issues"]) == 2
+    by_id = {i["finding_id"]: i for i in issues["issues"]}
+    xss = by_id["RS-2026-001"]
+    assert xss["title"] == "[High] Reflected XSS in search" and xss["priority"] == "P2"
+    assert xss["jira"]["fields"]["priority"]["name"] == "High"
+    assert xss["github"]["title"] == xss["title"] and "security" in xss["github"]["labels"]
+    assert xss["component"] == "app.acme.com" and "cwe-79" in xss["labels"]
+    assert xss["status"] == "open"                    # no remediation_tracking -> default open
+    assert "Remediation" in xss["body"] and "Reproduction" in xss["body"]
+
+    # remediation_tracking (optional) flows into the ticket + the jira duedate/assignee.
+    tracked = dict(accepted, id="RS-2026-009",
+                   remediation_tracking={"sla": "7d", "due": "2026-01-10", "status": "in-progress",
+                                         "assignee": "appsec"})
+    ti = build_issue(tracked)
+    assert ti["status"] == "in-progress" and ti["due"] == "2026-01-10" and ti["sla"] == "7d"
+    assert ti["jira"]["fields"]["duedate"] == "2026-01-10"
+    assert ti["github"]["assignees"] == ["appsec"]
+
+    # retest rollup: consumes a scan_diff summary + folds in remediation_tracking; flags overdue.
+    diff = {"summary": {"new": 1, "fixed": 2, "unchanged": 3, "severity_changed": 0, "net_delta": -1}}
+    overdue_f = dict(accepted, id="RS-2026-020",
+                     remediation_tracking={"due": "2025-12-31", "status": "open"})
+    fixed_f = dict(blocked, id="RS-2026-021",
+                   remediation_tracking={"due": "2025-12-31", "status": "fixed"})   # closed -> not overdue
+    roll = retest_rollup(diff, [overdue_f, fixed_f], now="2026-01-15T00:00:00Z")
+    assert roll["delta"]["fixed"] == 2 and roll["delta"]["net_delta"] == -1
+    assert roll["tracked"] == 2 and roll["untracked"] == 0
+    assert roll["status_counts"] == {"open": 1, "fixed": 1}
+    assert [o["finding_id"] for o in roll["overdue"]] == ["RS-2026-020"]            # fixed one excluded
+
     print("export_formats selftest: OK")
 
 
@@ -375,11 +668,13 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         pass
     ap = argparse.ArgumentParser(
-        description="Export an engagement's consolidated findings to SARIF 2.1.0 + JUnit XML.")
+        description="Export an engagement's consolidated findings to SARIF 2.1.0 + JUnit XML + issues.json.")
     ap.add_argument("--input", help="path to findings_consolidated.json")
     ap.add_argument("--engagement", help="engagement dir (reads report/findings_consolidated.json)")
-    ap.add_argument("--out-dir", help="output dir for findings.sarif + junit.xml "
+    ap.add_argument("--out-dir", help="output dir for findings.sarif + junit.xml + issues.json "
                                       "(default: <input dir>/exports or <engagement>/report/exports)")
+    ap.add_argument("--scan-diff", dest="scan_diff",
+                    help="a scan_diff.py report (scan_diff.schema.json); also writes retest_rollup.json")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args()
@@ -407,13 +702,30 @@ def main() -> int:
     else:
         out_dir = src.parent / "exports"
 
-    res = write_exports(data, out_dir)
+    scan_diff = None
+    if args.scan_diff:
+        sd_path = Path(args.scan_diff)
+        if not sd_path.is_file():
+            print(json.dumps({"error": f"scan-diff not found: {sd_path}"}) if args.as_json
+                  else f"[!] scan-diff not found: {sd_path}")
+            return 2
+        try:
+            scan_diff = json.loads(sd_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            print(json.dumps({"error": f"scan-diff unreadable: {e}"}) if args.as_json
+                  else f"[!] scan-diff unreadable: {e}")
+            return 2
+
+    res = write_exports(data, out_dir, scan_diff=scan_diff)
     if args.as_json:
         print(json.dumps(res, indent=2))
     else:
         print(f"# Export formats -- {res['count']} finding(s)")
         print(f"  SARIF 2.1.0 -> {res['sarif']}")
         print(f"  JUnit XML   -> {res['junit']}")
+        print(f"  Issues JSON -> {res['issues']}")
+        if res.get("retest_rollup"):
+            print(f"  Retest roll -> {res['retest_rollup']}")
     return 0
 
 
