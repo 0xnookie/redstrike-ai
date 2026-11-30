@@ -151,7 +151,7 @@ export function FleetPanel() {
       />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Kpi label="Global budget" value={`$${(snap?.global_budget ?? Number(budget) || 0).toFixed(0)}`}
+        <Kpi label="Global budget" value={`$${(snap?.global_budget ?? (Number(budget) || 0)).toFixed(0)}`}
           icon={<Layers size={16} />} note={`${snap?.max_concurrency ?? concurrency} at once`} />
         <Kpi label="Per-run rps cap" value={snap?.per_run_rps_cap ?? "—"} icon={<Gauge size={16} />}
           note={snap?.global_rps ? `global ${snap.global_rps} rps split` : "per-run scope rps"} />
