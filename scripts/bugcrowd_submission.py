@@ -263,6 +263,148 @@ def is_reportable(finding: dict) -> bool:
 
 
 # ====================================================================================================
+# READ-ONLY de-dup oracle: consult operator-provided disclosed-report precedent
+# ----------------------------------------------------------------------------------------------------
+# Today de-dup runs only against INTERNAL finding status. A bug may already be publicly DISCLOSED on the
+# program (a duplicate that internal status can't see). program_intel.py writes a local read-only
+# precedent artifact (precedent.json, or program_scope.json's disclosed_reports) from the program's
+# public disclosed reports; this consults it as an ADVISORY oracle and flags a would-be submission that
+# looks like a known-disclosed duplicate. It is purely read-only: the FETCH happens outside the engine
+# (operator-run program_intel), and nothing here ever submits. A flag is advisory — the operator decides.
+# ====================================================================================================
+import json as _json  # module-local alias so the oracle readers don't depend on _load_findings's import
+
+# CWE -> canonical vuln-class (the precedent oracle's coarse class key; mirrors the de-dup intent).
+_CWE_CLASS = {
+    "CWE-79": "xss", "CWE-89": "sqli", "CWE-78": "rce", "CWE-94": "rce", "CWE-77": "rce",
+    "CWE-639": "idor", "CWE-566": "idor", "CWE-918": "ssrf", "CWE-352": "csrf", "CWE-611": "xxe",
+    "CWE-22": "path_traversal", "CWE-98": "lfi", "CWE-1336": "ssti", "CWE-287": "auth_bypass",
+    "CWE-863": "authz", "CWE-284": "authz", "CWE-200": "info_disclosure", "CWE-601": "open_redirect",
+    "CWE-502": "deserialization", "CWE-1321": "prototype_pollution", "CWE-384": "session",
+}
+# keyword patterns -> canonical class (applied to a reviewer-class name, a title, or a disclosed weakness).
+_CLASS_PATTERNS = (
+    ("xss", ("xss", "cross-site scripting", "cross site scripting")),
+    ("sqli", ("sql injection", "sqli")),
+    ("rce", ("rce", "remote code execution", "command injection", "code execution")),
+    ("idor", ("idor", "insecure direct object", "bola", "broken object level", "object level authorization")),
+    ("ssrf", ("ssrf", "server-side request forgery", "server side request forgery")),
+    ("csrf", ("csrf", "cross-site request forgery", "cross site request forgery")),
+    ("xxe", ("xxe", "xml external entity")),
+    ("path_traversal", ("path traversal", "directory traversal")),
+    ("lfi", ("lfi", "local file inclusion", "file inclusion")),
+    ("ssti", ("ssti", "template injection")),
+    ("open_redirect", ("open redirect",)),
+    ("deserialization", ("deserialization", "deserialisation")),
+    ("prototype_pollution", ("prototype pollution",)),
+    ("auth_bypass", ("auth bypass", "authentication bypass", "2fa bypass", "mfa bypass")),
+    ("authz", ("privilege escalation", "bfla", "function level authorization", "broken access control")),
+    ("info_disclosure", ("information disclosure", "sensitive data exposure", "info leak",
+                         "data exposure")),
+    ("subdomain_takeover", ("subdomain takeover",)),
+    ("cors", ("cors misconfig", "cross-origin resource sharing")),
+    ("open_redirect", ("open redirection",)),
+)
+_STOP_TOKENS = frozenset((
+    "the", "and", "for", "via", "with", "from", "that", "this", "when", "into", "using", "stored",
+    "reflected", "blind", "vulnerability", "vuln", "issue", "bug", "report", "allows", "attacker",
+    "user", "users", "page", "http", "https", "www", "com", "org", "net",
+))
+
+
+def _canon_class(*texts) -> set:
+    """Map free text (a reviewer class, a title, a disclosed weakness) to a set of canonical classes."""
+    blob = " ".join(str(t or "").lower() for t in texts)
+    hits = set()
+    for cls, needles in _CLASS_PATTERNS:
+        if any(n in blob for n in needles):
+            hits.add(cls)
+    return hits
+
+
+def _finding_classes(finding: dict) -> set:
+    cwe = str((finding.get("category") or {}).get("cwe") or "").upper()
+    classes = set()
+    if cwe in _CWE_CLASS:
+        classes.add(_CWE_CLASS[cwe])
+    reviewer = str(((finding.get("review") or {}).get("reviewer")) or "")
+    if reviewer.endswith("-verify"):
+        reviewer = reviewer[: -len("-verify")]
+    classes |= _canon_class(reviewer, finding.get("title"), (finding.get("category") or {}).get("owasp"))
+    return classes
+
+
+def _report_classes(report: dict) -> set:
+    return _canon_class(report.get("weakness"), report.get("title"))
+
+
+_TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
+
+
+def _title_tokens(s) -> set:
+    return {w for w in _TOKEN_RE.findall(str(s or "").lower()) if w not in _STOP_TOKENS}
+
+
+def load_precedent(engagement_dir=None, *, precedent_path=None, program_scope_path=None) -> list:
+    """Load the read-only disclosed-report precedent list from a local artifact. Search order:
+    an explicit precedent_path, then <eng>/precedent.json, then <eng>/program_scope.json's
+    `disclosed_reports`. Returns [] when none is present (the feature is simply inert then).
+    READ-ONLY: this only reads a local file written by the operator-run program_intel feeder."""
+    eng = Path(engagement_dir) if engagement_dir else None
+    candidates = []
+    if precedent_path:
+        candidates.append(("precedent", Path(precedent_path)))
+    if eng:
+        candidates.append(("precedent", eng / "precedent.json"))
+        candidates.append(("program_scope", eng / "program_scope.json"))
+    if program_scope_path:
+        candidates.append(("program_scope", Path(program_scope_path)))
+    for kind, p in candidates:
+        if not p or not p.is_file():
+            continue
+        try:
+            data = _json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        rows = data.get("disclosed_reports") if isinstance(data, dict) else None
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict)]
+    return []
+
+
+def precedent_matches(finding: dict, disclosed_reports: list) -> list:
+    """Return the disclosed reports that look like a precedent/duplicate of `finding`. CONSERVATIVE +
+    advisory: requires a shared canonical vuln-class AND (a shared host OR a shared significant title
+    term), so an unrelated report is not flagged. Never asserts a duplicate — it's a 'check this' signal.
+    """
+    fcls = _finding_classes(finding)
+    if not fcls:
+        return []
+    ftok = _title_tokens(finding.get("title"))
+    fhost = _host_of(finding.get("asset", ""))
+    out = []
+    for r in disclosed_reports or []:
+        rcls = _report_classes(r)
+        shared_cls = fcls & rcls
+        if not shared_cls:
+            continue
+        rtok = _title_tokens(r.get("title"))
+        shared_terms = ftok & rtok
+        host_hit = bool(fhost) and (fhost in str(r.get("url", "")).lower()
+                                    or fhost in str(r.get("title", "")).lower())
+        if shared_terms or host_hit:
+            out.append({
+                "title": str(r.get("title", "") or ""),
+                "url": str(r.get("url", "") or ""),
+                "weakness": str(r.get("weakness", "") or ""),
+                "state": str(r.get("state", "") or ""),
+                "class": sorted(shared_cls),
+                "shared_terms": sorted(shared_terms),
+            })
+    return out
+
+
+# ====================================================================================================
 # secret redaction (defense-in-depth; the primary guarantee is evidence-by-path)
 # ====================================================================================================
 # `Bearer <token>` / an Authorization value -> mask the credential, keep the label.
@@ -446,8 +588,12 @@ def _severity_headline(finding: dict, platform: str, vrt_info) -> str:
     return head
 
 
-def render_submission(finding: dict, program: dict, platform: str, vrt_info) -> str:
-    """Render one form-structured, paste-ready submission markdown for the given platform."""
+def render_submission(finding: dict, program: dict, platform: str, vrt_info, precedent=None) -> str:
+    """Render one form-structured, paste-ready submission markdown for the given platform.
+
+    `precedent` is an optional list of disclosed-report matches (the read-only de-dup oracle); when
+    non-empty, a loud ADVISORY callout is prepended so the operator verifies non-duplicate before
+    sending. It never blocks or submits — the human decides."""
     fid = str(finding.get("id") or "RS-UNKNOWN")
     title = redact(str(finding.get("title") or "(untitled finding)")).strip()
     asset = str(finding.get("asset") or "").strip()
@@ -467,6 +613,17 @@ def render_submission(finding: dict, program: dict, platform: str, vrt_info) -> 
     out.append(f"> Paste-ready {platform_label} submission for `{fid}`. Generated from "
                f"`report/findings_consolidated.json`; a human reviews + sends it.")
     out.append("")
+    if precedent:
+        out.append(f"> **POSSIBLE DUPLICATE ({len(precedent)}) — verify before sending.** This finding "
+                   "matches already-disclosed report(s) on the program:")
+        for m in precedent:
+            ref = f"[{m.get('title') or 'disclosed report'}]({m['url']})" if m.get("url") \
+                else (m.get("title") or "disclosed report")
+            cls = ", ".join(m.get("class") or [])
+            out.append(f">   - {ref}" + (f"  _(class: {cls})_" if cls else ""))
+        out.append("> Confirm it is genuinely NEW / non-duplicate per the program's dedup policy before "
+                   "you submit.")
+        out.append("")
     out.append("## Submission form")
     out.append("")
     out.append(f"- **Program:** {prog_line}")
@@ -524,13 +681,20 @@ def _load_findings(findings_path) -> list:
     return extract_findings(json.loads(p.read_text(encoding="utf-8")))
 
 
-def generate(engagement_dir=None, *, findings_path=None, scope_path=None, out_dir=None, vrt=None) -> dict:
+def generate(engagement_dir=None, *, findings_path=None, scope_path=None, out_dir=None, vrt=None,
+             precedent_path=None, skip_precedent_dupes=False) -> dict:
     """Emit the submissions/ set for a program-flagged engagement.
 
     Returns a result dict:
-        {platform, program, written:[{id,path}], refused:[{id,reason}], skipped_scope:[id],
+        {platform, program, written:[{id,path,vrt,precedent}], refused:[{id,reason}], skipped_scope:[id],
+         precedent_flagged:[{id,matches}], skipped_precedent:[id], precedent_count:int,
          skipped_total:int, is_program:bool}
     No-op (is_program False, nothing written) for a non-program engagement.
+
+    READ-ONLY de-dup: a local precedent artifact (precedent.json / program_scope.json disclosed_reports,
+    written by the operator-run program_intel feeder) is consulted as an advisory oracle. A matched
+    finding is ANNOTATED with a 'possible duplicate' callout; with `skip_precedent_dupes` it is skipped
+    instead. Nothing here ever submits or writes to a platform.
     """
     eng = Path(engagement_dir) if engagement_dir else None
     scope_p = Path(scope_path) if scope_path else (eng / "scope.yaml" if eng else None)
@@ -542,11 +706,14 @@ def generate(engagement_dir=None, *, findings_path=None, scope_path=None, out_di
     program = program_of(scope)
     platform = platform_of(program)
     result = {"platform": platform, "program": program, "written": [], "refused": [],
-              "skipped_scope": [], "skipped_total": 0, "is_program": bool(platform)}
+              "skipped_scope": [], "precedent_flagged": [], "skipped_precedent": [],
+              "precedent_count": 0, "skipped_total": 0, "is_program": bool(platform)}
     if not platform:
         return result  # ordinary pentest -> no-op, byte-identical to before
 
     vrt = vrt or _require_vrt()
+    precedent = load_precedent(eng, precedent_path=precedent_path)
+    result["precedent_count"] = len(precedent)
     findings = _load_findings(findings_p) if findings_p else []
     reportable = [f for f in findings if is_reportable(f)]
     result["skipped_total"] = len(findings) - len(reportable)
@@ -561,11 +728,18 @@ def generate(engagement_dir=None, *, findings_path=None, scope_path=None, out_di
         except _Refused as r:
             result["refused"].append({"id": fid, "reason": str(r)})
             continue
-        md = render_submission(finding, program, platform, vrt_info)
+        matches = precedent_matches(finding, precedent) if precedent else []
+        if matches:
+            result["precedent_flagged"].append({"id": fid, "matches": matches})
+            if skip_precedent_dupes:
+                result["skipped_precedent"].append(fid)
+                continue
+        md = render_submission(finding, program, platform, vrt_info, precedent=matches)
         target = submissions_dir / f"{fid}.md"
         atomic_write(target, md)
         result["written"].append({"id": fid, "path": str(target),
-                                  "vrt": (vrt_info or {}).get("path")})
+                                  "vrt": (vrt_info or {}).get("path"),
+                                  "precedent": bool(matches)})
     return result
 
 
@@ -579,15 +753,26 @@ def _print_report(result: dict, quiet: bool = False) -> None:
     for w in result["written"]:
         if not quiet:
             print(f"  WROTE  {w['id']} -> {w['path']}"
-                  + (f"  [VRT {w['vrt']}]" if w.get("vrt") else ""))
+                  + (f"  [VRT {w['vrt']}]" if w.get("vrt") else "")
+                  + ("  [POSSIBLE DUP]" if w.get("precedent") else ""))
     for s in result["skipped_scope"]:
         if not quiet:
             print(f"  SKIP   {s} -- asset out of program scope")
+    for s in result.get("skipped_precedent", []):
+        if not quiet:
+            print(f"  SKIP   {s} -- matches a disclosed-report precedent (--skip-precedent-dupes)")
+    for f in result.get("precedent_flagged", []):
+        titles = "; ".join(m.get("title", "") for m in f.get("matches", []))[:120]
+        print(f"  DUP?   {f['id']} -- possible duplicate of disclosed report(s): {titles}", file=sys.stderr)
     for r in result["refused"]:
         print(f"  REFUSED {r['id']} -- {r['reason']}", file=sys.stderr)
     if not quiet:
+        extra = ""
+        if result.get("precedent_count"):
+            extra = (f", {len(result.get('precedent_flagged', []))} possible-dup vs "
+                     f"{result['precedent_count']} precedent(s)")
         print(f"bugcrowd_submission[{plat}]: {len(result['written'])} written, "
-              f"{len(result['refused'])} refused, {len(result['skipped_scope'])} out-of-scope.")
+              f"{len(result['refused'])} refused, {len(result['skipped_scope'])} out-of-scope{extra}.")
 
 
 # ====================================================================================================
@@ -695,6 +880,11 @@ def main(argv=None) -> int:
     ap.add_argument("--findings", help="override path to findings_consolidated.json")
     ap.add_argument("--scope", help="override path to scope.yaml")
     ap.add_argument("--out-dir", help="override the submissions/ output dir")
+    ap.add_argument("--precedent", help="override path to the read-only disclosed-report precedent "
+                                        "(default: <eng>/precedent.json, then program_scope.json)")
+    ap.add_argument("--skip-precedent-dupes", action="store_true",
+                    help="do NOT write a submission for a finding that matches a disclosed-report "
+                         "precedent (default: write it with a 'possible duplicate' callout)")
     ap.add_argument("--quiet", action="store_true", help="only print refusals (to stderr)")
     ap.add_argument("--selftest", action="store_true", help="run the deterministic in-process self-test")
     args = ap.parse_args(argv)
@@ -706,7 +896,8 @@ def main(argv=None) -> int:
 
     try:
         result = generate(args.engagement, findings_path=args.findings, scope_path=args.scope,
-                          out_dir=args.out_dir)
+                          out_dir=args.out_dir, precedent_path=args.precedent,
+                          skip_precedent_dupes=args.skip_precedent_dupes)
     except RuntimeError as e:  # vrt core not landed yet
         print(f"bugcrowd_submission: {e}", file=sys.stderr)
         return 2

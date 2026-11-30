@@ -326,6 +326,86 @@ class GenerateEndToEnd(unittest.TestCase):
             self.assertNotIn("eyJsecretAAA.BBB.CCC", md)
 
 
+def _write_precedent(eng, reports):
+    (eng / "precedent.json").write_text(
+        json.dumps({"version": 1, "platform": "bugcrowd", "handle": "acme",
+                    "disclosed_reports": reports}), encoding="utf-8")
+
+
+class PrecedentOracle(unittest.TestCase):
+    """The READ-ONLY disclosed-report de-dup oracle. It only READS a local artifact; never submits."""
+
+    def setUp(self):
+        self.vrt = FakeVrt()
+
+    def test_canonical_class_from_cwe_and_weakness(self):
+        self.assertEqual(bs._finding_classes(F(cwe="CWE-79")), {"xss"})
+        self.assertIn("idor", bs._report_classes({"weakness": "IDOR", "title": "IDOR on invoices"}))
+
+    def test_match_requires_class_and_overlap(self):
+        finding = F(cwe="CWE-79", asset="https://app.example.com/profile")
+        finding["title"] = "Stored XSS in profile page"
+        # same class (xss) + shared title term ('profile') -> match
+        hit = bs.precedent_matches(finding, [{"title": "Stored XSS in profile", "weakness": "XSS",
+                                              "url": "https://h1/reports/1"}])
+        self.assertEqual(len(hit), 1)
+        self.assertIn("xss", hit[0]["class"])
+        # a DIFFERENT class (sqli) must NOT match even with term overlap
+        self.assertEqual(
+            bs.precedent_matches(finding, [{"title": "SQL injection in profile", "weakness": "SQLi"}]), [])
+
+    def test_no_precedent_file_is_inert(self):
+        self.assertEqual(bs.load_precedent(None), [])
+        with tempfile.TemporaryDirectory() as td:
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [F("RS-2026-001")])
+            res = bs.generate(eng, vrt=self.vrt)
+            self.assertEqual(res["precedent_count"], 0)
+            self.assertEqual(res["precedent_flagged"], [])
+
+    def test_generate_annotates_possible_duplicate(self):
+        with tempfile.TemporaryDirectory() as td:
+            f = F("RS-2026-001", asset="https://app.example.com/profile")
+            f["title"] = "Stored XSS in profile avatar"
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [f])
+            _write_precedent(eng, [{"title": "Stored XSS via profile avatar upload", "weakness": "XSS",
+                                    "url": "https://bugcrowd.com/acme/reports/7"}])
+            res = bs.generate(eng, vrt=self.vrt)
+            self.assertEqual([x["id"] for x in res["precedent_flagged"]], ["RS-2026-001"])
+            self.assertEqual([w["id"] for w in res["written"]], ["RS-2026-001"])  # still written
+            md = (eng / "submissions" / "RS-2026-001.md").read_text(encoding="utf-8")
+            self.assertIn("POSSIBLE DUPLICATE", md)
+            self.assertIn("reports/7", md)
+
+    def test_skip_precedent_dupes_does_not_write(self):
+        with tempfile.TemporaryDirectory() as td:
+            f = F("RS-2026-001", asset="https://app.example.com/profile")
+            f["title"] = "Stored XSS in profile"
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [f])
+            _write_precedent(eng, [{"title": "Stored XSS in profile", "weakness": "XSS"}])
+            res = bs.generate(eng, vrt=self.vrt, skip_precedent_dupes=True)
+            self.assertEqual(res["written"], [])
+            self.assertEqual(res["skipped_precedent"], ["RS-2026-001"])
+            self.assertFalse((eng / "submissions" / "RS-2026-001.md").exists())
+
+    def test_reads_program_scope_disclosed_reports_fallback(self):
+        # no precedent.json -> load_precedent falls back to program_scope.json's disclosed_reports.
+        with tempfile.TemporaryDirectory() as td:
+            f = F("RS-2026-001", asset="https://app.example.com/profile")  # CWE-79 resolves on FakeVrt
+            f["title"] = "Stored XSS in profile settings"
+            eng = _mk_engagement(td, SCOPE_BUGCROWD, [f])
+            (eng / "program_scope.json").write_text(json.dumps(
+                {"disclosed_reports": [{"title": "Stored XSS in profile", "weakness": "XSS"}]}),
+                encoding="utf-8")
+            res = bs.generate(eng, vrt=self.vrt)
+            self.assertEqual([x["id"] for x in res["precedent_flagged"]], ["RS-2026-001"])
+
+    def test_never_submit_no_outbound_write_in_source(self):
+        src = (SCRIPTS / "bugcrowd_submission.py").read_text(encoding="utf-8")
+        for bad in ("requests.post", "urlopen", "http.client", "def submit", "smtplib",
+                    "socket.socket"):
+            self.assertNotIn(bad, src, f"submission generator must not contain {bad!r}")
+
+
 class GuardAndCli(unittest.TestCase):
     def test_require_vrt_raises_when_core_absent(self):
         with mock.patch.object(bs, "vrt_core", None):
