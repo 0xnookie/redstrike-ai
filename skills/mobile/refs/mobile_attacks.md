@@ -333,3 +333,67 @@ Every secret → fingerprint (`sha256(secret)[:8]`), validate impact out-of-band
 | PLATFORM (app-link) | scheme/AASA/assetlinks verification gap | one deeplink reaches a sensitive handler |
 | CODE-2 | hardcoded secrets in smali/native/resources | one secret fingerprinted, impact OOB |
 | RESILIENCE-1..4 | root/JB detection, anti-hook, anti-debug | hook the check → bypassed (defence-in-depth; rate honestly) |
+
+---
+
+## Extended arsenal — APK / IPA acquisition (get the AUTHORIZED build, verify it's the real one)  (MASVS-CODE)
+Before any static/dynamic pass you need the exact in-scope build — and proof it is the target's, not a
+repackaged mirror. Acquire from the authorized device/account; pin + record the version.
+
+### Android (.apk / split APKs)
+```
+# From a test device that has the app installed (the ground-truth build):
+adb shell pm path <pkg>                 # -> base.apk AND split_config.*.apk (density/lang/abi splits)
+adb pull /data/app/.../base.apk .       # pull EVERY path printed — a split-APK app is incomplete without them
+# Merge splits into one analyzable APK (jadx/apktool want a single file):
+#   APKEditor merge -i <dir-of-splits> -o merged.apk     (or APKLab / apkeep's merge)
+# Store mirror (authorized, to pin a specific version):
+apkeep -a <pkg> -d google-play -e <email> .    # or -d apk-pure ; grab the version-in-scope
+```
+- **Verify it's the TARGET's build, not a trojaned clone:** compare the signing cert to the target's known one.
+```
+apksigner verify --print-certs merged.apk | grep -i sha-256     # signer cert sha256 — must match the target
+aapt dump badging merged.apk | grep -E 'versionCode|versionName'  # pin + record the version
+```
+
+### iOS (.ipa — FairPlay-encrypted; must decrypt on a jailbroken TEST device)
+```
+# App Store IPAs are FairPlay-encrypted — static tools see ciphertext. Decrypt from memory on the TEST device:
+frida-ios-dump -u <appname>        # or: bagbak <bundle-id>   -> a decrypted .ipa you can class-dump/strings
+# Download the (still-encrypted) IPA with an Apple ID that OWNS the app, then decrypt on-device:
+ipatool download -b <bundle-id>    # requires the app purchased/available to that Apple ID
+otool -l <App.app>/<App> | grep -A5 LC_ENCRYPTION_INFO   # cryptid 0 after a correct on-device decrypt
+```
+- **Verify bundle + team:** `codesign -dv --verbose=4 <App.app>` → `Identifier` (bundle id) + `TeamIdentifier`
+  must match the target; record `CFBundleShortVersionString` + `CFBundleVersion`.
+- Never analyze/report against a mirror whose signer/team you could NOT confirm is the target's — a repackaged
+  clone yields findings that are not the client's app. Keep the acquired binary off shared artifacts.
+
+---
+
+## Extended arsenal — Firebase / GCP backend deltas (the app is a thin client over the cloud)  (MASVS-NETWORK/STORAGE)
+A mobile app frequently fronts a Firebase/GCP backend, and the embedded config is the key to it. The config is
+NOT a secret by itself (the `apiKey` is a project identifier) — the finding is the SERVER-SIDE security rules /
+open services it unlocks. Extract the config, then test each service UNAUTHENTICATED + as a self-registered TEST
+user; the cloud-side exploitation hands to the `cloud` skill — this ref covers extraction + the benign reach test.
+
+```
+# Extract the Firebase config from the build:
+#   Android: assets/ or res -> google-services.json   (projectId, apiKey, databaseURL, storageBucket, applicationId)
+#   iOS:     GoogleService-Info.plist                 (PROJECT_ID, API_KEY, DATABASE_URL, STORAGE_BUCKET)
+grep -rEi 'firebaseio|appspot|identitytoolkit|googleapis|apiKey|projectId' app_jadx/ app_apktool/ <App.app>/
+```
+| Service | Benign reach test (read-only / TEST) | What a hit means |
+|---|---|---|
+| Realtime DB | `curl -s 'https://<projectId>.firebaseio.com/.json'` (and `/<path>.json`) | `read:true` rules → DB readable unauth (read ONE node, redact) |
+| Firestore | REST `documents` list with the `apiKey` | open security rules → cross-tenant/unauth reads |
+| Cloud Storage | list `https://firebasestorage.googleapis.com/v0/b/<bucket>/o` | public bucket / open rules → object listing |
+| Firebase Auth | `identitytoolkit … :signUp?key=<apiKey>` / anonymous sign-in | open self-signup / anon auth → get a TEST session to probe further |
+| Email enumeration | `identitytoolkit … :createAuthUri` / `:lookup` | account existence oracle |
+| Remote Config | the Remote Config REST fetch with the app identity | leaked feature flags / embedded config/secrets |
+| FCM server key | hardcoded legacy server key in the build | push to any app device (CATALOGUE — do not spam; approval-gated) |
+
+- **Operational delta vs a pure web target:** the app points you at the project; the real attack surface is the
+  Firebase/GCP project's **security rules** and **open services**, reachable with the embedded config from
+  anywhere — not just through the app UI. Confirm one benign unauth read (redacted), then **route the cloud-side
+  exploitation to the `cloud` skill** (GCP/Firebase), de-duped. TEST project data only; never dump a store.

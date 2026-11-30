@@ -18,6 +18,13 @@ It is the inverse of a per-skill gauntlet: that one stops false **positives**; t
 - circular evidence — the "proof" just restates the claim in other words.
 - querying a CVE database / diffing patch versions as a substitute for actually triggering it.
 - a scanner line with no corroborating request/response you can reproduce.
+- a **validation-shaped 400/422 read as an auth bypass** — a malformed/injection body that errors out before
+  the auth check looks like "auth never ran", but it is the SANITISER rejecting input. **Disprove by layer
+  ordering:** re-send a minimal WELL-FORMED body — a `401`/`403` then proves auth sits BEHIND the sanitiser
+  (not bypassed). Only a well-formed request reaching a protected state without valid auth is the finding.
+- a **delivered request read as a landed exploit** — a sent POST / a `200`/`302` is DELIVERY, not EFFECT.
+  Follow redirects and confirm the VICTIM-SIDE final state (rendered DOM / stored record on re-read / the
+  second identity's view) before calling it confirmed.
 
 ## Before you call a high-prior surface clean — exhaust the ladder
 0 findings on a surface recon flagged as a real candidate is a **shallow clear**, not safety, until the
