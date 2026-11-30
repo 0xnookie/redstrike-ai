@@ -58,7 +58,7 @@ Produce the in-scope live-host + service inventory. DONE = `checklist.md` `- [x]
     truth for reachability (`proxy.md` §8 — a proxy can mis-report an unreachable host as live).
 5. Port/service scan (scoped, rate-limited; fast sweep → service detail) · `naabu`/`masscan`/`rustscan` (fallback `nmap`) → `nmap -sV` · `hosts.json`
 5b. **Local/container discovery** (target is localhost or a local container) — `docker ps` + `docker inspect` for bind-mounts (→ source location, enabling the white-box `source-audit`) and container-internal services (DB/cache/mail/search a host port scan can't see) · `docker` · `host_discovery.json`
-6. Consolidate host map + **emit the tech signal** (`tech:wordpress`/`tech:nextjs`/`tech:shopware`, …) from the host tech fingerprint so the matching framework agent routes; flag a dev-image marker (`X-Debug-Token`/dockware/`*-dev`) for `exposed-surface` · synth · `host_discovery.json`
+6. Consolidate host map + **emit the tech signal** (`tech:wordpress`/`tech:nextjs`/`tech:shopware`/`tech:sharepoint`/`tech:aspnet`/`tech:springboot`, …) from the host tech fingerprint so the matching framework agent routes; flag a dev-image marker (`X-Debug-Token`/dockware/`*-dev`) for `exposed-surface` · synth · `host_discovery.json`
 6b. **Capture the T0 state-change fingerprint** — write a `fingerprint` block per live host into `host_discovery.json`
     (`host_discovery.schema.json` → `fingerprint`): `captured_at`, root `status`, `server`/tech banners, the WAF/CDN
     identity, the security-header set, a TLS/cert summary, and a stable **signature (a sha256 hash, not the raw

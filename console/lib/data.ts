@@ -88,6 +88,10 @@ export const agentRoster: Agent[] = [
   A("wordpress", "WordPress", "Web", "Tier-2", "Core/plugin/theme/xmlrpc/REST version-matched CVE + misconfig."),
   A("nextjs", "Next.js", "Web", "Tier-2", "Middleware CVE / image-optimizer SSRF / RSC cache / source maps."),
   A("shopware", "Shopware", "Web", "Tier-2", "Dev-tool/spec/OAuth exposure + version-matched CVE."),
+  A("sharepoint", "SharePoint", "Web", "Tier-2", "ToolShell/Picker deserialization class + legacy SOAP/RPC + EoL farm."),
+  A("aspnet", "ASP.NET", "Web", "Tier-2", "ViewState/machineKey + trace.axd/elmah.axd + WCF + Telerik UI CVEs."),
+  A("springboot", "Spring Boot", "Web", "Tier-2", "Actuator/heapdump exposure + SpEL/Spring4Shell + H2 console."),
+  A("grpc", "gRPC", "Web", "Tier-2", "Reflection enum + metadata edge-trust bypass + transcoding gateway."),
   A("edge-appliance", "Edge appliance", "Web", "Tier-2", "vCenter / enterprise-VPN fingerprint → version-matched pre-auth CVE, benign (detection-first)."),
 
   // Enterprise Identity (IdP) — external / cloud-tenant (feeder: idp-context)
