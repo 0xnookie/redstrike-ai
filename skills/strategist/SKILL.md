@@ -202,9 +202,36 @@ because the session never came back, it surfaces as a normal `pending`/shallow-c
 previously-deferred dependent classes return to normal priority. (Symmetrically, a session that dies
 mid-run re-triggers the front-load on the next re-rank.)
 
+## Per-host ordering (host-ranking — ORDER + DEPTH-BUDGET only)
+The class ranking answers "which class first"; the **host dimension** answers the orthogonal "which host
+first/deepest" — so a multi-host engagement spends its earliest budget on the richest hosts and only
+*samples* the long tail, instead of pouring every wave onto the first host while a dozen subdomains go
+untouched (or, worse, firing every concurrent shard at one host a WAF is already throttling).
+
+**The input (read-only).** `coverage.py --host-plan` writes `<engagement>/host_plan.json`: a ranked host
+list, each `{host, rank, surface_count, blocked, tier}` with `tier ∈ {deep, standard, sample}` — the
+richest hosts (most `surface_ledger.json` elements) are `deep`, transport-**blocked** hosts (from the latest
+`runtime/diagnostics.json` transport health) and zero-surface hosts are `sample`, the rest `standard`. Read
+it exactly like the ledgers: a read-only ranking input.
+
+**The ordering rule.** When a `host_plan.json` exists, bias the hunt so the `deep` hosts are worked first and
+deepest and the `sample`/`blocked` hosts get **floor coverage only** this early — and, in the concurrent
+pool, the deep hosts are **sliced across shards** (`runloop.host_focus_clause`) so N shards don't all pile
+onto host #1. A blocked host demoted to `sample` is an **ADAPT-TIMING** reaction to the live transport block
+(don't pour depth into a WAF wall right now), not a coverage decision.
+
+**This is ORDER + DEPTH-BUDGET ONLY — it honors the ABSOLUTE INVARIANT exactly like the class ranking.**
+Every in-scope host is still **listed** in the plan and still owes its **FULL class coverage**; `sample`
+means *floor* coverage (the deterministic recall floor is untouched), never a skip. `host_plan.json` writes
+**no ledger** — `coverage.py` stays the sole ledger owner — so a host under-ranked or marked `sample` is
+still routed and still caught by the coverage + recall gates if it is left under-hunted. A bad host plan can
+only waste budget on ordering, never cause a silent miss.
+
 ## Tools
 - File I/O + JSON only (no network, no target traffic).
 - `scripts/escalation.py` — READ-ONLY, to read each class's ladder floor so a depth budget can't fall below it.
+- `scripts/coverage.py --host-plan` (optional, READ-ONLY input) — writes/refreshes `host_plan.json`, the
+  ranked HOST dimension you consult for per-host ordering (above). It writes NO ledger and never skips a host.
 
 ## Inputs
 - `coverage_ledger.json` (routed classes), `surface_ledger.json` (surface breadth), the `*_context.json`

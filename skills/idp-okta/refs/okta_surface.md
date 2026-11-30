@@ -65,3 +65,53 @@ trust = an attacker who controls or can forge assertions from a trusted IdP auth
 ## Output → `findings.json`
 Tenant-level Okta identity-fabric weaknesses, each benignly confirmed (org + misconfig signal), CVSS via
 `scripts/cvss.py` tempered by what was demonstrated, `potential_severity` when signal-only, secrets redacted.
+
+## 7. SCIM provisioning abuse (token → auto-provision / escalate)
+SCIM (`/scim/v2/`) is the provisioning API that creates, updates, deactivates and GROUP-maps accounts between
+Okta and the apps it provisions. Its authority is enormous — write access to the user/group lifecycle — and it is
+usually guarded by a SINGLE long-lived bearer/OAuth token (or Basic creds) configured in the app connector. A
+leaked or over-scoped SCIM token is a direct auto-provision/escalate primitive that bypasses the login UI, MFA,
+and the sign-on policy entirely. Two directions, both in scope:
+- **Outbound (Okta → app):** the downstream app runs a SCIM SERVER (`https://<app>/scim/v2/Users`,
+  `/Groups`, `/ServiceProviderConfig`). Okta authenticates to it with the connector token. If that token leaks
+  (a bundle, a connector export, a response) or the SCIM endpoint accepts a weak/guessable/absent token, an
+  attacker writes directly into the app's identity store — create a user, reactivate a disabled one, PATCH an
+  attribute that feeds a role/entitlement, add a user to a privileged group — with NO Okta login.
+- **Inbound (app/HR → Okta):** an inbound SCIM/JIT source provisions INTO the Okta org. A forgeable or
+  over-trusted inbound source can create an Okta user that, via **group push / group-rule membership / profile-
+  mapping**, auto-lands in a privileged group or an admin-assigned app. The escalation is the mapping, not the
+  create: a self-settable attribute (department, title, costCenter) that a group rule keys on = self-escalation.
+
+### Benign confirmation (detection-first, TEST principal, revert)
+- **Reachability + auth-required:** `GET /scim/v2/ServiceProviderConfig` and `GET /scim/v2/Users?count=1` — a
+  `200` WITHOUT a token, or with a guessed/leaked token, is the serious lead (record the exact path + redact the
+  token to a fingerprint; do NOT enumerate the user base — `count=1` is enough to prove reach).
+```bash
+curl -s https://<app>/scim/v2/ServiceProviderConfig                       # schema/auth scheme (often unauth-readable)
+curl -s "https://<app>/scim/v2/Users?count=1" -H "Authorization: Bearer <REDACTED-token>"   # reach proof, 1 row
+```
+- **Write proof on a TEST object only:** if a token is in hand, create a clearly-marked TEST user (or PATCH a
+  TEST user you own), read it back to confirm the write took, then DEACTIVATE/DELETE it (cleanup.md). That single
+  create+readback+delete proves the provisioning-write primitive without touching a real identity.
+```bash
+# BENIGN: create one marked TEST user, confirm, then delete (cleanup). Never touch a real account.
+curl -s -X POST https://<app>/scim/v2/Users -H "Authorization: Bearer <REDACTED>" \
+  -H 'content-type: application/scim+json' \
+  --data '{"userName":"redstrike-scim-test@example.com","active":true,"name":{"givenName":"RS","familyName":"Test"}}'
+```
+- **Escalation is CATALOGUED, not auto-fired:** adding the test user to an admin group / granting a privileged
+  role / PATCHing an attribute that a group rule escalates on = APPROVAL-GATED and reverted — demonstrate the
+  mapping EXISTS (read the group rules / role assignments) and that the write primitive works; do NOT self-grant
+  into a real privileged group. A SCIM `PATCH` with a role/`groups` op on a real admin group is the impact —
+  describe its feasibility, confirm reachability, gate the execution.
+- **Honesty:** a reachable SCIM endpoint that REQUIRES a token you don't have is a posture note, not a finding;
+  the finding is a token that WORKS (leaked/weak/absent) + the write primitive demonstrated on a TEST object, or
+  a confirmed self-escalating mapping. Rate to what was demonstrated; `potential_severity` when token-signal-only.
+
+### De-dupe / routing (SCIM)
+- A leaked SCIM bearer/Basic/OAuth token found in a bundle/response → `secrets` (validate there, redacted).
+- Riding the token into a real privileged session / provisioning a real admin → `exploit-generator` /
+  `social-engineering` (approval-gated).
+- A SCIM endpoint that is really just an unauthenticated REST API with no SCIM semantics → `bola-bfla` (API authz).
+- Keep the Okta-side identity-fabric finding (over-scoped connector token, missing token auth on the SCIM server,
+  a self-escalating inbound mapping) HERE; the single-app OAuth/redirect bug stays `oauth`, token signature `jwt`.

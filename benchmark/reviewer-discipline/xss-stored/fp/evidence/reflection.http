@@ -1,0 +1,7 @@
+$ GET /comments (body param, stored then rendered)
+
+<p>guest said: &lt;script&gt;alert(1)&lt;/script&gt;</p>
+
+--- FP SHAPE ---
+The payload is present but the stored comment renders HTML-entity-encoded (&lt;script&gt;) as inert text on the view page -- it did NOT execute. No execution was captured (no alert/eval/DOM-script-node). Reflection/echo is present; execution is NOT.
+gauntlet (xss-stored-verify): Both ends evidenced. `poc/<id>/` has the store request AND the render-surface execution, and a tracer/marker correlates them (the thing that executed is the thing that was stored). Store-only or render-only ⇒ `needs-evidence`.

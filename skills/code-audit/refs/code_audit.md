@@ -243,6 +243,41 @@ unguarded route.
   `surface.py --mark <authz-route id> --status tested …`. An `authz-route` left `discovered` is a RECALL GAP — a
   matrix cell you never checked.
 
+## 3c. IaC static-misconfig lane (Terraform / CloudFormation / k8s & Helm manifests) → `iac-misconfig` surface
+Infrastructure-as-Code is attacker-relevant source with NO runtime sink to taint — the "input" is the deployed
+configuration and the "sink" is the cloud/cluster control plane. `source-audit` grepped the raw patterns (public
+CIDRs, wildcard IAM, inline secrets); this pass REASONS about the resolved, effective config and about reachability,
+then confirms or refutes each — a grep hit on `0.0.0.0/0` is a lead, not a finding (it may be a module default
+overridden by a variable, or a deliberately-public CDN origin). Enumerate IaC resources as surface elements so a
+skipped stack is a visible RECALL GAP, not a silent miss. Three high-yield classes:
+- **Public exposure** — a resource reachable from the internet that should not be: a security-group / NSG / firewall
+  rule with `0.0.0.0/0` (or `::/0`) to a sensitive port (DB, admin, SSH/RDP, an internal service), a storage
+  bucket/container with a public-read(-write) ACL or `BlockPublicAcls=false`, a `publicly_accessible` DB, a k8s
+  `Service type: LoadBalancer`/`nodePort`/`hostNetwork` exposing an internal workload. Trace the resource graph:
+  resolve the EFFECTIVE value (literal vs `var.`/parameter/`locals`/module default) — a `0.0.0.0/0` gated behind a
+  `var.allowed_cidrs` that the environment overrides is NOT the finding; a literal any-source to a DB port IS.
+- **Over-broad IAM / RBAC** — a policy/role grant wider than the workload needs: `Action:"*"` / `Resource:"*"`, an
+  `*FullAccess`/`AdministratorAccess` attach, `iam:PassRole`+a compute/deploy action, `sts:AssumeRole` with a lax
+  trust (`Principal:"*"` or a foreign account), a k8s `ClusterRole` with `verbs:["*"]`/`resources:["*"]` bound by a
+  `ClusterRoleBinding`, a pod spec with `privileged:true`/`allowPrivilegeEscalation:true`/`runAsUser:0`/`hostPID`/
+  `hostPath:/`. Map the grant against the IAM/RBAC privesc tables (cloud/k8s refs): a grant that enables a
+  privesc primitive is the finding; a scoped, intended grant is not.
+- **Plaintext secrets** — a credential committed into the IaC: a literal `password`/`api_key`/`access_key`/
+  `private_key`/`token` in a `.tf`/CFN, a k8s `Secret` with an inline `stringData:`/base64 `data:` value baked into
+  the manifest, creds in a Terraform `user_data`/`metadata_startup_script` bootstrap. The value → `secrets`
+  (validate live, redact to a fingerprint); a secret pulled from a variable / Vault / SSM / Key Vault data source
+  is NOT plaintext — read the reference to be sure.
+- **Confirm/refute + route.** Read the effective config (resolve variables/modules), decide `confirmed` (the
+  effective value is the misconfig — cite the `file:line` + the resolved value + the blast radius) / `ruled-out`
+  (a variable/guard/condition neutralizes it — cite it) / `open-proof-gap`. The DYNAMIC confirmation belongs to the
+  owning executor: public-exposure + over-broad IAM + encryption-off → `cloud` (prove against the live account);
+  k8s/RBAC/pod-security → `k8s-attacks`/`container-escape`; a secret value → `secrets`. Record each IaC resource as
+  an `iac-misconfig` surface row and close it like any element (`surface.py --mark … --status tested`); an
+  unexamined stack left `discovered` is a RECALL GAP.
+- **White-box ↔ live cross-check:** when the same account is also tested live, an IaC `confirmed` is corroborated by
+  (or supersedes) the `cloud`/`k8s-attacks` finding — de-dupe on the resource identity, and prefer the traced IaC
+  `file:line` as the ROOT-CAUSE citation on the merged finding (it names the exact line to fix).
+
 ## 4. Chaining confirmed weaknesses → `chains.jsonl`
 Compose CONFIRMED findings (not candidates) into higher-impact kill-chains, **each leg a confirmed finding**:
 - IDOR (read another user's record) + mass-assignment (set `role`) → account takeover / privesc.

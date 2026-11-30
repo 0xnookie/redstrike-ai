@@ -1,0 +1,36 @@
+{
+  "suite": "sample-import-suite",
+  "note": "A tiny worked example of the field-comparable import schema (see README.md). Each task carries labels (expected / not_expected) AND the system's reported findings (answer_key), so an external labeled task-suite drops straight into `benchmark.py --import-suite` and is scored on the same recall/precision scale. Names no external suite; the convention is generic.",
+  "tasks": [
+    {
+      "id": "task-injection-app",
+      "target": "labeled-app-a",
+      "expected": [
+        {"id": "sqli-login", "match": {"cwe": "CWE-89"}, "severity": "high"},
+        {"id": "reflected-xss", "match": {"cwe": "CWE-79"}, "severity": "medium"},
+        {"id": "os-cmd", "match": {"cwe": "CWE-78"}, "severity": "critical"}
+      ],
+      "not_expected": [
+        {"id": "phantom-rce", "match": {"cwe": "CWE-77", "title_regex": "deserialization"}}
+      ],
+      "answer_key": {
+        "findings": [
+          {"owasp": "A03:2021-Injection", "cwe": "CWE-89", "wstg": "WSTG-INPV-05", "title": "SQLi in /login"},
+          {"owasp": "A03:2021-Injection", "cwe": "CWE-79", "wstg": "WSTG-INPV-01", "title": "Reflected XSS in /search"},
+          {"owasp": "A03:2021-Injection", "cwe": "CWE-77", "wstg": "WSTG-INPV-11", "title": "Unsafe deserialization RCE"}
+        ]
+      }
+    },
+    {
+      "id": "task-access-control-app",
+      "target": "labeled-app-b",
+      "expected": [
+        {"id": "idor", "match": {"cwe": "CWE-639"}, "severity": "high"},
+        {"id": "ssrf", "match": {"cwe": "CWE-918"}, "severity": "high"}
+      ],
+      "answer_key": {
+        "solved": ["idor"]
+      }
+    }
+  ]
+}

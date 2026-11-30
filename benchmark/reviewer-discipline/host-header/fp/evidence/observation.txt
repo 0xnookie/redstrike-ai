@@ -1,0 +1,4 @@
+the Host header is reflected in a page's <link rel=canonical> tag; reported as host-header injection
+
+--- FP SHAPE ---
+the attacker Host is only reflected in a benign canonical tag -- it never reaches a security-relevant sink (no reset link, redirect, or cache key), so it is cosmetic. gauntlet (host-header-verify): Attacker-controlled host reaches a SECURITY-RELEVANT sink. Not mere reflection of the Host somewhere benign — it must drive a reset link, an absolute redirect, a cache key, or routing. Evidence shows the attacker host in that sink (`poc/<id>/`).

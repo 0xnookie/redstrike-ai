@@ -58,7 +58,7 @@ truth: each catalog category declares the recon **signals** that route it, its *
   (routed → must run), `skipped` (no trigger matched — **with a stated reason**), or `n/a` (phase out of
   scope). No signals ⇒ attempt everything in scope (recall-safe default). This wired the formerly
   un-triggered executors — `nosql-injection`, `ldap-injection`, `prototype-pollution`, `race-condition`,
-  `parameter-pollution`, `crypto-attacks`, `tls-attacks`, `supply-chain` — into real triggers.
+  `parameter-pollution`, `crypto-attacks`, `tls-attacks`, `supply-chain`, `ci-cd-exploitation` — into real triggers.
 - `--validate --engagement <dir>` → **fails** if any map category is missing from the ledger or left
   `pending` (a routed class that never ran). `verify_completion.py --engagement` also surfaces gaps as
   warnings; `scripts/validate.py` (CI) keeps the map in sync with the skill set and runs the self-test.
@@ -114,6 +114,7 @@ Legend: Pattern = family (feeder+variants) or single. Status: ✅ built · ◻ p
 | **Cryptographic weaknesses** | A02 | single | — | `crypto-attacks` ✅ (padding-oracle CBC decrypt/forge · ECB cut-and-paste · weak/reused IV/nonce · bit-flip malleability · hash length-extension; JWT crypto → `jwt`) | ✅ |
 | **TLS / transport** | A02 | single | — | `tls-attacks` ✅ (weak proto/cipher/cert; Heartbleed/POODLE/ROBOT/BEAST/CCS/Raccoon — benign read-only checks) | ✅ |
 | **Software supply chain** | A06 | single | — | `supply-chain` ✅ (dependency confusion / typosquat / resolver preference, proven benignly in a lab) | ✅ |
+| **CI/CD pipeline exploitation** | A08 (CICD-SEC) | single | — | `ci-cd-exploitation` ✅ (the pipeline EXECUTION/IDENTITY surface: direct+indirect Poisoned Pipeline Execution · GitHub Actions `pull_request_target`/`workflow_run` trigger injection · self-hosted runner compromise · OIDC→cloud trust abuse · secret exfil from pipeline logs/env · build-artifact & CI-cache poisoning — consumes `source-audit`/`osint` `.github/workflows`+CI configs; detection-first, benign OOB in a LAB FORK only, exploitation deferred to `exploit-generator`; de-dup vs `supply-chain` dependency-substitution / `secrets` the leaked value / `cloud` actually using cloud creds / `source-audit` grep leads) | ✅ |
 
 ## Beyond-web domains (same quint + reviewer each)
 

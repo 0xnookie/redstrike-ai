@@ -1,0 +1,4 @@
+the CL.TE timing differential reproduces across 5/5 trials AND a self-canary request prefix lands on the tester's OWN next request (no victim capture)
+
+--- TP SHAPE ---
+the desync is reproducible (timing + a self-canary that only affects the tester's own follow-up request), confirmed safely without capturing real traffic.

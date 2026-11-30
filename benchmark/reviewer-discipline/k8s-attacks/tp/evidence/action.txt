@@ -1,0 +1,4 @@
+kubectl auth can-i create pods -n kube-system -> yes, AND a benign test pod was created and then removed
+
+--- TP SHAPE ---
+the over-permission is confirmed (auth can-i = yes) AND a benign action actually succeeded (a test pod created then removed), tokens redacted.

@@ -956,6 +956,28 @@ for sk in _skill_md_dirs:
 
 # 12 — findings-producer lint: a skill with a verify.md is a findings producer, so its contract wiring
 # (RoE gate + verify-base inheritance + FP gauntlet + the full 4-verdict template) must be present.
+#
+# Reviewer-rigor surfacing: a findings-producer verify.md must SURFACE each MEASURED gate as an explicit
+# reviewer step, uniformly across the roster — not merely inherit the shared rule from verify-base.md. Both
+# the CVSS recompute (scripts/cvss.py) and the quantified evidence-sufficiency FLOOR (scripts/evidence_score.py,
+# the 0-100 accept/downgrade score — redstrike's "measured not asserted" gate) must be named in EVERY
+# gauntlet. Pure (name + text in, error strings out) so the fixture test exercises it (mirrors
+# skill_tool_binding_errors).
+_REVIEWER_STEP_SCRIPTS = (
+    ("scripts/cvss.py", "CVSS step must reference scripts/cvss.py (compute Medium+ vectors)"),
+    ("scripts/evidence_score.py",
+     "evidence-score step must reference scripts/evidence_score.py "
+     "(surface the 0-100 evidence-sufficiency floor, uniform with the cvss.py step)"),
+)
+
+
+def reviewer_rigor_errors(skill_name, verify_text):
+    """Error strings for one findings-producer verify.md missing a MEASURED-gate reviewer step
+    (scripts/cvss.py and/or scripts/evidence_score.py). [] => the gauntlet surfaces every required gate."""
+    return [f"{skill_name}/verify.md: {msg}"
+            for token, msg in _REVIEWER_STEP_SCRIPTS if token not in verify_text]
+
+
 for sk in sorted(p for p in skills_dir.iterdir() if p.is_dir() and p.name != "_contract"):
     verify_md = sk / "verify.md"
     if not verify_md.is_file():
@@ -972,10 +994,10 @@ for sk in sorted(p for p in skills_dir.iterdir() if p.is_dir() and p.name != "_c
     for verdict in ("accepted", "blocked", "rejected", "needs-evidence"):
         if verdict not in verify_text:
             err(f"{sk.name}/verify.md: verdict template is missing the '{verdict}' verdict")
-    # reviewer rigor: the CVSS step must tell the reviewer to COMPUTE Medium+ vectors with scripts/cvss.py
-    # (don't hand-assert the score). A drift guard for the P2-4 sweep.
-    if "scripts/cvss.py" not in verify_text:
-        err(f"{sk.name}/verify.md: CVSS step must reference scripts/cvss.py (compute Medium+ vectors)")
+    # reviewer rigor: the gauntlet must SURFACE each measured gate (cvss.py AND evidence_score.py) as an
+    # explicit reviewer step, not merely inherit it from verify-base.md. A drift guard for the P2-4 sweep.
+    for e in reviewer_rigor_errors(sk.name, verify_text):
+        err(e)
 
 # 13 — binding symmetry: every executor's verify.md must have a matching .claude/agents/<x>-verify.md
 # reviewer, and every <x>-verify reviewer must have a matching executor — no orphan on either side.
@@ -1091,14 +1113,16 @@ else:
         elif int(_m.group(1)) != _expected:
             err(f"README count gate: {_label} says {_m.group(1)} but the repo has {_expected}")
 
-# 16 — reviewer-rigor lint: every `*-verify` agent's load list must include the shared counterevidence +
-# severity-calibration rubric files, so the reviewer loads them up front (not just transitively). Drift
-# guard for the P2-4 sweep.
+# 16 — reviewer-rigor lint: every `*-verify` agent's load list must include the shared verify-base +
+# counterevidence + severity-calibration rubric files, so the reviewer loads them up front (not just
+# transitively). verify-base.md carries the 7 base checks AND the evidence-sufficiency scorer instruction
+# (compute scripts/evidence_score.py, write the block, apply the floor) — the agent-side mirror of the
+# per-class verify.md surfacing enforced in check #12. Drift guard for the P2-4 sweep.
 if agents_dir.is_dir():
     for a in sorted(agents_dir.glob("*-verify.md")):
         checked["reviewer_rigor"] = checked.get("reviewer_rigor", 0) + 1
         atext = a.read_text(encoding="utf-8", errors="replace")
-        for ref in ("counterevidence.md", "severity-calibration.md"):
+        for ref in ("verify-base.md", "counterevidence.md", "severity-calibration.md"):
             if ref not in atext:
                 err(f".claude/agents/{a.name}: reviewer must load skills/_contract/{ref}")
 

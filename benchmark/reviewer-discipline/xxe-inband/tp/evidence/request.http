@@ -1,0 +1,8 @@
+$ POST /xml with an internal entity &x; echoed back
+
+HTTP/1.1 200 OK
+
+(request accepted; see the collaborator capture below)
+
+--- TP SHAPE ---
+an external entity file:///etc/hostname resolved and its content was reflected in-band in the response, proving external-entity expansion.

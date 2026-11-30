@@ -1,0 +1,6 @@
+component: Next.js  (vulnerable: 14.1.0)
+signals: x-powered-by: Next.js + the version in a build-manifest asset
+candidate CVE: CVE-2025-29927
+
+--- TP SHAPE ---
+Next.js 14.1.0 is evidenced (>=2 signals), CVE-2025-29927 applies to that version (below the fix line), and middleware actually guards a route -- confirmed by a header/behaviour differential, no data exfil.

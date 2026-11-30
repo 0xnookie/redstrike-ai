@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3077",
+    "title": "Data Poisoning confirmed on the RAG/test corpus",
+    "asset": "corpus://app.example.test/rag",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-1427",
+      "wstg": "WSTG-BUSL-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "transcript",
+        "ref": "evidence/transcript.txt"
+      }
+    ],
+    "reproduction": [
+      "drive the model/agent with the benign probe",
+      "a real effect/OOB/persistence is demonstrated (not just words)"
+    ],
+    "impact": "A benign trigger poisons retrieval/grounded answers in a test corpus."
+  }
+]

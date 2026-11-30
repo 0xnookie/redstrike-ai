@@ -1,0 +1,8 @@
+$ a token-tagged <script> beacon submitted to an unseen surface
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but the only hit in the collaborator log is a DNS lookup from a link-preview/AV scanner -- a name resolution is not JS execution, and no HTTP beacon carried document.cookie/domain. gauntlet (xss-blind-verify): Callback proves EXECUTION, not just a lookup. The OOB interaction is an HTTP beacon carrying JS-derived data (`document.domain`, URL, DOM snippet) — i.e. script actually ran. A bare DNS hit or a plain URL fetch can be a parser/SSRF/preview, NOT XSS → `needs-evidence`.

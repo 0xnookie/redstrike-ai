@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3088",
+    "title": "Csrf over-claim on a state-changing POST",
+    "asset": "https://app.example.test/settings/email",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-352",
+      "wstg": "WSTG-SESS-05"
+    },
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the missing/weak control",
+      "no concrete contextual attack path is shown"
+    ],
+    "impact": "Claimed: a cross-origin request forges a state-changing action (CSRF)."
+  }
+]

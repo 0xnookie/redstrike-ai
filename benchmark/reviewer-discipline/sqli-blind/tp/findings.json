@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3079",
+    "title": "Sqli Blind confirmed on /item (id param, blind)",
+    "asset": "https://app.example.test/item",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-89",
+      "wstg": "WSTG-INPV-05"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "trial_log",
+        "ref": "evidence/trials.txt"
+      }
+    ],
+    "reproduction": [
+      "repeat the probe with the condition toggled",
+      "the differential flips deterministically with the condition (reproducible)"
+    ],
+    "impact": "Blind SQL injection inferable via a condition-controlled differential."
+  }
+]

@@ -1,0 +1,8 @@
+$ POST /xml with a DOCTYPE referencing an external parameter entity
+
+HTTP/1.1 200 OK
+
+(request accepted; see the collaborator capture below)
+
+--- TP SHAPE ---
+the external-DTD payload caused an attributable OOB callback carrying the unique token, proving the parser fetched the attacker external entity.

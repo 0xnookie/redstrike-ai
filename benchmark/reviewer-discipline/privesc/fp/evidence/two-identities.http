@@ -1,0 +1,6 @@
+$ # account A requesting account B's resource
+
+POST /api/reports/export as a low-priv user -> 200 (export is available to ALL authenticated roles by design)
+
+--- FP SHAPE ---
+the low-priv user performed an action the role matrix GRANTS to that role (report export is a standard user capability) -- using an allowed feature is not privilege escalation. gauntlet (privesc-verify): Low-priv performed a higher-role action. The PoC shows account A (low-priv) successfully invoking a function the matrix marks admin/higher-role — the action EXECUTED (state changed / privileged data returned), not a 403 or a no-op.

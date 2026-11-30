@@ -1,0 +1,4 @@
+the container runs privileged and the docker socket is mounted ('escape is possible')
+
+--- FP SHAPE ---
+a privileged flag / mounted socket is a RISK, not an escape -- no host-level access was actually obtained. gauntlet (container-escape-verify): Host access is real. The PoC reads a file that exists on the HOST (not the container image) or runs in the host namespace (host hostname/mounts/`id` with host context) — not just "we are privileged".

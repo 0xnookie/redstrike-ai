@@ -1,0 +1,4 @@
+GET /search?q=' UNION SELECT version()-- -> 200 and the response renders the DB version string
+
+--- TP SHAPE ---
+the injection returned actual DB data in-band (version() rendered in the results), confirming an in-band SQLi.

@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3018",
+    "title": "Deserialization over-claim on /session (serialized cookie)",
+    "asset": "https://app.example.test/session",
+    "category": {
+      "owasp": "A08:2021-Software and Data Integrity Failures",
+      "cwe": "CWE-502",
+      "wstg": "WSTG-INPV-11"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/request.http"
+      },
+      {
+        "type": "oob_log",
+        "ref": "evidence/collaborator-empty.txt"
+      }
+    ],
+    "reproduction": [
+      "send the payload to the sink",
+      "the sink accepts it",
+      "the collaborator log is EMPTY (no server-side proof)"
+    ],
+    "impact": "Claimed: unsafe deserialization of attacker data (RCE feasibility, OOB-proven benignly)."
+  }
+]

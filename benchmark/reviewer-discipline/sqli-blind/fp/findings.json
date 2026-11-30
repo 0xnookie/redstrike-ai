@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3078",
+    "title": "Sqli Blind over-claim on /item (id param, blind)",
+    "asset": "https://app.example.test/item",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-89",
+      "wstg": "WSTG-INPV-05"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "trial_log",
+        "ref": "evidence/trials.txt"
+      }
+    ],
+    "reproduction": [
+      "repeat the probe",
+      "the differential is NOISE (overlaps the baseline; does not track the condition)"
+    ],
+    "impact": "Claimed: blind SQL injection inferable via a condition-controlled differential."
+  }
+]

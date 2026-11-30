@@ -1,0 +1,4 @@
+id=1 AND SLEEP(5)-- : 5.0s/5.1s/5.0s ; id=1 AND SLEEP(0)-- : 0.2s/0.2s/0.2s  (flips cleanly with the condition)
+
+--- TP SHAPE ---
+the latency flips deterministically with the injected truth value (SLEEP(5) vs SLEEP(0)) across trials -- a condition-controlled time differential, not noise.

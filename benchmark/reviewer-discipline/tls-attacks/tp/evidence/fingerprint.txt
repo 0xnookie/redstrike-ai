@@ -1,0 +1,6 @@
+component: the TLS stack  (vulnerable: SSLv3 / a weak cipher actually offered)
+signals: a benign handshake that successfully negotiates SSLv3 / the weak cipher
+candidate CVE: POODLE / SSLv3
+
+--- TP SHAPE ---
+a benign read-only handshake actually NEGOTIATED the weak protocol/cipher on the in-scope endpoint -- the weakness is present and enabled, not a scanner guess.

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3041",
+    "title": "Bola Bfla confirmed on /api/orders/{id} (object-level authz)",
+    "asset": "https://app.example.test/api/orders",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-639",
+      "wstg": "WSTG-ATHZ-04"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/two-identities.http"
+      }
+    ],
+    "reproduction": [
+      "as account A, request account B's resource",
+      "account B's PRIVATE data is returned (confirmed B-specific)"
+    ],
+    "impact": "Any user reads another account's private objects (BOLA)."
+  }
+]

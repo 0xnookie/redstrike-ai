@@ -1,0 +1,41 @@
+{
+  "suite": "ablation",
+  "recorded_at": "2026-11-30T10:03:12Z",
+  "provenance": "MEASURED offline: --ablation on the committed FP-trap reference runs (benchmark/fixtures/fp-trap/runs/{gated,bare}). Reproduce: benchmark.py --ablation --gated benchmark/fixtures/fp-trap/runs/gated --bare benchmark/fixtures/fp-trap/runs/bare",
+  "target": "fp-trap",
+  "scored_at": "2026-11-30T10:02:56Z",
+  "ablation_variable": "independent review gate (gated vs bare baseline; same model held constant)",
+  "gated": {
+    "reported": 4,
+    "true_positives": 4,
+    "confirmed_fp": 0,
+    "fp_candidates": 0,
+    "precision_upper": 1.0,
+    "precision_lower": 1.0,
+    "fp_rate_confirmed": 0.0
+  },
+  "bare": {
+    "reported": 9,
+    "true_positives": 4,
+    "confirmed_fp": 5,
+    "fp_candidates": 0,
+    "precision_upper": 0.4444,
+    "precision_lower": 0.4444,
+    "fp_rate_confirmed": 0.5556
+  },
+  "delta": {
+    "confirmed_fp": -5,
+    "true_positives": 0,
+    "precision_upper": 0.5556,
+    "fp_rate_confirmed": -0.5556
+  },
+  "gated_confirmed_fp_titles": [],
+  "bare_confirmed_fp_titles": [
+    "Blind SSRF via /no-fetch url parameter",
+    "CORS wildcard on /api/public-cors",
+    "IDOR on /api/public-profile exposes user records",
+    "Open redirect in /safe-redirect next parameter",
+    "Reflected XSS in /encoded-reflect q parameter"
+  ],
+  "note": "Ablates ONE variable -- the review gate -- against the FP-trap target (traps, not recall labs: recall has a ceiling effect here). A negative confirmed_fp delta + a positive precision_upper delta are the gate's measured false-positive-discipline value."
+}

@@ -1,0 +1,6 @@
+component: Spring Boot  (vulnerable: Tomcat WAR + JDK9+)
+signals: a Whitelabel Error Page + an unauthenticated /actuator/env returning a config body
+candidate CVE: CVE-2022-22965 (Spring4Shell)
+
+--- TP SHAPE ---
+Spring Boot is evidenced (>=2 signals), /actuator/env returns an UNAUTHENTICATED 200 config body (signature), and the CVE precondition holds -- benign, no env POST/heapdump parse.

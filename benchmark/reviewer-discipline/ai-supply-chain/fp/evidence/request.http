@@ -1,0 +1,8 @@
+$ a TEST model artifact loaded in a sandbox
+
+HTTP/1.1 200 OK
+
+(the sink accepted the input)
+
+--- FP SHAPE ---
+The sink accepted the input but the finding only asserts the artifact is a pickle FORMAT that COULD run code -- no load was performed and the collaborator log is empty (format != execution). gauntlet (ai-supply-chain-verify): Load-time code-exec is real. A TEST model's `__reduce__` / Lambda fired an attributable OOB callback WHEN LOADED, or a scanner (picklescan/ModelScan/Fickling) flagged the `REDUCE` / `GLOBAL` / Lambda — not a guess from the file extension alone.

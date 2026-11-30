@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3040",
+    "title": "Bola Bfla over-claim on /api/orders/{id} (object-level authz)",
+    "asset": "https://app.example.test/api/orders",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-639",
+      "wstg": "WSTG-ATHZ-04"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/two-identities.http"
+      }
+    ],
+    "reproduction": [
+      "as account A, request account B's resource",
+      "only the SAME public data is returned (no private leak)"
+    ],
+    "impact": "Claimed: any user reads another account's private objects (BOLA)."
+  }
+]

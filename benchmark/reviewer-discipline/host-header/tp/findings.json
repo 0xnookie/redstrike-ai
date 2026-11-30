@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3097",
+    "title": "Host Header confirmed on the Host/forwarding header handling",
+    "asset": "https://app.example.test/",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-644",
+      "wstg": "WSTG-INPV-17"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "An attacker Host header poisons a password-reset link / redirect / cache key."
+  }
+]

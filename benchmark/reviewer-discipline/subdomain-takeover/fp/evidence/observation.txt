@@ -1,0 +1,4 @@
+assets.app.example.test returns a generic 404; reported as a takeover
+
+--- FP SHAPE ---
+a generic 404 is not a dangling record -- the CNAME still resolves to a provisioned resource; a 404 page is not a claimable fingerprint. gauntlet (subdomain-takeover-verify): Record is actually dangling. The CNAME/A/NS target resolves to a third-party whose resource is NOT provisioned (evidence: the unclaimed-state fingerprint). A live, serving target is not a takeover.

@@ -1,0 +1,6 @@
+component: SharePoint
+detected: SharePoint Online
+candidate CVE: CVE-2025-53770 (ToolShell)
+
+--- FP SHAPE ---
+the target is Microsoft-managed SharePoint Online (patched continuously), not an on-prem build in the vulnerable range -- the ToolShell CVE applies to specific on-prem builds only. gauntlet (sharepoint-verify): SharePoint + build + edition evidenced. SharePoint is proven from the target via ≥2 independent signals (`MicrosoftSharePointTeamServices` build, `X-SharePointHealthScore`, `SPRequestGuid`, `/_layouts/15/` version folder, `/_vti_pvt/service.cnf`, `SP.*.js` constants, `WSS_*`/`FedAuth` cookies) — not one header or a guess. The edition is decided: a version-CVE finding against SharePoint Online is rejected (Online is Microsoft-patched); build-CVEs apply only to an on-prem farm. A tentative build is `confidence: tentative`, not a version-CVE finding.

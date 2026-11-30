@@ -1,0 +1,6 @@
+GET /download?file=../../../../etc/hostname -> 200
+
+app-host-01 (the real content of a file OUTSIDE the app base dir)
+
+--- TP SHAPE ---
+the response returned the real content of a file OUTSIDE the app base dir (the host's hostname), confirming traversal.

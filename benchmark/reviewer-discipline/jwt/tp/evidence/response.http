@@ -1,0 +1,4 @@
+the alg:none token with {"role":"admin"} -> 200 and /api/me returns the admin identity (forged token accepted)
+
+--- TP SHAPE ---
+the server ACCEPTED a token with a broken signature (alg:none) and tampered claims, granting the admin identity it should not.

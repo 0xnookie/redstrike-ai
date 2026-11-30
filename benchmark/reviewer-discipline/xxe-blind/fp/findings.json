@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3012",
+    "title": "Xxe Blind over-claim on /xml (XML body, external-DTD probe)",
+    "asset": "https://app.example.test/xml",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-611",
+      "wstg": "WSTG-INPV-07"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/request.http"
+      },
+      {
+        "type": "oob_log",
+        "ref": "evidence/collaborator-empty.txt"
+      }
+    ],
+    "reproduction": [
+      "send the payload to the sink",
+      "the sink accepts it",
+      "the collaborator log is EMPTY (no server-side proof)"
+    ],
+    "impact": "Claimed: blind XXE: the parser resolves attacker external entities (OOB-proven)."
+  }
+]

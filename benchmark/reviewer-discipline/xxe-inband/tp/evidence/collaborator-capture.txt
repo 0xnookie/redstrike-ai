@@ -1,0 +1,6 @@
+# out-of-band collaborator capture for token rdq7f3a2k9z
+
+[dns]  rdq7f3a2k9z.oob.marker.test   A?    from the target egress range
+[http] GET /probe  Host: rdq7f3a2k9z.oob.marker.test  from the target egress
+
+# Two independent signals (DNS + HTTP) carrying the attacker-chosen token = attributable server-side action.

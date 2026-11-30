@@ -1,0 +1,6 @@
+component: the TLS stack
+detected: a scanner 'potential POODLE' line
+candidate CVE: POODLE / SSLv3
+
+--- FP SHAPE ---
+the scanner printed a 'potential' POODLE line, but a handshake probe shows SSLv3 is DISABLED (the server refuses it) -- a scanner potential is not a negotiated weakness. gauntlet (tls-attacks-verify): The weakness is actually negotiated/present. The scanner shows the weak protocol/cipher is ENABLED and negotiable (e.g. TLS 1.0 + RC4 completes a handshake), the cert genuinely fails validation (expired / hostname mismatch / untrusted chain), or the named issue's check returns a positive — not a scanner "info"/"potential" line misread as confirmed.

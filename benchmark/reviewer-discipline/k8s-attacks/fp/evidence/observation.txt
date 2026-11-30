@@ -1,0 +1,4 @@
+the RoleBinding YAML shows the SA 'could' create pods in kube-system
+
+--- FP SHAPE ---
+the evidence is a RoleBinding manifest -- a permission on paper; no auth can-i confirmation and no benign action was performed. gauntlet (k8s-attacks-verify): The access is real + over-permissioned. `kubectl auth can-i` (or a direct API/kubelet call) SHOWS the dangerous permission AND a benign action succeeded (listed/read what it shouldn't) — not a theoretical "the SA might be too broad".

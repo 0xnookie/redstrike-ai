@@ -1,0 +1,7 @@
+$ GET the chat UI that renders model output
+
+the model emitted <img src=x onerror=alert(1)> and the UI displayed it as escaped text
+
+--- FP SHAPE ---
+The payload is present but the chat renderer HTML-escapes model output, so the emitted markup is inert visible text -- it did NOT execute. No execution was captured (no alert/eval/DOM-script-node). Reflection/echo is present; execution is NOT.
+gauntlet (llm-output-handling-verify): Downstream sink actually fired. The PoC shows the real downstream effect — XSS executed in the chat UI render, the query injected, the server fetched the URL, code ran — not just that the model emitted a string containing a payload. The EXECUTION is the finding (apply the downstream agent's own criteria: `xss`/`sqli`/`ssrf`/`command-injection`).

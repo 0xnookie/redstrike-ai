@@ -1,0 +1,6 @@
+$ GET /comments (body param, stored then rendered)
+
+<p>guest said: <script>alert(1)</script></p>
+
+--- TP SHAPE ---
+The payload EXECUTED: a SECOND user's browser loaded the comment page and the injected <script> node fired alert(). Paired with the captured execution (evidence/render-exec.dom.html), this is a confirmed finding.

@@ -1,0 +1,6 @@
+component: the edge appliance
+detected: the fixed build
+candidate CVE: a pre-auth CVE
+
+--- FP SHAPE ---
+the login portal advertises the PATCHED build (above the fixing version) -- these are mass-exploited perimeter CVEs, so a patched build is not vulnerable and no exploit primitive was (or should be) fired. gauntlet (edge-appliance-verify): Product + version/build evidenced (≥2 signals). The appliance product AND its version/build are proven from the target via ≥2 independent signals (portal version string, product-specific path+response, `Server`/`Set-Cookie` banner, favicon/asset hash, TLS cert CN/SAN, SDK/VAMI) — not one banner, not a guess. A single-signal build is `confidence: tentative`, not a finding.

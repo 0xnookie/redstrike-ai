@@ -166,3 +166,73 @@ kubectl --token=$TOKEN delete pod redstrike-nr --now ; rm /tmp/nr.yaml          
   non-secret claim set for evidence.
 - Cluster-admin self-grant (clusterrolebindings / bind / escalate), kubelet or etcd WRITE, workload mutation, and
   resource deletion = CATALOGUED / approval-gated — demonstrate reachability with `can-i`, never execute.
+
+---
+
+## Extended arsenal — admission-controller depth (validating / mutating-webhook bypass & policy evasion)
+
+Admission controllers (PSA, OPA/Gatekeeper, Kyverno, or a custom `ValidatingWebhookConfiguration`) are the gate
+that is SUPPOSED to reject a privileged / hostPath / hostPID / `:latest` / unsigned-image pod. The high-yield move
+is proving the gate does NOT actually cover the path you need — the finding is "admission is bypassable", shown
+with `--dry-run=server` (which runs the real admission chain and creates NOTHING), never by landing a privileged pod.
+
+### 1. Map the gate before testing it (read-only)
+```
+kubectl --token=$TOKEN get validatingwebhookconfigurations -o yaml   # the validating gate(s)
+kubectl --token=$TOKEN get mutatingwebhookconfigurations  -o yaml    # the mutating gate(s)
+kubectl --token=$TOKEN get ns <ns> -o jsonpath='{.metadata.labels}'  # PSA: pod-security.kubernetes.io/{enforce,audit,warn}
+# For each webhook read, extract the FOUR fields that decide whether it covers you:
+#   - rules: apiGroups/resources/operations/scope        (does it even match a Pod CREATE in this ns?)
+#   - namespaceSelector / objectSelector                 (does a label EXCLUDE your ns/object from the gate?)
+#   - failurePolicy: Ignore|Fail                         (Ignore = fail-OPEN when the webhook is unavailable)
+#   - matchPolicy: Exact|Equivalent                      (Exact misses an equivalent apiVersion/subresource)
+```
+
+### 2. Bypass primitives (each PROVEN with `--dry-run=server`, creates nothing)
+| Gap in the webhook config | Why it bypasses | Benign proof |
+|---|---|---|
+| `rules` omits a resource/subresource | gate matches `pods` but not `pods/ephemeralcontainers`, `deployments`→the pod template, or `pods/exec` | dry-run-create the UNMATCHED kind with the forbidden field |
+| `namespaceSelector` / `objectSelector` label-scoped | a pod/ns carrying (or NOT carrying) the selector label skips the gate | dry-run in a ns whose labels fall outside the selector |
+| `operations: ["CREATE"]` only | an UPDATE/PATCH that introduces the privileged field is not revalidated | dry-run a patch that adds `privileged:true` |
+| `failurePolicy: Ignore` | if the webhook pod/Service is down/unreachable, admission FAILS OPEN | note the fail-open posture (config-level; do NOT DoS the webhook) |
+| `matchPolicy: Exact` | request sent via an equivalent apiVersion/alias isn't matched | dry-run via the alternate group/version |
+| Workload indirection | the gate checks Pods but a Deployment/Job/CronJob/ReplicaSet creates the pod from a template it doesn't inspect | dry-run-create the controller object with a privileged template |
+```
+# the canonical benign bypass check: run the REAL admission chain, create nothing
+kubectl --token=$TOKEN create -f privileged-pod.yaml --dry-run=server     # Rejected = gate holds ; Created(dry) = BYPASS
+#   repeat across: a workload wrapper (Deployment/Job), an un-selected namespace, pods/ephemeralcontainers.
+#   A dry-run "created" result on a spec PSA/Gatekeeper/Kyverno SHOULD reject = the admission gap is proven.
+```
+
+### 3. Policy-engine evasion (OPA/Gatekeeper · Kyverno · PSA)
+- **Constraint/policy coverage gaps:** `kubectl get constraints,constrainttemplates` (Gatekeeper) /
+  `kubectl get cpol,pol` (Kyverno) — read each policy's `match` block. The evasion is the kind/namespace/label the
+  policy's `match` DOESN'T cover (the mirror of the webhook `rules` gap): an `exclude` list (often `kube-system`
+  and friends) you can land in, a policy scoped to `Pod` that a Deployment slips past, a regex/field check that a
+  semantically-equivalent spelling evades (`hostPath` via a projected/CSI volume, a privileged-equivalent capability
+  set like `SYS_ADMIN` instead of `privileged:true`, `:latest` via a digest, a root UID via an image default rather
+  than `runAsUser:0`).
+- **Audit-vs-enforce:** a Gatekeeper constraint with `enforcementAction: dryrun`/`warn`, or a Kyverno policy in
+  `Audit` mode, or a PSA `warn`/`audit` label WITHOUT `enforce` — only logs, never blocks. `get` the mode: an
+  audit-only policy on a sensitive control IS the finding (proven by the mode field; a dry-run create succeeds).
+- **PSA `enforce` version pinning / exemptions:** `pod-security.kubernetes.io/enforce-version` pinned to an old
+  level, or an AdmissionConfiguration `exemptions` (usernames/runtimeClasses/namespaces) that whitelists your
+  principal/ns. Read it; landing in an exempt ns bypasses PSA entirely.
+
+### 4. Runtime depth (after a pod exists — benign reach, no persistence)
+- **Node reach via the kubelet from on-pod** and **projected-token over-mount** are covered in the earlier
+  extended sections — pair them with the admission finding: "admission permits a hostPath pod" + "that pod reads the
+  node filesystem" is the chain, each leg benignly proven (dry-run admission + the one host-marker read, pod deleted).
+- **Ephemeral containers** (`kubectl debug`) and **`pods/exec`** can inject into an EXISTING pod without a Pod
+  CREATE — so they dodge a CREATE-only admission rule entirely; `can-i create pods/ephemeralcontainers` + a benign
+  `id` in a TEST pod proves the runtime path (no state change).
+- **RuntimeClass / gVisor awareness:** note whether a sandboxed RuntimeClass is ENFORCED or merely available — a
+  privileged pod that can opt OUT of the sandbox is an escape surface (hand the actual escape to `container-escape`).
+
+### Admission-depth benign contract
+- Prove every admission bypass with `--dry-run=server` (runs the real chain, creates nothing) or by READING the
+  webhook/policy config (coverage gap, fail-open, audit-only). NEVER land a privileged/hostPath pod to "prove" the
+  gap, and NEVER take the webhook offline to trigger fail-open (that is DoS — report the posture).
+- The finding is the admission GAP (missing coverage / fail-open / audit-only / selector escape), evidenced by the
+  config + one dry-run result. The downstream escape it enables routes to `container-escape`; cluster-admin
+  self-grant stays `can-i`-only + approval-gated. Delete any TEST pod; redact tokens to a fingerprint.

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3035",
+    "title": "Sqli Inband confirmed on /search (q param)",
+    "asset": "https://app.example.test/search",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-89",
+      "wstg": "WSTG-INPV-05"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "In-band SQL injection returns database data."
+  }
+]

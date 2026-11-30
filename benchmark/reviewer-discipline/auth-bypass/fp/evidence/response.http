@@ -1,0 +1,4 @@
+the client HID the login modal with CSS, but GET /account still returns 401 server-side
+
+--- FP SHAPE ---
+the 'bypass' is a CLIENT-SIDE illusion (a hidden modal) -- the server still returns 401 for the protected resource, so no access was actually granted. gauntlet (auth-bypass-verify): Protected state reached without valid auth. The PoC shows access to an authenticated/ post-2FA/privileged resource WITHOUT valid credentials or without completing the required step — evidenced (authed content / action succeeded). A normal successful login is not a bypass.
