@@ -102,6 +102,22 @@ TRANSPORT_BACKOFF_CAP = 300.0          # cap on a single pre-leg backoff (env RE
 RECONVERGE_MAX_ROUNDS = 8              # safety bound on the in-loop re-convergence fixpoint (termination is
                                        # guaranteed by reconverge.py's monotonicity; this guards a bad emitter)
 
+# --- yield-weighted budget + class-sharding (output-max findings-per-$ levers) -----------------------
+# The concurrent pool (drive_pool) partitions the OUTSTANDING CLASS set across its shards so N shards no
+# longer re-hunt the SAME class×surface N times (N× cost for ~1× recall) — EXCEPT classes a hunt_plan flags
+# for a diversity_pass, which every shard runs (model diversity is kept exactly where it earns recall). The
+# per-wave budget is then weighted TOWARD the classes that are producing findings-per-$ and AWAY from
+# exhausted ones — but every class keeps a guaranteed escalation FLOOR (never zero), so this is ORDER/BUDGET
+# only and never touches the deterministic recall floor. These are the knobs; the weighting math is pure
+# (`class_yield` / `shard_yield_weights` / `weighted_shard_budgets`) so it is unit-tested directly.
+YIELD_FLOOR_FRAC = 0.5          # fraction of each wave's budget pool split by the FLOOR rule (per-shard class
+                                # share) — GUARANTEES every shard (hence every class it owns) a non-zero slice;
+                                # the remaining (1-FLOOR_FRAC) is distributed by findings-per-$ yield.
+PRODUCING_YIELD_FLOOR = 1.0    # base yield of a class that has ALREADY produced findings (the per-$ winner)
+NEUTRAL_YIELD = 1.0            # yield of a fresh, never-run `pending` class (unknown — a fair standard slice)
+EXHAUSTED_MIN_YIELD = 0.2      # hard floor on a throttled (attempted/blocked, 0-finding, deep-ladder) class so
+                               # an exhausted class is DOWN-weighted but NEVER driven to a zero yield
+
 
 # --- small env helpers -------------------------------------------------------
 def _env_int(name: str, default: int) -> int:
@@ -537,6 +553,146 @@ def host_focus_clause(eng_dir: Path, *, shard_idx: int | None = None, n_shards: 
             "skip): " + "; ".join(parts) + ".")
 
 
+# --- CLASS-SHARD PARTITION + YIELD-WEIGHTED BUDGET (pure) ---------------------------------------------
+# These are the output-max findings-per-$ levers for the concurrent pool (drive_pool). All pure (no I/O,
+# no clock) so they are unit-tested directly and can never, by construction, drop a class from coverage.
+
+def class_yield(cat: dict) -> float:
+    """A class's findings-per-$ YIELD score from the coverage-ledger signals (the per-class telemetry that
+    actually differs between shards — global mean_cost_per_finding is a single scalar and can't). Higher ⇒
+    this class is worth more of the next wave's discretionary budget:
+
+      * PRODUCING (findings_count > 0): ``PRODUCING_YIELD_FLOOR + findings / (1 + escalations)`` — findings
+        per unit of ladder effort (effort is the per-class cost proxy, since $ isn't tracked per class);
+      * FRESH (`pending`, never escalated, 0 findings): ``NEUTRAL_YIELD`` — unknown, a fair standard slice
+        (never starve unexplored work);
+      * EXHAUSTED (attempted/blocked/re-driven, 0 findings): ``max(EXHAUSTED_MIN_YIELD, NEUTRAL/(1+esc))`` —
+        throttled deeper as the ladder spends, but NEVER zero.
+
+    Note this is a WEIGHT, not a gate: it only tilts the discretionary budget share; the FLOOR rule in
+    ``shard_yield_weights`` guarantees every class a non-zero slice regardless of its yield."""
+    if not isinstance(cat, dict):
+        return NEUTRAL_YIELD
+    try:
+        n = int(cat.get("findings_count", 0) or 0)
+    except (TypeError, ValueError):
+        n = 0
+    esc = len(cat.get("escalations") or []) if isinstance(cat.get("escalations"), list) else 0
+    st = str(cat.get("status", "")).lower()
+    if n > 0:
+        return PRODUCING_YIELD_FLOOR + n / (1 + esc)
+    if st == "pending" and esc == 0:
+        return NEUTRAL_YIELD
+    return max(EXHAUSTED_MIN_YIELD, NEUTRAL_YIELD / (1 + esc))
+
+
+def partition_outstanding(ordered: list, n_shards: int) -> tuple[list, bool]:
+    """Partition the rank-ordered OUTSTANDING categories across ``n_shards`` concurrent shards so the pool
+    works a DISJOINT class slice per shard instead of re-hunting the same classes N times.
+
+    Returns ``(shards, partitioned)`` where ``shards`` has length ``max(1, n_shards)`` and ``shards[i]`` is
+    ``(disjoint, diversity)``: the categories shard ``i`` owns EXCLUSIVELY this wave, plus the diversity-pass
+    categories EVERY shard runs (full overlap kept exactly where a hunt_plan flagged ``diversity_pass`` —
+    model diversity earns recall there). ``partitioned`` is True only when a real disjoint split happened.
+
+    COVERAGE INVARIANT (the sacred one): the union over all shards of ``disjoint_i ∪ diversity`` equals the
+    full ``ordered`` set — every outstanding class is owned by exactly one shard (or run by all, if a
+    diversity class). The round-robin split (``rest[i::n]``) is what guarantees it. When there are FEWER
+    partitionable (non-diversity) classes than shards, it degrades to FULL OVERLAP (every shard works the
+    whole set) so no shard idles and scarce classes get model diversity for free — never a dropped class."""
+    n = max(1, int(n_shards))
+    cats = [c for c in (ordered or []) if isinstance(c, dict)]
+    if n == 1:
+        return [(list(cats), [])], False
+    diversity = [c for c in cats if c.get("_diversity")]
+    rest = [c for c in cats if not c.get("_diversity")]
+    if len(rest) < n:                                  # scarcity → full overlap (diversity-by-scarcity)
+        return [(list(cats), []) for _ in range(n)], False
+    shards = [(rest[i::n], list(diversity)) for i in range(n)]
+    return shards, True
+
+
+def _shard_workset(shard: tuple) -> list:
+    """The categories a shard actually works = its disjoint slice + the shared diversity classes."""
+    disjoint, diversity = shard
+    return list(disjoint) + list(diversity)
+
+
+def shard_yield_weights(shards: list, *, floor_frac: float = YIELD_FLOOR_FRAC) -> list:
+    """Per-shard budget WEIGHTS (summing to 1) blending a guaranteed FLOOR with findings-per-$ yield:
+
+        w_i = floor_frac · (slots_i / Σslots)  +  (1 - floor_frac) · (yield_i / Σyield)
+
+    The first term is the recall-floor guarantee — it splits ``floor_frac`` of the pool by each shard's share
+    of the outstanding class-slots, so a shard that owns at least one class ALWAYS gets ``> 0`` (hence every
+    class it owns is funded). The second tilts the remaining budget toward the shards whose classes are
+    PRODUCING findings-per-$ (``class_yield``) and away from exhausted ones. An empty set ⇒ equal weights."""
+    if not shards:
+        return []
+    worksets = [_shard_workset(s) for s in shards]
+    slots = [len(w) for w in worksets]
+    raw = [sum(class_yield(c) for c in w) for w in worksets]
+    total_slots = sum(slots) or 1
+    total_raw = sum(raw) or 1.0
+    ff = min(1.0, max(0.0, floor_frac))
+    return [ff * (slots[i] / total_slots) + (1 - ff) * (raw[i] / total_raw) for i in range(len(shards))]
+
+
+def weighted_shard_budgets(remaining: float, shards: list, *, floor: float = BUDGET_FLOOR,
+                           floor_frac: float = YIELD_FLOOR_FRAC) -> list:
+    """The per-shard ``--max-budget-usd`` slice for a wave: the remaining global budget distributed by
+    ``shard_yield_weights`` (yield-tilted, floor-guaranteed), each slice floored at ``floor`` so every shard
+    has a usable budget. Σ(remaining·w_i) == remaining (weights sum to 1); the per-shard ``max(…, floor)``
+    can overshoot the global cap by at most ``N·floor`` at the very tail — the SAME floor overshoot the
+    even split already allows — after which the pre-wave ceiling check stops the run."""
+    weights = shard_yield_weights(shards, floor_frac=floor_frac)
+    return [max(float(remaining) * w, floor) for w in weights]
+
+
+def class_focus_clause(shard: tuple, shard_idx: int, n_shards: int, *, partitioned: bool,
+                       max_list: int = 25) -> str:
+    """Per-shard CLASS-SHARD directive (sibling of ``host_focus_clause``): tell shard ``shard_idx`` it owns a
+    DISJOINT slice of the outstanding classes this wave, so the pool doesn't re-hunt the same class N times.
+    Empty when not partitioned (single shard / scarcity full-overlap ⇒ the shard works the whole continue-
+    prompt list unchanged). ORDER/BUDGET of WORK only — coverage stays whole across the pool (stated in the
+    directive so the engine can't read it as license to skip)."""
+    if not partitioned or n_shards <= 1 or not shard:
+        return ""
+    disjoint, diversity = shard
+    if not disjoint and not diversity:
+        return ""
+    dj = [str(c.get("id") or c.get("name") or "?") for c in disjoint][:max_list]
+    dv = [str(c.get("id") or c.get("name") or "?") for c in diversity][:max_list]
+    parts = [
+        f" CLASS SHARD ({shard_idx + 1} of {n_shards}) — the OUTSTANDING classes are PARTITIONED across the "
+        "concurrent shards so the pool does not re-hunt the same class on every shard; coverage is preserved "
+        "because each class is owned by exactly ONE shard this wave (plus any diversity-pass class, run on "
+        "all). THIS shard owns ONLY these classes — run these, and do NOT run the other outstanding classes "
+        "here (sibling shards own those): " + (", ".join(dj) or "(none this wave)") + "."
+    ]
+    if dv:
+        parts.append("Additionally run these DIVERSITY-PASS classes that EVERY shard runs on its own model "
+                     "for recall (the full overlap is intentional here): " + ", ".join(dv) + ".")
+    parts.append("This partitions the WORK across the pool, never the COVERAGE — the union across all shards "
+                 "still drives every outstanding class, so do not treat an unassigned class as skipped.")
+    return " ".join(parts)
+
+
+def cost_per_finding(cumulative_cost: float, findings: int) -> float | None:
+    """The run's own findings-per-$ efficiency (mean cost per finding) from the loop's LIVE spend — the same
+    signal scripts/benchmark.py's telemetry reports post-run (``mean_cost_per_finding_usd``), but read from
+    the authoritative in-loop total so it needs no artifact parse. None until there is both spend and a
+    finding. Used to SURFACE the pool's efficiency per wave (the metric the yield weighting optimizes)."""
+    try:
+        c = float(cumulative_cost or 0.0)
+    except (TypeError, ValueError):
+        return None
+    n = int(findings or 0)
+    if n <= 0 or c <= 0.0:
+        return None
+    return c / n
+
+
 def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) -> str:
     """The resume prompt for leg 2+: name exactly what's left from the coverage ledger, ORDERED by the
     hunt_plan ranking (§2.5), and tell the engine to continue the orchestrator pipeline on those as ranked
@@ -593,13 +749,21 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
     more = len(outstanding) - len(shown)
     if more > 0:
         bullets.append(f"- …and {more} more still outstanding in coverage_ledger.json")
+    # PROMPT-CACHE STABILITY (output-max, cost-only): order the prompt STABLE-FIRST, VOLATILE-LAST so the
+    # long directive block below is a byte-identical prefix wave to wave (engagement_id is constant for the
+    # run) and the provider's ~1h prompt cache hits on it — only the OUTSTANDING WORK list (which changes
+    # every wave) and the chain/strategist clauses trail at the end. Reordering only; the directive content
+    # is unchanged, so this has ZERO recall effect.
+    volatile = (
+        "\n\nOUTSTANDING WORK (this wave — the vulnerability categories still OUTSTANDING, in HUNT-PLAN "
+        "RANK ORDER, rank 1 first; each class's depth budget is noted):\n"
+        + "\n".join(bullets)
+    )
     return (
         head
-        + " The following vulnerability categories are still OUTSTANDING, in HUNT-PLAN RANK ORDER "
-        "(rank 1 first; each class's depth budget is noted):\n"
-        + "\n".join(bullets)
-        + "\nInvoke the redstrike orchestrator skill and run the orchestrator pipeline on exactly "
-        "these, in the listed rank order as CONCURRENT model-diverse WAVES (§2b). Make each class a "
+        + " Invoke the redstrike orchestrator skill and run the orchestrator pipeline on exactly the "
+        "vulnerability categories listed under OUTSTANDING WORK at the END of this message, in the listed "
+        "rank order as CONCURRENT model-diverse WAVES (§2b). Make each class a "
         "DISTINCTLY-LABELLED, INDEPENDENTLY-REVIEWED unit in the run stream: per class, FIRST emit a "
         "TaskCreate whose subject LEADS with that class's executor skill slug as a literal token (e.g. "
         "'xss-reflected: …', 'sqli-inband: …', 'idor: …') so the console Task-flow view renders a distinct "
@@ -611,7 +775,9 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         "skill's findings.json. The '*-verify' gate is NON-SKIPPABLE — only reviewer-ACCEPTED findings "
         "advance, and do NOT collapse classes into anonymous 'general-purpose' family batches with no class "
         "name in the stream (that hides which classes ran and is where the per-class verify gate gets "
-        "skipped). After each wave, reconcile the ledgers by CALLING the scripts (never "
+        "skipped). When the concurrent hunt pool is in use each shard is handed a CLASS SHARD directive — a "
+        "disjoint slice of this list — so the shards do not re-hunt the same class; honor it (coverage stays "
+        "whole across the pool). After each wave, reconcile the ledgers by CALLING the scripts (never "
         "hand-editing): scripts/coverage.py --mark, scripts/surface.py --mark, scripts/dedup.py. "
         "Vulnerability DETECTION and benign PoCs are NON-destructive and are NOT gated — run them now; a "
         "category previously left 'blocked' as approval-gated must have its non-destructive detection run. "
@@ -625,6 +791,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         "then write the report."
         + chain_clause
         + _strategist_clause(eng_dir)
+        + volatile
     )
 
 
@@ -1483,6 +1650,8 @@ class _ShardResult:
     model: str | None
     outcome: object = None            # _LegOutcome, or None when the worker raised before producing one
     error: BaseException | None = None
+    session_id: str | None = None     # the session id the shard's FINAL attempt used — carried back so the
+                                      # pool can REUSE it (per-shard --resume) next wave (or pick up a reseed)
 
     @property
     def crashed(self) -> bool:
@@ -1522,23 +1691,33 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
       only when EVERY shard crashed (genuinely no progress) — a single crashed shard whose work the others
       covered is NOT a whole-run failure (the module's honest-reason discipline).
 
-    PER-SHARD SESSION
+    PER-SHARD SESSION (REUSED across waves — the prompt-cache win)
       Concurrent shards CANNOT share one ``--resume`` session or one ``prep.session_id`` (and
       ``_reseed_session`` MUTATES ``prep.session_id``), so each shard gets a SHALLOW-CLONED ``prep`` with its
-      OWN fresh session id and runs as a FRESH (``resume=False``) leg seeded by the wave prompt. The
-      engagement STATE lives on disk (coverage/surface ledgers + findings), so a fresh session rebuilds
-      context from the continue-prompt and shards never stomp each other's in-session state. (Because shards
-      are fresh, ``_run_leg``'s resume-fallback never fires for them; bounded crash retries still do.)
+      OWN session id. That id is minted ONCE per shard index and REUSED across waves: the shard's FIRST wave
+      runs FRESH (``resume=False``) to seed the session; every later wave RESUMES it (``resume=True``) so the
+      ~1h provider prompt cache + the in-session context are reused instead of re-sending the full context a
+      fresh session would (a pure cost win, zero recall effect). The engagement STATE still lives on disk
+      (coverage/surface ledgers + findings), so a crashed/un-resumable shard simply re-seeds (``_run_leg``'s
+      resume-fallback) and the pool picks up the reseeded id next wave. Shard index ↔ model is stable (the
+      transport reducer keeps the model PREFIX), so a reused session always resumes its own model.
 
-    GLOBAL BUDGET SAFETY (the correctness-critical choice)
-      The budget is GLOBAL. Rather than share a mutable budget counter across threads (which would need a
-      lock and still risk double-counting), before each wave the REMAINING global budget is PARTITIONED
-      evenly across the N shards — each shard's slice becomes its OWN ``max_budget_usd`` — so the shards
-      cannot, in aggregate, exceed what is left. Actual costs are summed only AFTER the wave joins, with no
-      cross-thread mutation. (Edge: a slice is floored at ``BUDGET_FLOOR`` so every shard has a usable
-      budget; at the very tail this can overshoot the global cap by at most ``N * BUDGET_FLOOR`` — the same
-      floor overshoot ``drive`` already allows on its last leg — after which the pre-wave ceiling check
-      stops the run.)
+    CLASS-SHARD PARTITION (output-max: no N× re-hunt)
+      Each wave the OUTSTANDING classes are PARTITIONED across the active shards (``partition_outstanding``):
+      shard ``i`` owns a DISJOINT round-robin slice so N shards no longer re-hunt the SAME class×surface N
+      times — EXCEPT classes a hunt_plan flagged ``diversity_pass``, which EVERY shard runs (model diversity
+      kept where it earns recall). COVERAGE stays whole: the union of the shards' slices (+ the diversity
+      classes) is the full outstanding set, so this partitions WORK, never coverage. When classes are scarcer
+      than shards it degrades to full overlap so no shard idles.
+
+    YIELD-WEIGHTED BUDGET (output-max: more findings per $)
+      The remaining global budget is split across the shards by ``weighted_shard_budgets`` — tilted TOWARD
+      the shards whose classes are producing findings-per-$ (coverage ``findings_count`` / ladder effort) and
+      AWAY from exhausted ones — with a guaranteed FLOOR share per shard so every class it owns keeps a
+      non-zero escalation budget (NEVER zero). Σ(slices) == remaining (weights sum to 1); each slice is still
+      floored at ``BUDGET_FLOOR`` so a shard always has a usable budget, overshooting the global cap by at
+      most ``N * BUDGET_FLOOR`` at the tail — the SAME floor overshoot ``drive`` already allows — after which
+      the pre-wave ceiling check stops the run. ``budgets`` records the even-split REFERENCE per wave.
 
     LEDGER CONCURRENCY
       Shards mutate the SHARED ledgers ONLY through the scripts (``coverage.py`` / ``surface.py`` /
@@ -1571,13 +1750,19 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
     waves = 0
     stalls = 0
     transport_stalls = 0
-    budgets: list[float] = []     # the per-shard slice handed to each shard, one entry per wave
+    budgets: list[float] = []     # the even-split REFERENCE slice per wave (the actual per-shard slices are
+                                  # yield-weighted around it — see weighted_shard_budgets)
     legs: list[dict] = []
     prev: Snapshot | None = None
     last_res = None
     started_first = ""
     reason = DONE
     crash_cause: str | None = None
+    # per-shard session REUSE (prompt-cache win): mint one session id per shard index, reuse it across waves.
+    # `shard_sessions[idx]` = that shard's current session id; `shard_seeded` = indices seeded in a prior wave
+    # (they RESUME; an un-seeded index runs fresh to seed). Mutated only in the MAIN thread after each join.
+    shard_sessions: dict[int, str] = {}
+    shard_seeded: set[int] = set()
 
     def _shard_audit(idx: int) -> Path:
         """A per-shard audit path so N concurrent `claude -p` streams never interleave into one JSONL."""
@@ -1625,36 +1810,66 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             emit(ui.warn(f"transport blocked — reducing the hunt pool {n}→{n_active} shard(s) this wave "
                          f"to ease pressure on the egress IP"))
 
-        # --- partition the REMAINING global budget evenly across the ACTIVE shards (per-shard slice) ---
-        remaining = max_budget_usd - cumulative_cost
-        shard_budget = max(remaining / n_active, BUDGET_FLOOR)
-        budgets.append(shard_budget)
+        # --- CLASS-SHARD PARTITION: split the OUTSTANDING classes across the active shards (disjoint slice
+        #     per shard, full-overlap only for diversity-pass classes) so N shards don't re-hunt the same
+        #     class N times. COVERAGE stays whole across the pool (union == full outstanding). ---
+        ordered_outstanding = order_outstanding(
+            outstanding_categories(read_ledger(eng_dir)), read_hunt_plan(eng_dir))
+        shard_parts, partitioned = partition_outstanding(ordered_outstanding, n_active)
 
-        # --- one worker per shard: its OWN cloned prep + fresh session id, run as a fresh leg, fully
-        #     isolated so one shard raising/crashing can never kill the others or the pool. The host-
-        #     scheduling seam (DELIVER 3) SLICES the deep hosts across shards so no two pile onto one. ---
-        def _run_shard(idx: int, model, _prompt=wave_prompt, _budget=shard_budget,
+        # --- YIELD-WEIGHTED BUDGET: split the REMAINING global budget across the active shards, tilted toward
+        #     the shards whose classes are producing findings-per-$ (and away from exhausted ones) with a
+        #     guaranteed per-shard FLOOR so every owned class keeps a non-zero escalation budget. `budgets`
+        #     records the even-split REFERENCE; the actual per-shard slices are the weighted ones. ---
+        remaining = max_budget_usd - cumulative_cost
+        even_slice = max(remaining / n_active, BUDGET_FLOOR)
+        shard_slices = weighted_shard_budgets(remaining, shard_parts)
+        budgets.append(even_slice)
+        cpf = cost_per_finding(cumulative_cost, _findings_total(eng_dir))
+        if cpf is not None:
+            emit(ui.info(f"pool efficiency so far: ${cpf:.4f}/finding — weighting the next wave's budget "
+                         f"toward the producing classes (every class keeps its escalation floor)"))
+
+        # --- one worker per shard: its OWN cloned prep + REUSED per-shard session (fresh to seed on its first
+        #     wave, --resume after), run fully isolated so one shard raising/crashing can never kill the
+        #     others. The host-scheduling seam (DELIVER 3) SLICES the deep hosts across shards, and the
+        #     CLASS-SHARD clause hands each shard its disjoint class slice. ---
+        def _run_shard(idx: int, model, sid, seeded, _prompt=wave_prompt, _slices=shard_slices,
+                       _parts=shard_parts, _partitioned=partitioned, _even=even_slice,
                        _n=n_active) -> _ShardResult:
             shard_prep = copy.copy(prep)
+            if sid is None:
+                try:
+                    sid = str(uuid.uuid4())
+                except Exception:
+                    sid = None
             try:
-                shard_prep.session_id = str(uuid.uuid4())
+                shard_prep.session_id = sid
             except Exception:
                 pass
-            shard_prompt = _prompt + host_focus_clause(eng_dir, shard_idx=idx, n_shards=_n)
+            resume = bool(seeded and sid is not None)   # resume only an already-seeded session
+            shard = _parts[idx] if idx < len(_parts) else ([], [])
+            _budget = _slices[idx] if idx < len(_slices) else _even
+            shard_prompt = (_prompt
+                            + class_focus_clause(shard, idx, _n, partitioned=_partitioned)
+                            + host_focus_clause(eng_dir, shard_idx=idx, n_shards=_n))
             try:
                 outcome = _run_leg(
-                    engine, shard_prep, repo, eng_dir, prompt=shard_prompt, resume=False,
+                    engine, shard_prep, repo, eng_dir, prompt=shard_prompt, resume=resume,
                     extra_allow=extra_allow, max_turns=max_turns, audit=_shard_audit(idx),
                     engagement_id=engagement_id, cost_so_far=0.0, max_budget_usd=_budget,
                     crash_retries=crash_retries, sleep=sleep, backoff=backoff, model=model,
                 )
-                return _ShardResult(idx=idx, model=model, outcome=outcome)
+                return _ShardResult(idx=idx, model=model, outcome=outcome,
+                                    session_id=getattr(shard_prep, "session_id", sid))
             except BaseException as e:   # crash isolation: a shard can NEVER take down the pool
-                return _ShardResult(idx=idx, model=model, error=e)
+                return _ShardResult(idx=idx, model=model, error=e,
+                                    session_id=getattr(shard_prep, "session_id", sid))
 
         shard_results: list[_ShardResult] = []
         with executor_factory(max_workers=n_active) as ex:
-            futs = [ex.submit(_run_shard, i, m) for i, m in enumerate(active_models)]
+            futs = [ex.submit(_run_shard, i, m, shard_sessions.get(i), i in shard_seeded)
+                    for i, m in enumerate(active_models)]
             for fut in concurrent.futures.as_completed(futs):
                 try:
                     shard_results.append(fut.result())
@@ -1689,6 +1904,17 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
         rep = wave_last_ok_res or wave_last_res
         if rep is not None:
             last_res = rep
+
+        # --- per-shard session REUSE: carry each shard's final session id forward (picks up a reseed) and
+        #     mark a cleanly-run shard SEEDED so it RESUMES that session next wave (the prompt-cache win).
+        #     A crashed shard is NOT marked seeded, so it re-seeds fresh next wave. ---
+        for s in shard_results:
+            if s.idx is None or s.idx < 0:
+                continue
+            if getattr(s, "session_id", None):
+                shard_sessions[s.idx] = s.session_id
+            if not s.crashed:
+                shard_seeded.add(s.idx)
 
         # --- rc branch: a wave is an ENGINE crash ONLY when EVERY shard crashed (honest-reason discipline:
         #     a single crashed shard whose work others covered is not a whole-run failure) ---
