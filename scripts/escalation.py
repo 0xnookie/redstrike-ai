@@ -155,6 +155,187 @@ def needs_escalation(class_id: str, findings_count: int, prior: str = "unknown",
     return assess(class_id, findings_count, prior, escalations_done, blockers)["verdict"] == "escalate"
 
 
+# ============================================================================
+# STANDING RoE-BOUNDED PRE-AUTHORIZATION of BENIGN exploit classes
+# ============================================================================
+# WHY THIS EXISTS (the autonomous-fleet companion to the escalation ladder):
+#   An autonomous run DEFERS/DENIES every mutating confirmation that lacks a covering approval grant (the
+#   scope gate's write-gate, RoE §2). That is correct for destructive work, but it means even a BENIGN,
+#   reversible PoC — a CSRF test-submit, a host-header reset probe — stalls the loop at the gate. When one
+#   operator is running K engagements fire-and-forget, stalling at every benign confirmation defeats the
+#   point. This lets the operator PRE-AUTHORIZE a BENIGN, RoE-bounded exploit CLASS up front: it emits a
+#   well-formed STANDING grant (consumed UNCHANGED by scope_gate.grant_covers / grant_reversibility_ok) that
+#   lets ONLY benign, reversible mutations (POST/PUT/PATCH) to in-scope hosts under the named path prefixes
+#   through — nothing else.
+#
+# THE HARD LINE (the trust brand — never widened):
+#   DESTRUCTIVE / irreversible exploitation stays HARD-gated. A pre-auth can NEVER be issued for a
+#   destructive class (RCE, injection, deserialization, data-loss, persistence, lateral movement, cloud
+#   cred theft, cross-account access, stored/OOB persistence): `preauth_grant` REFUSES them. And even for a
+#   benign class the standing grant covers only POST/PUT/PATCH — never DELETE — so an irreversible delete is
+#   still operator-gated, and the scope gate's active-exploit `always_defer` tokens (sqlmap/…) still defer
+#   regardless of any grant. A class in NEITHER list is treated as NOT pre-authorizable (fail-safe: unknown
+#   ⇒ operator approval required, never a standing grant). This module ONLY builds the grant object; it
+#   never relaxes the gate and never touches coverage.
+import datetime as _dt_preauth
+
+# Exploit classes whose confirmation is a BENIGN, reversible, RoE-bounded PoC (a reflected/echoed marker, a
+# cross-origin read, a benign self-scoped state-change) — safe to cover with a standing grant so the fleet
+# loop doesn't stall at each one. Deliberately CONSERVATIVE.
+BENIGN_PREAUTH_CLASSES = frozenset({
+    "csrf", "cors", "open-redirect", "host-header", "clickjacking", "crlf-injection",
+    "parameter-pollution", "security-headers", "forbidden-bypass", "xss-reflected", "xss-dom",
+})
+
+# Exploit classes that are DESTRUCTIVE / IRREVERSIBLE, run active-exploit tooling, move laterally, steal
+# credentials, or persist/expose cross-account/shared state. A pre-auth MUST NEVER cover these — their
+# confirmation stays HARD-gated behind operator approval. Consulted as a DENY-list IN ADDITION to the
+# allow-list above.
+DESTRUCTIVE_CLASSES = frozenset({
+    "upload-rce", "command-injection", "deserialization", "ssti", "sqli-inband", "sqli-blind",
+    "path-traversal-lfi", "xxe-inband", "xxe-blind", "exploit-dev", "exploit-generator",
+    "race-condition", "privesc", "linux-privesc", "windows-privesc", "container-escape",
+    "k8s-attacks", "persistence", "credential-access", "cloud", "ssrf-cloud", "ssrf-blind",
+    "ssrf-inband", "ad-acl-abuse", "ad-adcs", "ad-kerberos", "ad-initial-access",
+    "ad-lateral-movement", "sccm-exploitation", "sharepoint", "subdomain-takeover",
+    "agent-tool-abuse", "agent-goal-hijack", "agent-memory-poisoning", "a2a-exploitation",
+    "jwt", "idor", "bola-bfla", "xss-stored", "xss-blind", "cache-poisoning", "nosql-injection",
+})
+
+# The ONLY methods a standing benign pre-auth ever covers: mutating-but-reversible verbs. DELETE is
+# excluded on purpose (it is destructive/irreversible), so an auto-advancing loop can never issue a DELETE
+# off a standing grant — that still needs the operator.
+_BENIGN_PREAUTH_METHODS = ("post", "put", "patch")
+
+
+def is_preauthorizable(class_id: str) -> bool:
+    """True iff a BENIGN standing pre-authorization may be issued for this class. Fail-safe: a class in the
+    destructive deny-list, or in NEITHER list (unknown), returns False — operator approval is then required."""
+    cid = (class_id or "").strip().lower()
+    if not cid or cid in DESTRUCTIVE_CLASSES:
+        return False
+    return cid in BENIGN_PREAUTH_CLASSES
+
+
+def preauth_refusal(class_id: str) -> str | None:
+    """A human reason this class CANNOT be pre-authorized, or None when it can. Lets the CLI explain the
+    refusal instead of silently dropping a class."""
+    cid = (class_id or "").strip().lower()
+    if not cid:
+        return "empty class id"
+    if cid in DESTRUCTIVE_CLASSES:
+        return (f"'{cid}' is a DESTRUCTIVE / irreversible class — approval stays HARD-gated; a standing "
+                f"pre-authorization is never issued for it")
+    if cid not in BENIGN_PREAUTH_CLASSES:
+        return (f"'{cid}' is not a recognized benign, RoE-bounded class — fail-safe refuses it (operator "
+                f"approval required)")
+    return None
+
+
+def benign_methods(class_id: str) -> list:
+    """The benign mutating methods a standing pre-auth for this class may cover (never DELETE)."""
+    return list(_BENIGN_PREAUTH_METHODS) if is_preauthorizable(class_id) else []
+
+
+def preauth_grant(class_id: str, hosts, *, granted_by: str, path_prefixes=(),
+                  granted_at: str | None = None) -> dict | None:
+    """Build ONE schema-clean standing grant authorizing the BENIGN confirmation of ``class_id`` on the given
+    in-scope ``hosts`` under ``path_prefixes`` (default host-root only). Returns None for a non-benign class
+    — the HARD destructive boundary. The returned dict is consumed UNCHANGED by scope_gate: its prose names
+    the hosts + methods + path prefixes (so ``grant_covers`` matches a benign POST/PUT/PATCH), and it records
+    a cleanup_method with ``reversible: true`` (so ``grant_reversibility_ok`` passes without a delete_path).
+    NEVER names DELETE, and NEVER sets a production/destructive write_class."""
+    if not is_preauthorizable(class_id):
+        return None
+    cid = class_id.strip().lower()
+    hs = [str(h).strip().lower() for h in (hosts or []) if str(h).strip()]
+    if not hs:
+        return None
+    prefixes = [str(p).strip() for p in (path_prefixes or []) if str(p).strip()] or ["/"]
+    methods = benign_methods(cid)
+    # NOTE: the scope gate's method-matcher is purely LEXICAL (it scans the grant prose for method words),
+    # so this text must name ONLY the covered verbs (POST/PUT/PATCH) and avoid every other HTTP-method word
+    # (no "DELETE"/"GET"/"OPTIONS"/…) — otherwise a disclaimer mentioning a verb would accidentally cover it.
+    scope_granted = (
+        f"STANDING RoE pre-authorization for the BENIGN '{cid}' class: methods "
+        f"{', '.join(m.upper() for m in methods)} to in-scope host(s) {', '.join(hs)} under path "
+        f"prefix(es) {', '.join(prefixes)} — reversible, benign self-scoped proof only. Irreversible or "
+        f"destructive actions (record removal, data loss, RCE, persistence, lateral movement) remain "
+        f"operator-gated."
+    )
+    return {
+        "phase": "exploitation",
+        "scope_granted": scope_granted,
+        "granted_by": granted_by or "operator (standing pre-authorization)",
+        "method": "standing-roe-preauth",
+        "granted_at": granted_at or _dt_preauth.datetime.now(_dt_preauth.timezone.utc).isoformat(),
+        "intent": "write",
+        "reversible": True,
+        "cleanup_method": ("benign self-scoped marker only; the operator reverts any residual test record "
+                           "via the application UI"),
+        "note": (f"preauth-class={cid}; benign + reversible RoE-bounded confirmation; NOT a grant for "
+                 f"destructive / irreversible actions (those stay operator-gated)"),
+    }
+
+
+def preauth_grants(classes, hosts, *, granted_by: str, path_prefixes=(),
+                   granted_at: str | None = None) -> tuple:
+    """Build standing grants for several classes at once. Returns ``(grants, refusals)`` where ``refusals``
+    is a list of ``(class_id, reason)`` for every class that was NOT pre-authorizable — so the caller reports
+    the hard-gated classes honestly instead of silently dropping them."""
+    grants, refusals = [], []
+    for c in classes or []:
+        reason = preauth_refusal(c)
+        if reason is not None:
+            refusals.append((str(c), reason))
+            continue
+        g = preauth_grant(c, hosts, granted_by=granted_by, path_prefixes=path_prefixes,
+                          granted_at=granted_at)
+        if g is None:
+            refusals.append((str(c), "no in-scope host to bind the grant to"))
+        else:
+            grants.append(g)
+    return grants, refusals
+
+
+def preauth_selftest() -> None:
+    """Exercised by scripts/validate.py (via selftest) so the benign/destructive boundary stays deterministic
+    AND the emitted grant actually satisfies the scope gate it will be consumed by."""
+    # 1) A benign class is pre-authorizable; a destructive one is HARD-refused; unknown is fail-safe refused.
+    assert is_preauthorizable("csrf") is True
+    assert is_preauthorizable("upload-rce") is False
+    assert is_preauthorizable("command-injection") is False
+    assert is_preauthorizable("brand-new-class") is False
+    assert preauth_refusal("deserialization") is not None
+    assert preauth_refusal("csrf") is None
+
+    # 2) A destructive class yields NO grant (the hard line).
+    assert preauth_grant("upload-rce", ["x.com"], granted_by="op") is None
+    g, refusals = preauth_grants(["csrf", "upload-rce"], ["x.com"], granted_by="op")
+    assert len(g) == 1 and len(refusals) == 1 and refusals[0][0] == "upload-rce"
+
+    # 3) The benign grant actually PASSES the scope gate it will feed — host + method + path covered,
+    #    reversibility ok — AND still DENIES a DELETE (irreversible) on the same host (the hard line holds).
+    try:
+        import importlib.util
+        from pathlib import Path as _P
+        _hookp = _P(__file__).resolve().parent.parent / "cli" / "redstrike_cli" / "hooks" / "scope_gate.py"
+        if _hookp.is_file():
+            _spec = importlib.util.spec_from_file_location("rs_scope_gate_preauth_lint", _hookp)
+            _sg = importlib.util.module_from_spec(_spec)
+            _spec.loader.exec_module(_sg)
+            grant = preauth_grant("csrf", ["example.com"], granted_by="op", path_prefixes=["/api"])
+            assert _sg.grant_covers(grant, "POST", "example.com", "/api/comments") is True
+            assert _sg.grant_reversibility_ok(grant) is True
+            assert _sg.grant_covers(grant, "DELETE", "example.com", "/api/comments") is False
+            assert _sg.grant_covers(grant, "POST", "not-in-scope.com", "/api/comments") is False
+    except Exception as e:  # a scope-gate import issue must not fail the pure-logic selftest
+        if not isinstance(e, (ImportError, FileNotFoundError, OSError)):
+            raise
+
+    print("escalation preauth selftest: OK")
+
+
 def selftest() -> None:
     # 1) A find short-circuits — no escalation when something was already found.
     assert assess("sqli", 1, "high")["verdict"] == "found"
@@ -190,6 +371,9 @@ def selftest() -> None:
     assert family_for("sqli-blind") == "sqli"
     assert family_for("something-xss-weird") == "xss"
     assert family_for("brand-new-class") == "generic"
+
+    # 10) Standing RoE-bounded pre-authorization: benign classes grant, destructive stay hard-gated.
+    preauth_selftest()
 
     print("escalation selftest: OK")
 

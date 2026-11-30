@@ -1225,5 +1225,181 @@ class TestDrivePool(unittest.TestCase):
             self.assertIn("sqli", engine.prompts[2])  # the continue-prompt names the still-outstanding class
 
 
+# ============================================================================
+# OUTPUT-MAX findings-per-$ levers: class-shard partition, yield-weighted budget,
+# cache-stable prompt ordering, reused per-shard sessions.
+# ============================================================================
+class TestClassShardPartition(unittest.TestCase):
+    """DELIVER 1: partition the OUTSTANDING classes across shards — DISJOINT work, but COVERAGE stays whole
+    across the pool (the sacred invariant: partition WORK, never drop a class)."""
+
+    def test_partition_covers_full_outstanding_disjointly(self):
+        ordered = [{"id": f"c{i}", "status": "pending"} for i in range(7)]
+        shards, partitioned = runloop.partition_outstanding(ordered, 3)
+        self.assertTrue(partitioned)
+        self.assertEqual(len(shards), 3)
+        union, seen_twice = set(), []
+        for disjoint, _diversity in shards:
+            for c in disjoint:
+                if c["id"] in union:
+                    seen_twice.append(c["id"])
+                union.add(c["id"])
+        # COVERAGE: the union across the pool is the FULL outstanding set …
+        self.assertEqual(union, {f"c{i}" for i in range(7)})
+        # … and DISJOINT: no class is owned by two shards (no N× re-hunt)
+        self.assertEqual(seen_twice, [])
+
+    def test_partition_keeps_diversity_classes_on_every_shard(self):
+        ordered = [{"id": "a", "status": "pending"}, {"id": "b", "status": "pending"},
+                   {"id": "c", "status": "pending"},
+                   {"id": "d", "status": "pending", "_diversity": True}]
+        shards, partitioned = runloop.partition_outstanding(ordered, 2)
+        self.assertTrue(partitioned)
+        # the diversity-pass class d is on BOTH shards (full overlap kept where it earns recall) …
+        for _disjoint, diversity in shards:
+            self.assertEqual([c["id"] for c in diversity], ["d"])
+        # … while a/b/c are partitioned disjointly, and the union still covers everything
+        cover = set()
+        for disjoint, diversity in shards:
+            cover |= {c["id"] for c in disjoint} | {c["id"] for c in diversity}
+        self.assertEqual(cover, {"a", "b", "c", "d"})
+
+    def test_partition_full_overlap_when_classes_scarcer_than_shards(self):
+        shards, partitioned = runloop.partition_outstanding([{"id": "a", "status": "pending"}], 4)
+        self.assertFalse(partitioned)                       # scarcity → full overlap (no idle shard)
+        for disjoint, _diversity in shards:
+            self.assertEqual([c["id"] for c in disjoint], ["a"])   # every shard works the whole set
+
+    def test_class_focus_clause_restricts_only_when_partitioned(self):
+        shard = (([{"id": "xss"}, {"id": "idor"}]), [{"id": "ssrf"}])
+        clause = runloop.class_focus_clause(shard, 0, 2, partitioned=True)
+        self.assertIn("CLASS SHARD (1 of 2)", clause)
+        self.assertIn("xss", clause)
+        self.assertIn("idor", clause)
+        self.assertIn("ssrf", clause)                       # the diversity class is named as all-shard
+        self.assertIn("never the COVERAGE", clause)         # the invariant is stated in the directive
+        # not partitioned (scarcity / single shard) → no restriction at all
+        self.assertEqual(runloop.class_focus_clause(shard, 0, 1, partitioned=False), "")
+
+
+class TestYieldWeightedBudget(unittest.TestCase):
+    """DELIVER 2: weight each wave's budget toward producing classes and away from exhausted ones — but
+    every class keeps its escalation FLOOR (never zero). The recall floor is untouched."""
+
+    def test_class_yield_ranks_producing_over_fresh_over_exhausted(self):
+        producing = runloop.class_yield({"status": "attempted", "findings_count": 3})
+        fresh = runloop.class_yield({"status": "pending"})
+        exhausted = runloop.class_yield(
+            {"status": "attempted", "findings_count": 0, "escalations": [1, 2, 3]})
+        self.assertGreater(producing, fresh)
+        self.assertGreater(fresh, exhausted)
+        self.assertGreaterEqual(exhausted, runloop.EXHAUSTED_MIN_YIELD)   # never below the hard floor
+
+    def test_yield_tilts_to_producers_but_floors_the_exhausted_shard(self):
+        producing = ([{"id": "p", "status": "attempted", "findings_count": 5}], [])
+        exhausted = ([{"id": "x", "status": "attempted", "findings_count": 0,
+                       "escalations": [1, 2, 3, 4]}], [])
+        budgets = runloop.weighted_shard_budgets(100.0, [producing, exhausted])
+        self.assertEqual(len(budgets), 2)
+        self.assertGreater(budgets[0], budgets[1])          # more $ to the producing shard
+        self.assertGreater(budgets[1], 0.0)                 # but the exhausted shard is NEVER zero
+        # it keeps at least its FLOOR share (floor_frac · its slot share of the pool)
+        self.assertGreaterEqual(budgets[1], runloop.YIELD_FLOOR_FRAC * 0.5 * 100.0 - 1e-6)
+        self.assertAlmostEqual(sum(budgets), 100.0, places=6)   # weights sum to 1 → Σ slices == the pool
+
+    def test_floor_funds_every_shard_even_when_all_classes_exhausted(self):
+        ex = {"status": "attempted", "findings_count": 0, "escalations": [1, 2, 3, 4, 5]}
+        shards = [([dict(ex, id=f"x{i}")], []) for i in range(3)]
+        budgets = runloop.weighted_shard_budgets(90.0, shards)
+        self.assertEqual(len(budgets), 3)
+        self.assertTrue(all(b > 0.0 for b in budgets))      # the recall floor: nobody is starved to zero
+        self.assertAlmostEqual(sum(budgets), 90.0, places=6)   # identical-yield → even split
+
+    def test_cost_per_finding_from_live_spend(self):
+        self.assertIsNone(runloop.cost_per_finding(0.0, 0))      # no spend/findings yet
+        self.assertIsNone(runloop.cost_per_finding(5.0, 0))      # spend but no finding
+        self.assertAlmostEqual(runloop.cost_per_finding(6.0, 3), 2.0)
+
+
+class TestCacheStablePrompt(unittest.TestCase):
+    """DELIVER 3: order continue_prompt STABLE-directive-first, VOLATILE-list-last so the provider prompt
+    cache hits on the invariant prefix. Cost-only — zero recall effect."""
+
+    def test_directive_precedes_the_volatile_outstanding_list(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending"},
+                                {"id": "sqli", "status": "pending"}])
+            p = runloop.continue_prompt("acme-eng", eng)
+            self.assertIn("OUTSTANDING WORK", p)
+            # the STABLE orchestrator directive comes BEFORE the volatile outstanding list …
+            self.assertLess(p.index("Invoke the redstrike orchestrator"), p.index("OUTSTANDING WORK"))
+            # … and the per-class bullets are in the trailing volatile block
+            self.assertLess(p.index("OUTSTANDING WORK"), p.index("- xss"))
+
+    def test_stable_prefix_is_byte_identical_across_different_outstanding_sets(self):
+        # The directive prefix is invariant even as the outstanding set changes wave to wave — so the
+        # provider's ~1h prompt cache hits on it.
+        with _Eng() as a, _Eng() as b:
+            _write_ledger(a, [{"id": "xss", "status": "pending"}])
+            _write_ledger(b, [{"id": "sqli", "status": "pending"},
+                              {"id": "idor", "status": "pending"}])
+            pa = runloop.continue_prompt("acme-eng", a)
+            pb = runloop.continue_prompt("acme-eng", b)
+            anchor = "then write the report."           # end of the invariant directive block
+            self.assertEqual(pa.split(anchor)[0], pb.split(anchor)[0])   # identical stable prefix
+            self.assertNotEqual(pa, pb)                                  # but the volatile tails differ
+
+
+class TestPoolSessionReuseAndPartition(unittest.TestCase):
+    """DELIVER 4: a drive_pool shard REUSES its own --resume session across waves (fresh to seed, resume
+    after) and is handed a DISJOINT class slice — both cost-only / coverage-safe."""
+
+    def test_pool_reuses_sessions_and_partitions_classes_across_waves(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending"},
+                                {"id": "sqli", "status": "pending"},
+                                {"id": "idor", "status": "pending"},
+                                {"id": "ssrf", "status": "pending"}])
+
+            def complete(e):
+                _write_ledger(e, [{"id": c, "status": "attempted", "findings_count": 1}
+                                  for c in ("xss", "sqli", "idor", "ssrf")])
+
+            engine = _FakePoolEngine({
+                "A": [_PoolLeg(cost=0.1, tool_calls=5),
+                      _PoolLeg(cost=0.1, tool_calls=5, side_effect=complete)],
+                "B": [_PoolLeg(cost=0.1, tool_calls=5),
+                      _PoolLeg(cost=0.1, tool_calls=5)],
+            })
+            res = _drive_pool(engine, eng, gate=_gate([2, 0]), models="A,B",
+                              executor_factory=_RecordingFactory())
+            self.assertEqual(res.reason, runloop.DONE)
+            self.assertEqual(res.invocations, 2)
+            # only TWO distinct session ids across 4 build_invocations — each shard REUSED its own session
+            self.assertEqual(len(set(engine.session_ids)), 2)
+            by_model = {}
+            for (m, _b, r, sid) in engine.calls:
+                by_model.setdefault(m, []).append((r, sid))
+            for m in ("A", "B"):
+                (r1, sid1), (r2, sid2) = by_model[m]
+                self.assertFalse(r1)          # wave 1: fresh seed
+                self.assertTrue(r2)           # wave 2: RESUME the same session (the prompt-cache win)
+                self.assertEqual(sid1, sid2)  # the SAME session id reused across waves
+            # 4 classes over 2 shards ⇒ a real CLASS-SHARD partition was handed to the shards
+            self.assertTrue(any("CLASS SHARD" in p for p in engine.prompts))
+            # INVARIANT across the pool: the two shards' disjoint slices still union to all 4 classes
+            shard0 = next(p for p in engine.prompts if "CLASS SHARD (1 of 2)" in p)
+            shard1 = next(p for p in engine.prompts if "CLASS SHARD (2 of 2)" in p)
+            covered = set()
+            for cid in ("xss", "sqli", "idor", "ssrf"):
+                head0 = shard0.split("CLASS SHARD", 1)[1]
+                head1 = shard1.split("CLASS SHARD", 1)[1]
+                if cid in head0:
+                    covered.add(cid)
+                if cid in head1:
+                    covered.add(cid)
+            self.assertEqual(covered, {"xss", "sqli", "idor", "ssrf"})
+
+
 if __name__ == "__main__":
     unittest.main()

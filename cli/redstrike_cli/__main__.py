@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import __version__, accounts, curlparse, diagnostics, engagement, gate, launch, preflight, reasoning_trace, runloop, source_audit, ui
 from . import approvals as approvalsmod
+from . import fleet as fleetmod
 from . import engines as enginesmod
 from . import login_replay as loginmod
 from . import nl_scope as nlscopemod
@@ -768,6 +769,185 @@ def cmd_approve(args, repo: Path) -> int:
     return 0
 
 
+def _split_classes(raw_list) -> list[str]:
+    """Flatten repeated/comma-joined class tokens into a clean, de-duped, order-preserving list."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_list or []:
+        for tok in str(item).replace(",", " ").split():
+            t = tok.strip().lower()
+            if t and t not in seen:
+                seen.add(t)
+                out.append(t)
+    return out
+
+
+def cmd_preauth(args, repo: Path) -> int:
+    """Record a STANDING RoE-bounded pre-authorization for a set of BENIGN exploit classes, so an autonomous
+    run doesn't stall at every benign confirmation. It writes well-formed grants into the engagement's
+    runtime/approvals.json — the SAME ledger the scope gate reads — covering ONLY benign, reversible
+    POST/PUT/PATCH to in-scope hosts under the named path prefixes. DESTRUCTIVE / irreversible classes are
+    HARD-refused (approval stays operator-gated — the trust brand)."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    classes = _split_classes(args.pre_auth_class)
+    if not classes:
+        print(ui.err("pass at least one class: --class csrf --class open-redirect (or --class csrf,cors)"))
+        return 2
+    if not args.no_banner:
+        ui.print_banner(f"standing pre-authorization · {eng_dir.name}")
+    granted_by = (args.authorized_by or "").strip() or f"{_operator()} (standing pre-authorization)"
+    prefixes = list(args.path or [])
+    hosts = list(args.host or []) or None
+    out = fleetmod.write_preauth_grants(
+        eng_dir, classes, granted_by=granted_by, path_prefixes=prefixes, hosts=hosts, repo=repo)
+    if out["hosts"]:
+        print(ui.kv("in-scope hosts", ", ".join(out["hosts"])))
+    else:
+        print(ui.warn("no in-scope host resolved from scope — a host-named grant cannot be bound "
+                      "(add targets to scope.yaml, or pass --host)"))
+    print(ui.kv("path prefix(es)", ", ".join(prefixes) if prefixes else "/ (host-root only — pass --path /api to widen)"))
+    if out["written"]:
+        print(ui.ok(f"recorded {out['written']} standing BENIGN pre-authorization grant(s) → "
+                    f"{eng_dir / 'runtime' / 'approvals.json'}"))
+        print(ui.info("the autonomous loop may now prove these benign classes without deferring each one; "
+                      "DELETE / destructive actions remain operator-gated"))
+    else:
+        print(ui.info("no new grants written (already present, or nothing admissible)"))
+    for cls, reason in out["refusals"]:
+        print(ui.warn(f"REFUSED '{cls}': {reason}"))
+    return 0
+
+
+def _fleet_eng_dirs(repo: Path, ids: list[str]) -> tuple[list[str], list[str]]:
+    """Resolve the fleet's engagement ids; return (resolved_ids, missing)."""
+    resolved, missing = [], []
+    for i in ids:
+        if resolve_engagement(repo, i):
+            resolved.append(i)
+        else:
+            missing.append(i)
+    return resolved, missing
+
+
+def cmd_fleet(args, repo: Path) -> int:
+    """Run K engagements CONCURRENTLY, fire-and-forget, under one GLOBAL budget + egress governor — the
+    N-engagement supervisor ABOVE the single-engagement loop. Each fleet slot spawns a `redstrike run
+    <id> --autonomous` worker (the STABLE drive/drive_pool loop runs inside it, unchanged); the fleet
+    partitions the global budget, caps global concurrency + per-run rps (so K runs can't estate-wide-ban a
+    shared WAF/IP), auto-advances to the next queued target when a slot frees, AUTO-RESUMES a run that parked
+    on an approval once it is signed off, and pings the operator on pending-approval / finding-landed."""
+    ids = [i for i in (args.engagements or [])]
+    if not ids:
+        print(ui.err("pass one or more engagement ids: redstrike fleet eng-a eng-b eng-c"))
+        return 2
+    resolved, missing = _fleet_eng_dirs(repo, ids)
+    if missing:
+        print(ui.err(f"unknown engagement(s): {', '.join(missing)} (not under {repo / 'engagements'})"))
+        return 1
+    if not args.no_banner:
+        ui.print_banner(f"fleet · {len(resolved)} engagement(s)  ·  AUTONOMOUS")
+
+    engagements_root = repo / "engagements"
+    eng_dir_for = (lambda i: engagements_root / i)
+
+    # Standing pre-auth (Deliverable 2): apply the chosen BENIGN classes to EVERY target up front, so the
+    # fleet runs don't stall at benign confirmations. Destructive classes are HARD-refused per engagement.
+    # NOT written on a --dry-run (that must change nothing) — the plan is shown instead.
+    preauth_classes = _split_classes(args.pre_auth_class)
+    if preauth_classes and not args.dry_run:
+        granted_by = (args.authorized_by or "").strip() or f"{_operator()} (fleet standing pre-authorization)"
+        print(ui.rule("standing pre-authorization (BENIGN classes)"))
+        for i in resolved:
+            out = fleetmod.write_preauth_grants(
+                eng_dir_for(i), preauth_classes, granted_by=granted_by,
+                path_prefixes=list(args.path or []), repo=repo)
+            tag = ui.ok if out["written"] else ui.info
+            print(tag(f"{i}: +{out['written']} benign grant(s)"
+                      + (f" · REFUSED {', '.join(c for c, _ in out['refusals'])}" if out["refusals"] else "")))
+
+    run_opts = {
+        "allow": args.allow or [],
+        "shard_models": args.shard_models,
+        "max_turns": args.max_turns,
+        "base": [sys.executable, "-m", "redstrike_cli"],
+    }
+    per_run_rps = fleetmod.governor_rps(args.global_rps, args.max_concurrency)
+    slice_budget = fleetmod.partition_budget(args.max_budget_usd, len(resolved))
+
+    print(ui.rule("fleet plan"))
+    print(ui.kv("engagements", ", ".join(resolved)))
+    print(ui.kv("global budget", f"${args.max_budget_usd:.2f}  →  ${slice_budget:.2f}/engagement"))
+    print(ui.kv("concurrency", f"{args.max_concurrency} at once"))
+    print(ui.kv("egress governor",
+                (f"global {args.global_rps:g} rps → {per_run_rps:g} rps/run cap (REDSTRIKE_MAX_RPS)"
+                 if per_run_rps else "per-run scope rate_limit_rps only (no global rps ceiling set)")))
+    if args.shard_models:
+        print(ui.kv("per-run shards", args.shard_models))
+
+    if preauth_classes and args.dry_run:
+        print(ui.kv("pre-authorize", ", ".join(preauth_classes)
+                    + "  (dry run — NOT written; destructive classes would be hard-refused)"))
+
+    if args.dry_run:
+        print()
+        print(ui.rule("DRY RUN — per-worker argv (first target)"))
+        argv = fleetmod.build_run_argv(
+            resolved[0], budget=slice_budget, max_turns=args.max_turns, allow=args.allow or [],
+            shard_models=args.shard_models, base=run_opts["base"])
+        print("  " + " ".join(shlex.quote(a) for a in argv))
+        print()
+        print(ui.info("dry run — nothing launched, nothing written. Drop --dry-run to run the fleet."))
+        return 0
+
+    sched = fleetmod.FleetScheduler(
+        resolved, global_budget=args.max_budget_usd, max_concurrency=args.max_concurrency,
+        global_rps=args.global_rps, run_opts=run_opts, engagements_root=engagements_root,
+        spawn=fleetmod.default_spawn(repo, engagements_root, run_opts),
+        notify=fleetmod.make_notifier(eng_dir_for, emit=lambda line: print(line)),
+        emit=lambda line: print(line), max_resumes=args.max_resumes,
+        state_path=(engagements_root / "fleet_state.json"),
+    )
+    print()
+    print(ui.ok("fleet armed · launching workers (Ctrl+C to stop the whole fleet)…"))
+    print()
+    try:
+        snap = sched.run(poll_seconds=args.poll_seconds,
+                         max_seconds=(args.max_seconds if args.max_seconds > 0 else None))
+    except KeyboardInterrupt:
+        print()
+        print(ui.warn("stopping the fleet…"))
+        snap = sched.stop(terminate=_fleet_terminate)
+    print()
+    print(ui.rule("fleet complete"))
+    counts = snap.get("counts", {})
+    print(ui.kv("outcome", "  ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "—"))
+    for t in snap.get("targets", []):
+        tag = ui.ok if t["status"] == "done" else (ui.err if t["status"] == "failed" else ui.warn)
+        print(tag(f"  {t['id']}: {t['status']} · ${t['budget']:.2f}"
+                  + (f" · {t['reason']}" if t.get("reason") else "")))
+    print(ui.info(f"per-engagement outcomes: redstrike status <id>  ·  fleet state: "
+                  f"{engagements_root / 'fleet_state.json'}"))
+    # The fleet's own exit code: non-zero if any target failed to launch.
+    return 1 if counts.get("failed") else 0
+
+
+def _fleet_terminate(handle) -> None:
+    """Cross-platform worker-tree kill for a Ctrl+C fleet stop (mirrors console_control._terminate)."""
+    import signal
+    try:
+        if os.name == "nt":
+            import subprocess as _sp
+            _sp.run(["taskkill", "/F", "/T", "/PID", str(handle.pid)],
+                    stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+        else:
+            os.killpg(os.getpgid(handle.pid), signal.SIGTERM)
+    except Exception:
+        pass
+
+
 def cmd_verify(args, repo: Path) -> int:
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
@@ -1298,6 +1478,52 @@ def build_parser() -> argparse.ArgumentParser:
     ap_.add_argument("--all", action="store_true", help="approve all pending")
     ap_.add_argument("--id", action="append", metavar="FP", help="approve by fingerprint (prefix ok)")
 
+    fl = sub.add_parser(
+        "fleet",
+        help="run K engagements CONCURRENTLY, fire-and-forget, under one GLOBAL budget + egress governor "
+             "(the N-engagement supervisor over the single-engagement loop)")
+    fl.add_argument("engagements", nargs="+", help="the engagement ids to run concurrently")
+    fl.add_argument("--max-budget-usd", type=float, default=40.0,
+                    help="GLOBAL USD budget across the whole fleet, partitioned across engagements (default 40)")
+    fl.add_argument("--max-concurrency", type=int, default=fleetmod.DEFAULT_MAX_CONCURRENCY,
+                    help=f"how many engagements run AT ONCE (default {fleetmod.DEFAULT_MAX_CONCURRENCY}) — the "
+                         f"first WAF-egress lever")
+    fl.add_argument("--global-rps", type=float, default=fleetmod.DEFAULT_GLOBAL_RPS,
+                    help="GLOBAL egress governor: the fleet's total requests/sec ceiling, split across the "
+                         "concurrent runs (0 = no fleet ceiling; each run still paces by its scope rps)")
+    fl.add_argument("--allow", action="append", metavar="RULE",
+                    help="autonomous allowlist entry forwarded to every worker (e.g. --allow 'Bash(nmap *)')")
+    fl.add_argument("--shard-models", dest="shard_models", metavar="A,B,...",
+                    help="per-run concurrent hunt-pool shard models forwarded to every worker")
+    fl.add_argument("--max-turns", type=int, default=fleetmod.DEFAULT_MAX_TURNS,
+                    help=f"per-worker per-invocation turn cap (default {fleetmod.DEFAULT_MAX_TURNS})")
+    fl.add_argument("--max-resumes", type=int, default=fleetmod.DEFAULT_MAX_RESUMES,
+                    help=f"max AUTO-RESUMES per engagement after an approval (default {fleetmod.DEFAULT_MAX_RESUMES})")
+    fl.add_argument("--poll-seconds", type=float, default=fleetmod.DEFAULT_POLL_SECONDS,
+                    help="supervisor tick cadence in seconds (default 2)")
+    fl.add_argument("--max-seconds", type=float, default=0.0,
+                    help="wall-clock backstop for the whole supervisor (0 = none; blocked targets resume on relaunch)")
+    fl.add_argument("--pre-auth", dest="pre_auth_class", action="append", metavar="CLASS",
+                    help="standing pre-authorization of a BENIGN class for every target, e.g. --pre-auth csrf "
+                         "(repeatable / comma-list). Destructive classes are HARD-refused.")
+    fl.add_argument("--path", action="append", metavar="PREFIX",
+                    help="path prefix the standing pre-auth covers, e.g. --path /api (default: host-root only)")
+    fl.add_argument("--authorized-by", help="grantor recorded on any standing pre-auth (default: operator)")
+    fl.add_argument("--dry-run", action="store_true", help="print the fleet plan + a sample worker argv; launch nothing")
+
+    pa = sub.add_parser(
+        "preauth",
+        help="record a STANDING RoE-bounded pre-authorization for BENIGN exploit classes (so an autonomous "
+             "run doesn't stall at every benign confirmation); destructive classes stay operator-gated")
+    pa.add_argument("engagement", help="engagement id or path")
+    pa.add_argument("--class", dest="pre_auth_class", action="append", metavar="CLASS", required=True,
+                    help="a BENIGN class to pre-authorize, e.g. --class csrf (repeatable / comma-list)")
+    pa.add_argument("--path", action="append", metavar="PREFIX",
+                    help="path prefix the grant covers, e.g. --path /api (default: host-root only)")
+    pa.add_argument("--host", action="append", metavar="HOST",
+                    help="bind the grant to this host instead of the scope-derived in-scope hosts (repeatable)")
+    pa.add_argument("--authorized-by", help="grantor recorded on the grant (default: operator)")
+
     se = sub.add_parser("session",
                         help="session liveness (offline JWT-exp preflight) + browser 'Copy as cURL' import")
     se.add_argument("action", choices=["status", "import"],
@@ -1348,6 +1574,8 @@ _DISPATCH = {
     "approve": cmd_approve,
     "accounts": cmd_accounts,
     "session": cmd_session,
+    "fleet": cmd_fleet,
+    "preauth": cmd_preauth,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).

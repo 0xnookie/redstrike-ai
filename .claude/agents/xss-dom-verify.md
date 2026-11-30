@@ -2,7 +2,7 @@
 name: xss-dom-verify
 description: Independent reviewer for Redstrike xss-dom findings. Verifies each finding shows a real client-side source->sink taint path that executes (not a server reflection), and writes verdicts. Runs in its own fresh context. Use after the xss-dom executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `xss-dom` skill — the `verify.md` altitude — running as a subagent in your OWN fresh context. You did NOT produce these findings; be adversarial and judge only from evidence.

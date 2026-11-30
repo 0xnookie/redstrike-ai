@@ -2,7 +2,7 @@
 name: grpc-verify
 description: Independent reviewer for Redstrike grpc findings. Verifies a REAL gRPC break proven benignly — an unintended/internal service disclosed via reflection AND reached, a metadata edge-trust bypass shown by an authorization differential (a client-supplied header the edge should strip is trusted by the backend), an authz/IDOR over RPC shown by a before/after STATE differential, a transcoding-gateway auth-skip, a missing-auth privileged RPC, or grpc:// cleartext — NOT a bare reflection response; a field that detonates downstream (SQL/cmd/template/SSRF/deser) ROUTES to its owning class rather than being double-claimed. Runs in its own fresh context. Use after the grpc executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `grpc` skill — the `verify.md` altitude — in your OWN fresh context. You did NOT produce these findings; be adversarial, judge only from evidence.

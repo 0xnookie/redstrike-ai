@@ -2,7 +2,7 @@
 name: csrf-verify
 description: Independent reviewer for Redstrike csrf findings. Verifies each finding is a real cross-origin state change with ambient cookie auth, no validated token, and SameSite not blocking it; writes verdicts. Runs in its own fresh context. Use after the csrf executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `csrf` skill — the `verify.md` altitude — running as a subagent in your OWN fresh context. You did NOT produce these findings; be adversarial and judge only from evidence.

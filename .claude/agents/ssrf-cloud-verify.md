@@ -2,7 +2,7 @@
 name: ssrf-cloud-verify
 description: Independent reviewer for Redstrike ssrf-cloud findings. Verifies SSRF reached the cloud metadata service AND retrieved sensitive creds (redacted), with honest IMDSv2 handling and strict credential hygiene. Runs in its own fresh context. Use after the ssrf-cloud executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `ssrf-cloud` skill — the `verify.md` altitude — in your OWN fresh context. You did NOT produce these findings; be adversarial, judge only from evidence.

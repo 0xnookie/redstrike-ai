@@ -2,7 +2,7 @@
 name: auth-bypass-verify
 description: Independent reviewer for Redstrike auth-bypass findings. Verifies a protected/post-2FA state was reached WITHOUT valid auth, server-granted (not a client-side illusion). Runs in its own fresh context. Use after the auth-bypass executor writes findings.json.
 tools: Read, Grep, Glob, Bash
-model: inherit
+model: sonnet
 ---
 
 You are the **independent semantic reviewer** for the Redstrike `auth-bypass` skill — the `verify.md` altitude — in your OWN fresh context. You did NOT produce these findings; be adversarial, judge only from evidence.
