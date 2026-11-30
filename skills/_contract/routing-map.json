@@ -92,6 +92,7 @@
     "endpoint:api": "REST/JSON API endpoints exist",
     "endpoint:graphql": "a GraphQL endpoint exists",
     "endpoint:websocket": "a WebSocket endpoint (ws:// / wss:// / new WebSocket(...)) is reachable",
+    "endpoint:grpc": "a gRPC endpoint (HTTP/2 application/grpc, application/grpc-web, a reflection service, or a JSON-transcoding gateway) is reachable",
     "endpoint:https": "the target serves TLS/HTTPS",
     "flow:auth": "a login / session / token flow exists",
     "flow:login-form": "a login form is present",
@@ -109,6 +110,9 @@
     "tech:wordpress": "WordPress fingerprinted",
     "tech:nextjs": "Next.js fingerprinted",
     "tech:shopware": "Shopware fingerprinted",
+    "tech:sharepoint": "Microsoft SharePoint fingerprinted",
+    "tech:aspnet": "ASP.NET / ASP.NET Core fingerprinted",
+    "tech:springboot": "Spring Boot / Spring Framework fingerprinted",
     "token:opaque-nonjwt": "opaque signed/encrypted non-JWT tokens or cookies",
     "infra:cache-cdn": "a cache or CDN sits in front of the app",
     "infra:proxy-chain": "a front-end/back-end proxy chain (smuggling surface)",
@@ -149,6 +153,7 @@
     "endpoint:api": ["content-discovery", "js-analysis", "host-discovery"],
     "endpoint:graphql": ["content-discovery", "js-analysis"],
     "endpoint:websocket": ["js-analysis", "content-discovery", "host-discovery"],
+    "endpoint:grpc": ["js-analysis", "content-discovery", "host-discovery"],
     "endpoint:https": ["host-discovery"],
     "flow:auth": ["content-discovery", "js-analysis"],
     "flow:login-form": ["content-discovery"],
@@ -166,6 +171,9 @@
     "tech:wordpress": ["host-discovery", "cve-intelligence"],
     "tech:nextjs": ["host-discovery", "js-analysis", "cve-intelligence"],
     "tech:shopware": ["host-discovery", "cve-intelligence"],
+    "tech:sharepoint": ["host-discovery", "cve-intelligence"],
+    "tech:aspnet": ["host-discovery", "js-analysis", "cve-intelligence"],
+    "tech:springboot": ["host-discovery", "cve-intelligence"],
     "token:opaque-nonjwt": ["content-discovery", "js-analysis"],
     "infra:cache-cdn": ["host-discovery"],
     "infra:proxy-chain": ["host-discovery"],
@@ -720,6 +728,24 @@
       "notes": "consumes js-analysis (ws(s):// + new WebSocket endpoints) + auth-context (cookie-vs-token on the handshake); CSWSH (de-dup vs csrf) / message-layer injection / authz-IDOR over frames / missing socket auth / ws:// cleartext; a downstream-detonating payload (XSS/SQLi/cmd) routes to its owning class"
     },
     {
+      "id": "grpc",
+      "session_dependence": "mixed",
+      "name": "gRPC security (reflection enum / metadata edge-trust / transcoding gateway)",
+      "owasp": "-",
+      "phase": "web",
+      "pattern": "single",
+      "feeder": null,
+      "agents": [
+        "grpc"
+      ],
+      "baseline": false,
+      "triggers": [
+        "endpoint:grpc"
+      ],
+      "skip_reason": "no gRPC endpoint (application/grpc / gRPC-Web / reflection / JSON-transcoding gateway) surfaced",
+      "notes": "consumes api-context (the mapped API surface) + js-analysis (gRPC-Web stubs); server-reflection/method enumeration / metadata edge-vs-backend trust bypass (a client-supplied header the edge should strip) / authz-IDOR over RPC / transcoding-gateway auth-skip / missing transport auth / grpc:// cleartext; a downstream-detonating field (SQLi/cmd/SSTI/SSRF/deser) routes to its owning class, a pure REST-object-authz transcoded endpoint to bola-bfla"
+    },
+    {
       "id": "parameter-pollution",
       "session_dependence": "mixed",
       "name": "HTTP parameter pollution",
@@ -880,6 +906,60 @@
       ],
       "skip_reason": "Shopware not fingerprinted",
       "notes": "specializes cve-intelligence for the Shopware stack"
+    },
+    {
+      "id": "framework-sharepoint",
+      "session_dependence": "independent",
+      "name": "Framework: SharePoint",
+      "owasp": "A06",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "framework-base",
+      "agents": [
+        "sharepoint"
+      ],
+      "baseline": false,
+      "triggers": [
+        "tech:sharepoint"
+      ],
+      "skip_reason": "SharePoint not fingerprinted",
+      "notes": "specializes cve-intelligence for the SharePoint stack (on-prem build-CVEs; the ToolShell/Picker/DataSet deserialization class detonation routes to deserialization)"
+    },
+    {
+      "id": "framework-aspnet",
+      "session_dependence": "independent",
+      "name": "Framework: ASP.NET",
+      "owasp": "A06",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "framework-base",
+      "agents": [
+        "aspnet"
+      ],
+      "baseline": false,
+      "triggers": [
+        "tech:aspnet"
+      ],
+      "skip_reason": "ASP.NET not fingerprinted",
+      "notes": "specializes cve-intelligence for the ASP.NET stack (ViewState/machineKey posture, trace.axd/elmah.axd leaks, WCF, Telerik UI; the ViewState/Telerik gadget detonation routes to deserialization)"
+    },
+    {
+      "id": "framework-springboot",
+      "session_dependence": "independent",
+      "name": "Framework: Spring Boot",
+      "owasp": "A06",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "framework-base",
+      "agents": [
+        "springboot"
+      ],
+      "baseline": false,
+      "triggers": [
+        "tech:springboot"
+      ],
+      "skip_reason": "Spring Boot not fingerprinted",
+      "notes": "specializes cve-intelligence for the Spring stack (Actuator exposure/heapdump, SpEL/Spring4Shell version-match, H2 console; route-level exposure routes to exposed-surface, secret values to secrets)"
     },
     {
       "id": "llm",
