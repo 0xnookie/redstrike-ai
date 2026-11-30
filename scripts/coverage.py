@@ -463,9 +463,102 @@ def _active_phases(m: dict, requested: set, signals: set) -> set:
     return phases
 
 
-def plan(m: dict, signals: set, requested_phases: set, engagement: str = "") -> dict:
+# --- ENABLEMENT GATE (honest coverage: an un-enabled class is blocked, never a false clean) ----------- #
+# A handful of classes can only be tested FAITHFULLY with an operator-provided ENABLEMENT: a second test
+# identity ("identity-B") to prove cross-account/cross-role access (IDOR/privesc/BOLA), out-of-band
+# callback infrastructure ("oob") for the blind variants, or a driven browser ("browser"). Without the
+# enablement an executor can only do a shallow single-identity / in-band probe that then gets stamped
+# `attempted`/clean — a FALSE clean that masks an untested surface (the near-missed-P1 / identity gap).
+#
+# The honest representation: when the enablement state is KNOWN and a required enablement is NOT provided,
+# plan() marks such a class `blocked` with a `needs-enablement:` reason (+ machine fields `blocked_kind` /
+# `needs_enablement`) INSTEAD of routing it `pending`. That PRESERVES the surface (a `blocked` class is
+# re-drivable the moment the enablement lands) and keeps it OUT of the covered set (the completion view
+# never counts a `blocked` class as covered) — it is never silently dropped and the deterministic recall
+# floor is untouched. The orchestrator ASK that collects the enablement state lives elsewhere; this is the
+# coverage-side representation + plan behaviour only.
+#
+# `provided_enablements=None` (the default) means the state is UNKNOWN → the gate is OFF (recall-safe,
+# backward-compatible: every existing caller is unchanged). A set (even empty) means the state is KNOWN →
+# the gate fires against it. identity-B is ALSO implied by the standing `identities:multi` recon signal
+# (the operator's second-identity declaration), resolved by the CLI before plan() is called.
+_DEFAULT_ENABLEMENT_REQ = {
+    # The authz family (IDOR + privesc) PROVES a break only with a SECOND identity — A reaching B's object,
+    # a low-priv role performing a high-priv action. With just one identity every pass is a shallow probe
+    # that masquerades as a clear, so without identity-B the class is blocked:needs-enablement, not attempted.
+    "authz": ("identity-B",),
+}
+
+
+def category_enablements(c: dict) -> list:
+    """The operator enablements a category's FAITHFUL execution requires (``identity-B`` a 2nd test identity,
+    ``oob`` out-of-band callback infra, ``browser`` a driven browser, …). Read from the category's optional
+    ``requires_enablement`` field first (data-driven, forward-compatible so the sibling can declare more in
+    the map without touching this code), else the built-in ``_DEFAULT_ENABLEMENT_REQ`` table. [] when the
+    category needs no special enablement. Pure."""
+    raw = c.get("requires_enablement")
+    if isinstance(raw, (list, tuple)):
+        out = [str(x).strip() for x in raw if str(x).strip()]
+        if out:
+            return out
+    return list(_DEFAULT_ENABLEMENT_REQ.get(c.get("id"), ()))
+
+
+def _apply_needs_enablement(entry: dict, c: dict, missing: list) -> None:
+    """Flip a would-be-attempted category to `blocked` with a `needs-enablement:` reason (surface preserved,
+    re-drivable once the enablement lands; never dropped). Records the machine-readable ``blocked_kind`` /
+    ``needs_enablement`` and, for a `pattern: family` category, names EVERY leg in ``blocked_subsurfaces``
+    (the whole family is equally blocked by the missing enablement) so the validator's family-block +
+    per-leg-accounting checks pass without masking an untested sibling. Mutates ``entry`` in place. Pure."""
+    names = ", ".join(missing)
+    entry["status"] = "blocked"
+    entry["reason"] = (f"needs-enablement: {names} — this class's faithful coverage requires it and it was "
+                       f"NOT provided; blocked (surface preserved, re-drivable the moment the enablement "
+                       f"lands) rather than counted as an attempted clear")
+    entry["blocked_kind"] = "needs-enablement"
+    entry["needs_enablement"] = list(missing)
+    if c.get("pattern") == "family":
+        agents = [str(a) for a in (c.get("agents") or []) if str(a).strip()]
+        if len(agents) > 1:
+            entry["blocked_subsurfaces"] = agents
+
+
+def needs_enablement_ids(led: dict) -> list:
+    """Category ids `blocked` specifically because an operator enablement is missing (``blocked_kind ==
+    'needs-enablement'``). The completion view shows these as an HONEST, reason-ed gap — NOT covered,
+    NOT a false clean — distinct from an over-cautious approval block. Pure, sorted."""
+    out = []
+    for c in (led or {}).get("categories", []) or []:
+        if isinstance(c, dict) and str(c.get("blocked_kind", "")) == "needs-enablement":
+            cid = c.get("id") or c.get("name")
+            if cid:
+                out.append(str(cid))
+    return sorted(out)
+
+
+def resolve_enablements(raw, signals) -> set:
+    """Resolve the KNOWN operator-enablement set for the plan gate from the ``--enablements`` CLI value.
+    ``raw is None`` (the flag absent) returns None → the gate stays OFF (recall-safe, backward compatible).
+    When the flag is given (any value, incl. an empty string) the state is declared KNOWN: parse the CSV and
+    ALSO imply ``identity-B`` from the standing ``identities:multi`` recon signal (the operator's second-
+    identity declaration), so a caller need only name ``oob``/``browser`` explicitly. Pure."""
+    if raw is None:
+        return None
+    out = {t.strip() for t in str(raw).split(",") if t.strip()}
+    if signals and "identities:multi" in signals:
+        out.add("identity-B")
+    return out
+
+
+def plan(m: dict, signals: set, requested_phases: set, engagement: str = "",
+         provided_enablements: set = None) -> dict:
     """Deterministically route every category. signals=None means 'no recon signal data' -> attempt
-    every in-scope category (recall-safe default); an empty set means 'signals gathered, none present'."""
+    every in-scope category (recall-safe default); an empty set means 'signals gathered, none present'.
+
+    ``provided_enablements`` is the KNOWN set of operator enablements (identity-B / oob / browser). None
+    (the default) leaves the enablement gate OFF (recall-safe, backward compatible); a set turns it on, and
+    a routed (`pending`) class that REQUIRES an enablement not in the set is marked blocked:needs-enablement
+    (surface preserved, never dropped, never a false clean) — see the ENABLEMENT GATE note above."""
     active = _active_phases(m, requested_phases, signals)
     cats = []
     for c in m["categories"]:
@@ -495,6 +588,13 @@ def plan(m: dict, signals: set, requested_phases: set, engagement: str = "") -> 
             else:
                 entry["status"] = "skipped"
                 entry["reason"] = c.get("skip_reason") or "no routing trigger matched"
+        # ENABLEMENT GATE: only downgrades a would-be-attempted (`pending`) class when the enablement state
+        # is KNOWN and a required enablement is missing — a skipped/n-a/pipeline class is not routed here
+        # anyway, and `blocked` preserves the surface (never a drop, never a false clean).
+        if provided_enablements is not None and entry["status"] == "pending":
+            missing = [e for e in category_enablements(c) if e not in provided_enablements]
+            if missing:
+                _apply_needs_enablement(entry, c, missing)
         if c.get("risk"):
             entry["reason"] += f" [{c['risk']}-risk]"
         cats.append(entry)
@@ -772,9 +872,37 @@ def selftest() -> int:
     assert _host_of("https://user:pw@App.ACME.com:8443/x?y=1") == "app.acme.com", _host_of
     _plan = build_host_plan("acme-eng", _hd, _surf, _th)
     assert _plan["hosts"] == _ranked and "ORDER" in _plan["note"]
+    # ENABLEMENT GATE: a routed class needing an un-provided enablement is blocked:needs-enablement (surface
+    # preserved, NOT a false clean), never dropped; the gate is OFF when the state is unknown (recall-safe).
+    _led_gate = plan(m, {"objref:enumerable"}, {"web"}, provided_enablements=set())
+    _authz = next(c for c in _led_gate["categories"] if c["id"] == "authz")
+    assert _authz["status"] == "blocked" and _authz["blocked_kind"] == "needs-enablement", _authz
+    assert _authz["needs_enablement"] == ["identity-B"], _authz
+    assert sorted(_authz["blocked_subsurfaces"]) == ["idor", "privesc"], _authz  # whole family blocked
+    assert needs_enablement_ids(_led_gate) == ["authz"], _led_gate
+    # validate() ACCOUNTS for the family block cleanly — the needs-enablement reason + enumerated legs raise
+    # NO complaint about authz (a reason-ed, leg-enumerated block is not a silent gap or an unnamed mask);
+    # the only validation errors on a fresh plan are the other categories still `pending`.
+    with tempfile.TemporaryDirectory() as _gd:
+        _ge = Path(_gd)
+        atomic_write(_ge / LEDGER_NAME, json.dumps(_led_gate, indent=2) + "\n")
+        _vok, _vl, _vm = validate(_ge, m)
+        assert not any("authz" in _msg for _msg in _vm), _vm   # the needs-enablement block is clean
+    assert "authz" in redrivable_ids(_led_gate, m), "a needs-enablement block is re-drivable, not covered"
+    # identity-B provided (explicitly OR via the identities:multi signal) -> NOT gated, routes pending.
+    _led_ok = plan(m, {"objref:enumerable"}, {"web"}, provided_enablements={"identity-B"})
+    assert next(c for c in _led_ok["categories"] if c["id"] == "authz")["status"] == "pending"
+    assert resolve_enablements("", {"identities:multi"}) == {"identity-B"}
+    assert resolve_enablements(None, {"identities:multi"}) is None       # flag absent -> gate off
+    _led_sig = plan(m, {"objref:enumerable", "identities:multi"}, {"web"},
+                    provided_enablements=resolve_enablements("", {"objref:enumerable", "identities:multi"}))
+    assert next(c for c in _led_sig["categories"] if c["id"] == "authz")["status"] == "pending"
+    # gate OFF (provided_enablements=None) -> byte-identical legacy routing: authz stays pending.
+    _led_off = plan(m, {"objref:enumerable"}, {"web"})
+    assert next(c for c in _led_off["categories"] if c["id"] == "authz")["status"] == "pending"
     print("coverage.py selftest: OK "
           f"({len(ids)} categories, {len(set(agents))} executors, orphans wired, phases auto-activate, "
-          f"executor-marks ingest + reaffirm, host-ranking)")
+          f"executor-marks ingest + reaffirm, host-ranking, enablement-gate)")
     return 0
 
 
@@ -1521,6 +1649,12 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="print the routing map categories")
     ap.add_argument("--selftest", action="store_true", help="internal consistency check (CI)")
     ap.add_argument("--signals", help="signals JSON file, or '-' for stdin (omit = none => attempt all)")
+    ap.add_argument("--enablements", default=None,
+                    help="--plan: comma-separated operator enablements that are PROVIDED (identity-B,oob,"
+                         "browser). Passing the flag turns on the enablement gate — a routed class that "
+                         "REQUIRES a missing enablement is marked blocked:needs-enablement (surface "
+                         "preserved, not a false clean). identity-B is also implied by the identities:multi "
+                         "signal. Omit the flag to leave the gate off (recall-safe)")
     ap.add_argument("--phases", default="web", help="comma-separated active phases (default: web)")
     ap.add_argument("--engagement", help="engagement dir (plan writes the ledger here; validate reads it)")
     ap.add_argument("--strict", action="store_true", help="validate: a missing ledger is a FAIL, not a warning")
@@ -1538,7 +1672,8 @@ def main() -> int:
         signals = _load_signals(args.signals) if args.signals else None
         phases = {p.strip() for p in args.phases.split(",") if p.strip()}
         eng_name = Path(args.engagement).name if args.engagement else ""
-        led = plan(m, signals, phases, eng_name)
+        enablements = resolve_enablements(args.enablements, signals)
+        led = plan(m, signals, phases, eng_name, provided_enablements=enablements)
         if args.engagement:
             out = Path(args.engagement)
             out.mkdir(parents=True, exist_ok=True)

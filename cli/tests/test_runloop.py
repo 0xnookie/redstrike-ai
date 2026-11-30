@@ -742,18 +742,27 @@ class TestPlanPreSteps(unittest.TestCase):
         calls = []
         orig = runloop._run_script
         runloop._run_script = lambda repo, rel, args, **k: (calls.append((rel, list(args))) or True)
+
+        def _cov_plan_calls():
+            # coverage.py invocations that REBUILD the ledger (--plan) — NOT the --host-plan ranking artifact.
+            return [a for r, a in calls if r == "coverage.py" and "--plan" in a]
+
+        def _host_plan_calls():
+            return [a for r, a in calls if r == "coverage.py" and "--host-plan" in a]
         try:
             with _Eng() as eng:
                 runloop.run_plan_steps(pathlib.Path("/repo"), eng)
                 rels = [c[0] for c in calls]
                 self.assertIn("surface.py", rels)
-                self.assertIn("coverage.py", rels)   # ledger absent -> deterministically plan it
+                self.assertTrue(_cov_plan_calls())    # ledger absent -> deterministically plan it
+                self.assertTrue(_host_plan_calls())   # host plan is (re)built every resume (DELIVER 3)
                 calls.clear()
                 _write_ledger(eng, [{"id": "xss", "status": "attempted", "findings_count": 1}])
                 runloop.run_plan_steps(pathlib.Path("/repo"), eng)
                 rels = [c[0] for c in calls]
                 self.assertIn("surface.py", rels)        # idempotent merge still runs
-                self.assertNotIn("coverage.py", rels)    # guarded off -> attempted/count preserved
+                self.assertFalse(_cov_plan_calls())      # --plan guarded off -> attempted/count preserved
+                self.assertTrue(_host_plan_calls())      # --host-plan still runs (idempotent, writes no ledger)
         finally:
             runloop._run_script = orig
 
@@ -765,7 +774,8 @@ class TestPlanPreSteps(unittest.TestCase):
             with _Eng() as eng:
                 (eng / "signals.json").write_text("[]", encoding="utf-8")
                 runloop.run_plan_steps(pathlib.Path("/repo"), eng)
-                cov_args = next(a for r, a in calls if r == "coverage.py")
+                # the ledger-REBUILD call (--plan), not the --host-plan ranking artifact, carries the signals.
+                cov_args = next(a for r, a in calls if r == "coverage.py" and "--plan" in a)
                 self.assertIn("--signals", cov_args)
         finally:
             runloop._run_script = orig
@@ -796,6 +806,100 @@ class TestPlanPreSteps(unittest.TestCase):
                 self.assertEqual(len(calls), 1)   # ran before the one resume leg, NOT the first leg
         finally:
             runloop.run_plan_steps = orig
+
+
+_REPO = pathlib.Path(__file__).resolve().parents[2]   # worktree/repo root holding scripts/
+
+
+class TestHostPlanGeneration(unittest.TestCase):
+    """DELIVER 3 turn-on: run_plan_steps GENERATES host_plan.json each resume (via coverage.py --host-plan),
+    so the shipped host_focus_clause + drive_pool host-sharding actually fire. End-to-end against the REAL
+    scripts/coverage.py: a multi-host engagement yields a non-empty, tiered host_plan.json and the loop
+    orders/shards by it (rich hosts deep, long-tail/zero-surface hosts sampled — never dropped)."""
+
+    def _seed_recon(self, eng):
+        # a multi-host estate: app (3 surfaces) + admin (2) are rich; cdn + two subdomains have none.
+        (eng / "host-discovery").mkdir(parents=True, exist_ok=True)
+        (eng / "host-discovery" / "host_discovery.json").write_text(json.dumps({
+            "live_hosts": [{"host": "app.acme.com"}, {"host": "admin.acme.com"}, {"host": "cdn.acme.com"}],
+            "subdomains": ["lonely.acme.com", "quiet.acme.com"],
+        }), encoding="utf-8")
+        surfaces = [
+            {"id": "e1", "kind": "endpoint", "value": "https://app.acme.com/a"},
+            {"id": "e2", "kind": "endpoint", "value": "https://app.acme.com/b"},
+            {"id": "e3", "kind": "endpoint", "value": "https://app.acme.com/c"},
+            {"id": "e4", "kind": "endpoint", "value": "https://admin.acme.com/x"},
+            {"id": "e5", "kind": "endpoint", "value": "https://admin.acme.com/y"},
+        ]
+        (eng / "surface_ledger.json").write_text(
+            json.dumps({"engagement": eng.name, "surfaces": surfaces}), encoding="utf-8")
+
+    def test_run_plan_steps_generates_tiered_host_plan(self):
+        if not (_REPO / "scripts" / "coverage.py").is_file():
+            self.skipTest("scripts/coverage.py not found from the test's repo-root guess")
+        with _Eng() as eng:
+            self._seed_recon(eng)
+            runloop.run_plan_steps(_REPO, eng)   # real scripts: surface.py --plan then coverage.py --host-plan
+            hp = eng / "host_plan.json"
+            self.assertTrue(hp.is_file(), "run_plan_steps must GENERATE host_plan.json")
+            doc = json.loads(hp.read_text(encoding="utf-8"))
+            hosts = {h["host"]: h for h in doc.get("hosts", [])}
+            self.assertTrue(hosts, "host_plan must be non-empty for a multi-host engagement")
+            # every discovered host is still listed — ORDER/budget only, never a drop.
+            self.assertEqual(set(hosts), {"app.acme.com", "admin.acme.com", "cdn.acme.com",
+                                          "lonely.acme.com", "quiet.acme.com"})
+            self.assertEqual(hosts["app.acme.com"]["tier"], "deep")       # richest host -> deep
+            self.assertEqual(hosts["cdn.acme.com"]["tier"], "sample")     # zero-surface -> sampled (floored)
+            self.assertEqual(hosts["lonely.acme.com"]["tier"], "sample")
+            self.assertIn("ORDER", doc.get("note", ""))                   # host_plan is ORDER-only, no ledger
+
+    def test_host_focus_clause_orders_and_shards_generated_plan(self):
+        if not (_REPO / "scripts" / "coverage.py").is_file():
+            self.skipTest("scripts/coverage.py not found from the test's repo-root guess")
+        with _Eng() as eng:
+            self._seed_recon(eng)
+            runloop.run_plan_steps(_REPO, eng)
+            # the loop ORDERS by the generated plan: rich hosts hunted DEEP first, long tail SAMPLED.
+            clause = runloop.host_focus_clause(eng)
+            self.assertIn("HOST SCHEDULE", clause)
+            self.assertIn("app.acme.com", clause)        # the deep host is named for depth-first effort
+            self.assertIn("SAMPLE", clause)              # the long tail is sampled (floor), not skipped
+            # the drive_pool seam SHARDS the deep hosts so two shards never pile onto the same host.
+            s0 = runloop.host_focus_clause(eng, shard_idx=0, n_shards=2)
+            s1 = runloop.host_focus_clause(eng, shard_idx=1, n_shards=2)
+            self.assertIn("app.acme.com", s0)            # deep[0::2]
+            self.assertNotIn("app.acme.com", s1)         # partitioned away from shard 1
+            self.assertIn("admin.acme.com", s1)          # deep[1::2]
+
+
+class TestNeedsEnablementContinuePrompt(unittest.TestCase):
+    """DELIVER 2 (runloop side): a class blocked because an operator ENABLEMENT is missing is surfaced
+    HONESTLY in the continue-prompt — queued for the operator, explicitly NOT 'run detection now' — so a
+    shallow pass can't masquerade as a clear. It stays outstanding (honest 'partial'), never dropped."""
+
+    def test_needs_enablement_block_rendered_distinctly(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [
+                {"id": "authz", "status": "blocked", "blocked_kind": "needs-enablement",
+                 "needs_enablement": ["identity-B"],
+                 "reason": "needs-enablement: identity-B — ...", "blocked_subsurfaces": ["idor", "privesc"]},
+                {"id": "csrf", "status": "blocked", "reason": "approval-gated"},
+            ])
+            p = runloop.continue_prompt("acme-eng", eng)
+            self.assertIn("authz", p)
+            self.assertIn("needs identity-B", p)          # the missing enablement is named
+            self.assertIn("queued for the operator", p)   # honest: awaiting the operator, not run-now
+            # the ordinary (approval) block still gets the run-detection-now wording — the two are distinct.
+            self.assertIn("NON-DESTRUCTIVE detection now", p)
+
+    def test_needs_enablement_block_keeps_run_outstanding(self):
+        # it is still outstanding/redrivable, so the run can never read 'complete' with it open.
+        with _Eng() as eng:
+            led = {"categories": [{"id": "authz", "status": "blocked",
+                                   "blocked_kind": "needs-enablement",
+                                   "needs_enablement": ["identity-B"]}]}
+            self.assertIn("authz", runloop.redrivable_ids(led))
+            self.assertEqual([c["id"] for c in runloop.outstanding_categories(led)], ["authz"])
 
 
 # --- Wave-2 (2b) multi-process worker-pool scheduler -------------------------

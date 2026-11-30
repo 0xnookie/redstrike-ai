@@ -576,6 +576,15 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         st = str(c.get("status", "")).lower()
         if st == "pending":
             tag = "pending — run it now"
+        elif st == "blocked" and str(c.get("blocked_kind", "")) == "needs-enablement":
+            # An un-enabled class is NOT an over-cautious approval block: it genuinely CANNOT be faithfully
+            # tested without an operator enablement (a 2nd identity / OOB infra / a driven browser). Surface
+            # it honestly — do NOT tell the engine to "run detection now" (a shallow pass would masquerade as
+            # a clear); it stays outstanding (so the run is an honest 'partial', never a false 'complete')
+            # until the operator provides the enablement, then it is re-driven.
+            need = ", ".join(c.get("needs_enablement") or []) or "an operator enablement"
+            tag = (f"blocked: needs {need} (NOT provided) — surface preserved, queued for the operator; do "
+                   f"NOT stamp it attempted/clean, run it only once the enablement lands")
         elif st == "blocked":
             tag = "blocked as approval-gated — run its NON-DESTRUCTIVE detection now (detection is not gated)"
         else:
@@ -978,6 +987,13 @@ def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
     eng, repo = Path(eng_dir), Path(repo)
     # 1. surface ledger — idempotent merge: safe on every resume, folds in surface discovered since.
     _run_script(repo, "surface.py", ["--plan", "--engagement", str(eng)])
+    # 1b. HOST PLAN (DELIVER 3 turn-on): (re)build <eng>/host_plan.json from the recon artifacts each resume
+    #     so the shipped host_focus_clause + drive_pool host-sharding actually FIRE — PR #142 added the
+    #     reader/sharder but nothing wrote the plan, leaving an 18k-sub estate on one uniform budget. This is
+    #     ORDER + DEPTH-BUDGET only: coverage.py --host-plan re-derives it idempotently from host-discovery +
+    #     the (just-merged) surface ledger + the latest transport health, writes NO coverage ledger and never
+    #     skips a host ('sample' is a floor-coverage tier). Runs AFTER step 1 so it reads the fresh surface.
+    _run_script(repo, "coverage.py", ["--host-plan", "--engagement", str(eng)])
     # 2. coverage ledger — CREATE it only when absent; a rebuild over an existing ledger would clobber the
     #    attempted/findings_count progress the loop reads. (On resume it normally already exists.)
     if not (eng / "coverage_ledger.json").is_file():
