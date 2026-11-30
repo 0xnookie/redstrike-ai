@@ -78,6 +78,7 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 6. Emit a short stats summary — INCLUDING the **measured evidence-sufficiency numbers** (see §Evidence-sufficiency): run `python scripts/evidence_score.py --engagement <dir> --aggregate` and fold its output into `summary.md` + the executive summary · `scripts/evidence_score.py` · `summary.md`
 7. **Seal the evidence vault (chain of custody)** — `python scripts/evidence_seal.py --engagement <dir>`: hashes every evidence/poc artifact into `evidence/manifest.json` and populates each finding's `evidence[].sha256`. Then self-verify — `python scripts/evidence_seal.py --engagement <dir> --verify` (exit 0 required; exit 3 = a tamper signal: an altered/missing/unsealed artifact — STOP and reconcile, do not ship a report over unverifiable evidence) · `scripts/evidence_seal.py` · `evidence/manifest.json` · §Chain of custody
 7b. **OPTIONAL (config-gated) — machine-interchange exports.** When the engagement opts in (`scope.yaml` `reporting.export_formats: true`, DEFAULT off → this step is skipped and nothing else changes), emit CI/dashboard-ready exports from the consolidated findings: `python scripts/export_formats.py --engagement <dir>` writes `report/exports/findings.sarif` (SARIF 2.1.0 — reuses the js-analysis rule/result/severity→level mapping) + `report/exports/junit.xml` (one `<testcase><failure>` per accepted/blocked finding, so a pipeline can gate on "no confirmed findings"). Purely additive — the report + consolidated JSON are unchanged · `scripts/export_formats.py` · `report/exports/{findings.sarif,junit.xml}` · §Interchange exports
+7c. **OPTIONAL — branded document packaging (the final client deliverable).** Package the finished markdown `report.md` into a branded, paginated PDF / DOCX / HTML: `python scripts/render_report.py --engagement <dir> --format pdf,docx --brand <brand.json>` → `report/package/report.{html,docx,pdf}`. **The markdown stays the SOURCE OF TRUTH** — this only re-flows it (cover page, letterhead placeholder, ToC, risk-ordered finding writeups, the Coverage/Limitations + disproved-candidates appendix carry through verbatim); it never re-derives findings/coverage/severity. Purely additive · `scripts/render_report.py` · `report/package/report.{html,docx,pdf}` · §Report packaging
 8. /REVIEW SKILL · `review.md`
 
 ## Tools
@@ -92,6 +93,7 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 `findings_consolidated.json` · `report.md` · `summary.md` · `evidence/manifest.json` · `logs/`
 OPTIONAL (config-gated): `report/exports/findings.sarif` + `report/exports/junit.xml` (step 7b);
 `report/scan_diff.json` (+ optional `report/scan_diff.{md,html}`) when a baseline is supplied (§Retest / scan-diff).
+OPTIONAL (packaging step 7c): `report/package/report.{html,docx,pdf}` — the branded client deliverable (§Report packaging).
 
 ## Phases
 - **Phase 1 (generic):** collect + filter-to-accepted + de-dupe.
@@ -193,6 +195,35 @@ python scripts/export_formats.py --engagement <dir>        # writes report/expor
   (`composite:true`) are excluded from both exports — they re-state already-counted bugs.
 
 Enable it per engagement with `scope.yaml` `reporting.export_formats: true`.
+
+## Report packaging  (branded, paginated PDF / DOCX / HTML — the client deliverable)
+The reporting flow is markdown-first, but clients and compliance reviewers want a branded, paginated,
+signable document. `scripts/render_report.py` is the **final packaging step** over the finished markdown
+`report.md` (reporting's, or the engagement-docs full report) — it re-flows the markdown into a professional
+deliverable. The **markdown stays the SOURCE OF TRUTH**; the renderer is a packaging layer that never
+re-derives findings, coverage, or severity (those already live in the markdown, built from the ledgers).
+
+```
+python scripts/render_report.py --engagement <dir> --format pdf,docx [--brand brand.json]
+# or explicitly:  --input <dir>/report/report.md --out-dir <dir>/report/package --format html,docx,pdf
+# -> report/package/report.{html,docx,pdf}
+```
+
+What it produces: a **cover page**, a **letterhead PLACEHOLDER** (configurable — no real brand is hard-coded;
+override `firm_name` / `letterhead` / colours via `--brand brand.json` or the `BrandConfig` defaults), a
+**table of contents**, the **risk-ordered finding writeups with evidence**, and the **Coverage/Limitations +
+disproved-candidates appendix** — all carried through verbatim from the markdown, re-flowed and paginated.
+
+- **Dependency policy (stdlib-first; CI-safe):**
+  - **HTML** — pure stdlib. A branded, print-ready document (Print → Save as PDF). Always produced.
+  - **DOCX** — pure stdlib (minimal WordprocessingML via `zipfile`). A real Word document; no library needed.
+  - **PDF** — needs the **OPTIONAL `reportlab`** library (`pip install reportlab`). It is imported LAZILY, so
+    the module runs and unit-tests with reportlab ABSENT. When PDF is requested and reportlab is **not**
+    installed, the renderer **degrades gracefully**: it prints a clear "install reportlab for native PDF"
+    message and writes the print-ready **HTML fallback** instead (which prints to a paginated PDF). The run
+    still exits 0 — CI never installs the heavy lib, so only the fallback branch runs there.
+- **Additive + non-destructive:** `report.md` + `findings_consolidated.json` are unchanged; packaging only
+  reads them. Default `--format` is `html,docx` (both stdlib); add `pdf` for native PDF when reportlab is on.
 
 ## Coverage & Limitations + Disproved candidates  (empty ≠ clean — make the gaps and the ruled-outs legible)
 Two mandatory report sections render honestly what the headline finding list cannot show: what was NOT reached,
