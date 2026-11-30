@@ -59,6 +59,70 @@ def _load_json(path: Path):
         return None
 
 
+# --- close-time COVERAGE-FLOOR gate (empty ≠ complete; drive every category off `pending`) ------------- #
+# The diagnostics classifier reads `clean-tested` off a SINGLE attempted category (any positive evidence of
+# testing), so a run with 1/50 attempted and 49 still-pending would record `clean-tested` and read 100% green
+# — the exact silent-no-op this close exists to catch. At close every ROUTED category must be driven off
+# `pending` (attempted, or explicitly WAIVED with a reason), and a `clean-tested` record is gated on the
+# attempted-ratio floor: below it (a large share pending/unattempted) the record is DOWNGRADED to
+# degraded-empty with a concrete reason, never silently clean. Mirrors verify_completion._coverage_floor_errors.
+_COVERAGE_ATTEMPTED_FLOOR = 0.80  # share of ROUTED (pending+attempted+blocked) categories that must be attempted
+
+
+def _coverage_floor_shortfall(eng: Path):
+    """(ok, pending_ids, attempted_ratio) for the close-time coverage floor (dependency-free — reads the
+    ledger directly). ok=True when there is nothing to assert (no routed category / absent ledger) OR the
+    floor is met with zero pending. routed = attempted+pending+blocked (skipped/n-a are deliberate non-runs)."""
+    led = _load_json(eng / "coverage_ledger.json")
+    attempted = pending = blocked = 0
+    pend = []
+    cats = (led.get("categories") if isinstance(led, dict) else None) or []
+    for c in cats:
+        if not isinstance(c, dict):
+            continue
+        st = str(c.get("status", "")).lower()
+        if st == "attempted":
+            attempted += 1
+        elif st == "pending":
+            pending += 1
+            pend.append(str(c.get("id") or c.get("name") or "?"))
+        elif st == "blocked":
+            blocked += 1
+    routed = attempted + pending + blocked
+    if routed == 0:
+        return True, [], 1.0
+    ratio = attempted / routed
+    ok = (not pend) and ratio >= _COVERAGE_ATTEMPTED_FLOOR
+    return ok, sorted(pend), ratio
+
+
+def _coverage_floor_reason(pending_ids, ratio: float) -> str:
+    """The degraded_reason stamped on a clean-tested record downgraded for a coverage-floor shortfall."""
+    if pending_ids:
+        shown = ", ".join(pending_ids[:12]) + ("..." if len(pending_ids) > 12 else "")
+        return (f"coverage floor not met: {len(pending_ids)} routed categor"
+                f"{'y is' if len(pending_ids) == 1 else 'ies are'} still pending/unattempted ({shown}); "
+                f"attempted-ratio {ratio:.0%} < floor {_COVERAGE_ATTEMPTED_FLOOR:.0%} -- empty is not clean "
+                "(drive each off pending, or WAIVE it with a reason, before concluding)")
+    return (f"coverage floor not met: attempted-ratio {ratio:.0%} < floor {_COVERAGE_ATTEMPTED_FLOOR:.0%} -- a "
+            "mostly-blocked/unattempted coverage map is a DEGRADED run, not a clean test")
+
+
+def warn_incomplete_coverage(eng: Path) -> list:
+    """Emit a LOUD stderr warning for every routed category still `pending` at close (the coverage-floor
+    assertion's human surfacing — the orchestrator must DRIVE every category off pending before concluding).
+    Returns the pending ids. No-op when the ledger is absent or nothing is pending."""
+    _ok, pend, ratio = _coverage_floor_shortfall(eng)
+    if pend:
+        print(f"[close] WARNING: coverage INCOMPLETE -- {len(pend)} routed categor"
+              f"{'y is' if len(pend) == 1 else 'ies are'} still pending + attempted:false "
+              f"({', '.join(pend[:12])}{'...' if len(pend) > 12 else ''}); attempted-ratio {ratio:.0%} "
+              f"(floor {_COVERAGE_ATTEMPTED_FLOOR:.0%}). Drive each off pending (run it) or WAIVE it with a "
+              f"reason (scripts/coverage.py --mark <class> --status skipped --reason ...) before concluding -- "
+              f"empty is not clean.", file=sys.stderr)
+    return pend
+
+
 # --- layout-aware reportable-finding count (mirrors verify_completion's discovery + reportable rule) ----
 def _findings_from(doc):
     if isinstance(doc, list):
@@ -247,6 +311,8 @@ def close(eng: Path, *, session: str = "") -> dict:
     # Orphan-warn FIRST (QW-3): a stray non-canonical findings file would make the count below (and so this
     # run record's outcome) silently contradict reality — the exact bola-bfla false clean-tested. Loud, early.
     warn_orphan_findings(eng)
+    # Coverage-floor: LOUDLY surface any routed category still pending at close (INCOMPLETE, not clean).
+    warn_incomplete_coverage(eng)
     now = _now_iso()
     sys.path.insert(0, str(ROOT / "cli"))
     try:
@@ -265,6 +331,14 @@ def close(eng: Path, *, session: str = "") -> dict:
         record["outcome"] = "produced-findings"
         record["findings_count"] = n
         record["degraded_reason"] = None
+    elif record.get("outcome") == "clean-tested":
+        # COVERAGE-FLOOR gate on the clean-tested/complete outcome: a 'clean-tested' record must meet the
+        # attempted-ratio floor AND have every routed category driven off pending — else it is DEGRADED, not
+        # clean (empty ≠ complete). Downgrade + name the reason so the console/gate never read a false clean.
+        ok, pend, ratio = _coverage_floor_shortfall(eng)
+        if not ok:
+            record["outcome"] = "degraded-empty"
+            record["degraded_reason"] = _coverage_floor_reason(pend, ratio)
     diagnostics.write(eng, record)
     return record
 
@@ -286,6 +360,13 @@ def main(argv=None) -> int:
     if orphans:
         print(f"[close] {len(orphans)} stray findings file(s) NOT scanned — see the warning(s) above; "
               f"merge each into its '<skill>/findings.json'.")
+    # Coverage-floor nudge (already warned on stderr inside close()): echo the INCOMPLETE count + the outcome
+    # so the operator sees a half-driven hunt was recorded degraded, not silently clean.
+    _ok, pend, _ratio = _coverage_floor_shortfall(eng)
+    if pend:
+        print(f"[close] coverage INCOMPLETE: {len(pend)} routed categor"
+              f"{'y is' if len(pend) == 1 else 'ies are'} still pending — recorded outcome={record['outcome']} "
+              f"(drive each off pending or WAIVE it with a reason before concluding).")
     # Option A: FAIL the close when a report-bound inline-accepted finding lacks its authoritative, id-keyed
     # verdict file — the diagnostics record above is still written (honest), but the close does not SUCCEED
     # until the independent reviewer's reviews/<id>.verdict.json exists (an inline review{} block alone is

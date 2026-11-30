@@ -30,6 +30,7 @@ actually trustworthy. Pure logic (inputs injected) so it is unit-testable with n
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Iterable
 
@@ -283,6 +284,140 @@ def audit(categories, signals, map_categories, escalations=None, tested_subsurfa
                                       "by_type": dict(by_type)}}
 
 
+# --- BLACK-BOX recon-depth floor (discovery completeness) ------------------------------------------- #
+# The symmetric partner to the white-box shape gate (verify_completion._whitebox_shape_errors): where that
+# proves a SOURCE-granted audit modelled the app, this proves a BLACK-BOX recon actually MAPPED each live
+# host instead of stopping at the linked/crawled surface. Recon discovery-completeness was never gated, so a
+# shallow crawl-only pass read 100% green while most of the surface went undiscovered (juice-shop: recall
+# 34.5%, 65% missed). A live host is only "mapped" when content-discovery ran EACH discovery RUNG — with
+# evidence — or recorded an explicit blocker/skip per rung. A rung that neither ran nor blocked is INCOMPLETE
+# recon, not a mapped host. This is the deterministic engine; verify_completion._recon_depth_errors is the
+# HARD close-gate over it, and content-discovery/recon_depth.json is the declaration it reads.
+RECON_RUNGS = {
+    "dir_file_bruteforce": "directory/file brute-force (ffuf/feroxbuster/gobuster/dirsearch) or an explicit blocker",
+    "build_artifact_probe": "build/deploy-artifact probe (asset-manifest / source-maps / robots / sitemap / .well-known / dir-listing)",
+    "historical_urls": "historical-URL pull (gau/waymore/wayback)",
+    "param_mining": "parameter discovery/mining (arjun/x8/paramspider)",
+    "recursive_mount": "recursion into each discovered mount / sub-app / embedded widget",
+}
+
+
+def _recon_host_norm(h) -> str:
+    """A tolerant host key — strip scheme/userinfo/port/path and lower-case — so a live-host name matches its
+    recon_depth declaration regardless of host vs host:port vs full URL."""
+    s = str(h or "").strip().lower()
+    s = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", s)
+    s = s.split("/", 1)[0].split("@")[-1].split(":", 1)[0]
+    return s
+
+
+def _rung_satisfied(entry) -> bool:
+    """A discovery rung is SATISFIED when it RAN with recorded evidence, OR it carries an explicit
+    blocker/skip reason (a non-empty string). A bare ``ran: true`` with NO evidence is NOT enough — a
+    crawl-only pass that merely asserts a rung ran is the exact shallow clear this floor exists to catch."""
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("ran") is True:
+        return bool(str(entry.get("evidence") or "").strip())
+    for k in ("blocked", "skipped", "blocker", "waived", "na", "reason"):
+        v = entry.get(k)
+        if isinstance(v, str) and v.strip():
+            return True
+    return False
+
+
+def recon_depth_gaps(hosts_live, recon_depth) -> list:
+    """Discovery-completeness recall gaps (PURE — inputs injected, unit-testable, no I/O).
+
+    hosts_live:  iterable of live-host names (from host_discovery.json).
+    recon_depth: the parsed content-discovery recon_depth.json
+                 ({"hosts":[{"host":<name>,"rungs":{<rung>:{ran|blocked|skipped,...}}}]}), or None.
+
+    A live host with NO declaration, or with a rung that neither ran-with-evidence nor recorded a blocker, is
+    a `recon-depth-incomplete` gap (high) — a shallow crawl is not a mapped host. [] when there are no live
+    hosts (nothing to map — a pure source audit / empty recon is handled by the diagnostics empty-recon gate).
+    """
+    hosts = [str(h).strip() for h in (hosts_live or ()) if str(h).strip()]
+    if not hosts:
+        return []
+    declared = {}
+    for h in ((recon_depth or {}).get("hosts") or []):
+        if isinstance(h, dict) and (h.get("host") or h.get("name")):
+            declared[_recon_host_norm(h.get("host") or h.get("name"))] = (
+                h.get("rungs") if isinstance(h.get("rungs"), dict) else {})
+    gaps, seen = [], set()
+    for host in hosts:
+        key = _recon_host_norm(host)
+        if key in seen:
+            continue
+        seen.add(key)
+        rungs = declared.get(key)
+        if rungs is None:
+            gaps.append({"category": "content-discovery", "type": "recon-depth-incomplete", "severity": "high",
+                         "detail": (f"live host '{host}' has NO content-discovery recon-depth declaration — a "
+                                    "crawl-only pass is INCOMPLETE recon, not a mapped host"),
+                         "suggested_action": ("declare each discovery rung (" + ", ".join(RECON_RUNGS)
+                                    + ") for this host in content-discovery/recon_depth.json — each rung ran "
+                                    "(with evidence) or an explicit blocker/skip reason")})
+            continue
+        missing = [r for r in RECON_RUNGS if not _rung_satisfied(rungs.get(r))]
+        if missing:
+            gaps.append({"category": "content-discovery", "type": "recon-depth-incomplete", "severity": "high",
+                         "detail": (f"live host '{host}' recon is INCOMPLETE — discovery rung(s) "
+                                    f"{', '.join(missing)} neither ran (with evidence) nor recorded a blocker "
+                                    "— a shallow crawl is not a mapped host"),
+                         "suggested_action": ("run the rung(s) and record evidence, or record an explicit "
+                                    "blocker/skip reason, for this host in content-discovery/recon_depth.json")})
+    return gaps
+
+
+def _live_host_names(eng: Path) -> list:
+    """Live-host names from host_discovery.json (root OR any subdir — host-discovery/ in the real layout),
+    tolerant of the ``live_hosts``/``hosts`` key and dict/str entries; a host with ``live: false`` is
+    excluded. Best-effort — a missing/unreadable file yields []."""
+    out, seen_files = [], set()
+    cands = [eng / "host_discovery.json"] + sorted(eng.glob("*/host_discovery.json")) \
+        + sorted(eng.glob("**/host_discovery.json"))
+    for p in cands:
+        if not p.is_file():
+            continue
+        rp = str(p.resolve())
+        if rp in seen_files:
+            continue
+        seen_files.add(rp)
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(d, dict):
+            continue
+        arr = d.get("live_hosts")
+        if not isinstance(arr, list):
+            arr = d.get("hosts")
+        for h in (arr or []):
+            if isinstance(h, dict):
+                if h.get("live") is False:
+                    continue
+                name = h.get("host") or h.get("hostname") or h.get("url") or h.get("address")
+            else:
+                name = h
+            if name and str(name).strip():
+                out.append(str(name).strip())
+    return out
+
+
+def _load_recon_depth(eng: Path):
+    """Parse content-discovery/recon_depth.json (root OR a subdir), or None when absent/unreadable."""
+    for p in [eng / "content-discovery" / "recon_depth.json", eng / "recon_depth.json"] \
+            + sorted(eng.glob("*/recon_depth.json")):
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return None
+    return None
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
@@ -347,6 +482,18 @@ def load_and_audit(eng: Path) -> dict:
             res["summary"]["total"] += len(sgaps)
             res["summary"]["high"] += sum(1 for g in sgaps if g["severity"] == "high")
             res["summary"].setdefault("by_type", {})["untested-surface"] = len(sgaps)
+    # fold in RECON-DEPTH gaps (the black-box discovery-completeness floor): a live host with no / shallow
+    # content-discovery recon_depth declaration is INCOMPLETE recon — the shallow-crawl-reads-green miss.
+    # Best-effort + additive, exactly like the surface-coverage fold above.
+    try:
+        rdg = recon_depth_gaps(_live_host_names(eng), _load_recon_depth(eng))
+    except Exception:  # noqa: BLE001 - a recon-depth read must never take the recall audit down
+        rdg = []
+    if rdg:
+        res["gaps"] = rdg + res["gaps"]
+        res["summary"]["total"] += len(rdg)
+        res["summary"]["high"] += sum(1 for g in rdg if g["severity"] == "high")
+        res["summary"].setdefault("by_type", {})["recon-depth-incomplete"] = len(rdg)
     # fold in the MEASURED evidence-sufficiency numbers (the "no measured numbers" roadmap gap): aggregate
     # every finding's evidence_score so the recall dump emits how well the findings are actually proven, not
     # only what was missed. Best-effort + additive (a new `evidence_score` key) — never breaks the gaps contract.
@@ -383,6 +530,8 @@ _BLOCKER_VOCAB = {
     "no-mailbox",            # no mailbox/inbox to receive a reset/confirmation and complete the flow
     "oauth-leg-oos",         # a family's OAuth/delivery sub-surface (e.g. the IdP host) is out of scope
     "session-expired",       # the session/token the surface needs expired + can't be renewed in-scope
+    "needs-enablement",      # an up-front enablement ask (2nd/elevated identity, OOB collaborator, real
+                             # browser for write-confirmation, held-probe authorization) was not provided/authorized
 }
 
 
@@ -579,6 +728,37 @@ def selftest() -> None:
     ok, msg = write_accept(Path("."), "shallow-clear:sqli", blockers=["opaque-session"],
                            ladder_run=[], reason="   ")
     assert not ok and "--reason is required" in msg, msg              # blank reason
+
+    # 9) RECON-DEPTH floor (black-box discovery-completeness): a live host with every rung run (with
+    #    evidence) or explicitly blocked/skipped is MAPPED; a shallow/absent declaration is INCOMPLETE recon.
+    full_rungs = {r: {"ran": True, "evidence": "tool ran, N results"} for r in RECON_RUNGS}
+    rd_ok = {"hosts": [{"host": "app.example.com", "rungs": full_rungs}]}
+    assert recon_depth_gaps(["app.example.com"], rd_ok) == [], recon_depth_gaps(["app.example.com"], rd_ok)
+    # no live hosts -> nothing to map (silent).
+    assert recon_depth_gaps([], rd_ok) == []
+    # a live host with NO declaration -> an incomplete-recon gap.
+    g = recon_depth_gaps(["app.example.com"], {"hosts": []})
+    assert len(g) == 1 and g[0]["type"] == "recon-depth-incomplete" and g[0]["severity"] == "high", g
+    assert "NO content-discovery recon-depth declaration" in g[0]["detail"]
+    # a crawl-only pass (dir-brute never ran, no blocker) -> incomplete, names the missing rung.
+    shallow = {"hosts": [{"host": "app.example.com", "rungs": {
+        **{r: {"ran": True, "evidence": "ran"} for r in RECON_RUNGS if r != "dir_file_bruteforce"},
+        "dir_file_bruteforce": {"ran": False}}}]}
+    g2 = recon_depth_gaps(["app.example.com"], shallow)
+    assert g2 and g2[0]["type"] == "recon-depth-incomplete" and "dir_file_bruteforce" in g2[0]["detail"], g2
+    # `ran:true` with NO evidence is NOT enough (the shallow assertion this floor catches).
+    no_ev = {"hosts": [{"host": "h", "rungs": {**{r: {"ran": True, "evidence": "x"} for r in RECON_RUNGS},
+                                               "param_mining": {"ran": True}}}]}
+    assert any("param_mining" in x["detail"] for x in recon_depth_gaps(["h"], no_ev)), recon_depth_gaps(["h"], no_ev)
+    # an explicit per-rung blocker/skip SATISFIES it (an honest "couldn't, because X").
+    blocked = {"hosts": [{"host": "h", "rungs": {
+        **{r: {"ran": True, "evidence": "x"} for r in RECON_RUNGS},
+        "dir_file_bruteforce": {"blocked": "WAF blocked 100% of brute-force requests"}}}]}
+    assert recon_depth_gaps(["h"], blocked) == [], recon_depth_gaps(["h"], blocked)
+    # host-name normalization: a URL / host:port in the live list matches a bare-host declaration.
+    assert recon_depth_gaps(["https://app.example.com:443/app"], rd_ok) == []
+    # None declaration with a live host -> gap (the no-recon_depth-file case).
+    assert len(recon_depth_gaps(["app.example.com"], None)) == 1
 
     print("recall_audit selftest: OK")
 
