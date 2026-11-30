@@ -11,6 +11,7 @@ Stdlib only, runnable as `python test_recall_audit.py` (the CI convention).
 import json
 import pathlib
 import sys
+import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve()
@@ -463,6 +464,66 @@ class NeedsEnablementBlocker(unittest.TestCase):
         self.assertTrue(ok, msg)
         data = json.loads((eng / "reviews" / "recall_audit_accepts.json").read_text(encoding="utf-8"))
         self.assertEqual(data[0]["blocker"], ["needs-enablement"])
+
+
+class AuthedSurfaceGate(unittest.TestCase):
+    """DELIVER #2: when test identities exist, each live host must also prove its AUTHED surface was mapped
+    (authenticated_crawl + state_flow_map), each ran-with-evidence or recorded an explicit blocker — the
+    post-login surface is where most access-control/BOLA/logic bugs live. With no identity it is not required."""
+
+    def _base(self, host="app.example.com"):
+        return {"hosts": [{"host": host, "rungs":
+                {r: {"ran": True, "evidence": "ran, N hits"} for r in ra.RECON_RUNGS}}]}
+
+    def test_identities_require_authed_rungs(self):
+        gaps = ra.recon_depth_gaps(["app.example.com"], self._base(), identities=["low", "admin"])
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["type"], "authed-surface-unmapped")
+        self.assertEqual(gaps[0]["severity"], "high")
+        self.assertIn("authenticated_crawl", gaps[0]["detail"])
+        self.assertIn("state_flow_map", gaps[0]["detail"])
+
+    def test_no_identity_is_not_required(self):
+        self.assertEqual(ra.recon_depth_gaps(["app.example.com"], self._base(), identities=[]), [])
+        self.assertEqual(ra.recon_depth_gaps(["app.example.com"], self._base()), [])  # back-compat
+
+    def test_authed_rung_ran_or_blocked_satisfies(self):
+        doc = self._base()
+        doc["hosts"][0]["rungs"]["authenticated_crawl"] = {"ran": True, "evidence": "logged in, 42 urls"}
+        doc["hosts"][0]["rungs"]["state_flow_map"] = {"blocked": "checkout needs a card not provisionable in-scope"}
+        self.assertEqual(ra.recon_depth_gaps(["app.example.com"], doc, identities=["low"]), [])
+
+    def test_no_declaration_names_authed_rungs_when_identities_exist(self):
+        gaps = ra.recon_depth_gaps(["app.example.com"], {"hosts": []}, identities=["low"])
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["type"], "recon-depth-incomplete")
+        self.assertIn("authenticated_crawl", gaps[0]["suggested_action"])
+
+    def test_identities_reader_from_authz_context(self):
+        with tempfile.TemporaryDirectory() as t:
+            eng = pathlib.Path(t)
+            (eng / "authz-context").mkdir()
+            (eng / "authz-context" / "authz_context.json").write_text(
+                json.dumps({"identities": [{"label": "low", "role": "user"}, {"role": "admin"}]}),
+                encoding="utf-8")
+            self.assertEqual(set(ra._identities(eng)), {"low", "admin"})
+            self.assertEqual(ra._identities(pathlib.Path(t) / "nope"), [])
+
+    def test_load_and_audit_folds_authed_gap(self):
+        with tempfile.TemporaryDirectory() as t:
+            eng = pathlib.Path(t)
+            (eng / "coverage_ledger.json").write_text(json.dumps({"categories": []}), encoding="utf-8")
+            (eng / "host-discovery").mkdir()
+            (eng / "host-discovery" / "host_discovery.json").write_text(
+                json.dumps({"live_hosts": [{"host": "app.example.com"}]}), encoding="utf-8")
+            (eng / "content-discovery").mkdir()
+            (eng / "content-discovery" / "recon_depth.json").write_text(json.dumps(self._base()), encoding="utf-8")
+            (eng / "authz-context").mkdir()
+            (eng / "authz-context" / "authz_context.json").write_text(
+                json.dumps({"identities": [{"label": "low"}]}), encoding="utf-8")
+            res = ra.load_and_audit(eng)
+            self.assertTrue(any(g["type"] == "authed-surface-unmapped" for g in res["gaps"]), res["gaps"])
+            self.assertIn("authed-surface-unmapped", res["summary"]["by_type"])
 
 
 class SelfTest(unittest.TestCase):

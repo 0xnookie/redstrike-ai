@@ -847,6 +847,45 @@ class TestReconDepthGate(unittest.TestCase):
             self.assertFalse(payload["pass"])
             self.assertTrue(payload["recon_depth_errors"])
 
+    def _authz_identities(self, eng, idents):
+        (eng / "authz-context").mkdir(parents=True, exist_ok=True)
+        (eng / "authz-context" / "authz_context.json").write_text(
+            json.dumps({"identities": idents}), encoding="utf-8")
+
+    def test_authed_surface_unmapped_fails_when_identities_exist(self):
+        """DELIVER #2: with test identities declared, a host whose base rungs ran but whose AUTHED rungs are
+        unmapped HARD-fails the recon-depth gate."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])
+            self._recon_depth(eng, [self._full("app.acme.com")])      # only the 5 base rungs
+            self._authz_identities(eng, [{"label": "low", "role": "user"}])
+            errs = vc._recon_depth_errors(eng)
+            self.assertTrue(errs)
+            self.assertTrue(any("AUTHED surface" in e for e in errs), errs)
+
+    def test_no_identities_authed_rungs_not_required(self):
+        """With no identity declared there is no authed surface to map — the base-complete host passes."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])
+            self._recon_depth(eng, [self._full("app.acme.com")])
+            self.assertEqual(vc._recon_depth_errors(eng), [])
+
+    def test_authed_rungs_satisfied_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._report(eng)
+            self._host_discovery(eng, ["app.acme.com"])
+            rec = self._full("app.acme.com")
+            rec["rungs"]["authenticated_crawl"] = {"ran": True, "evidence": "logged in, 42 authed urls"}
+            rec["rungs"]["state_flow_map"] = {"blocked": "checkout card not provisionable in-scope"}
+            self._recon_depth(eng, [rec])
+            self._authz_identities(eng, [{"label": "low"}])
+            self.assertEqual(vc._recon_depth_errors(eng), [])
+
 
 # --------------------------------------------------------------------------- #
 # Duplicate finding-id gate: ids must be engagement-unique once a report exists

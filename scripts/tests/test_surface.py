@@ -505,5 +505,100 @@ class ConcurrentWriters(unittest.TestCase):
             self.assertIsNone(sf.update_ledger(pathlib.Path(d), lambda led: led))
 
 
+class SpecExplosion(unittest.TestCase):
+    """DELIVER #1: an in-scope OpenAPI/Swagger/GraphQL schema is EXPLODED into first-class surface elements
+    (every operation × method × parameter + role/scope) so the full spec'd surface is gated, not just the
+    crawled URLs."""
+
+    def test_openapi_v3_operations_params_and_scope(self):
+        get_op = {"security": [{"oauth": ["read:pets"]}], "parameters": [{"name": "limit", "in": "query"}]}
+        post_op = {"requestBody": {"content": {"application/json":
+                   {"schema": {"properties": {"name": {}, "tag": {}}}}}}}
+        spec = {"openapi": "3.0.0", "servers": [{"url": "https://api.x/v1"}],
+                "paths": {"/pets/{id}": {"parameters": [{"name": "id", "in": "path"}],
+                                         "get": get_op, "post": post_op}}}
+        vals = {i["value"] for i in sf.explode_openapi(spec)}
+        self.assertIn("GET /v1/pets/{id} [scope: read:pets]", vals)
+        self.assertIn("POST /v1/pets/{id}", vals)
+        self.assertIn("id in:path @ GET /v1/pets/{id} [scope: read:pets]", vals)   # shared path param
+        self.assertIn("limit in:query @ GET /v1/pets/{id} [scope: read:pets]", vals)
+        self.assertIn("name in:body @ POST /v1/pets/{id}", vals)                   # requestBody schema prop
+        self.assertTrue(all(i["kind"] in ("api-operation", "param") for i in sf.explode_openapi(spec)))
+
+    def test_swagger_v2_basepath_body_and_ref_param(self):
+        spec = {"swagger": "2.0", "basePath": "/api",
+                "parameters": {"Page": {"name": "page", "in": "query"}},
+                "paths": {"/users": {"get": {"parameters": [{"$ref": "#/parameters/Page"}]},
+                                     "post": {"parameters": [{"name": "body", "in": "body",
+                                              "schema": {"properties": {"email": {}}}}]}}}}
+        vals = {i["value"] for i in sf.explode_openapi(spec)}
+        self.assertIn("GET /api/users", vals)
+        self.assertIn("page in:query @ GET /api/users", vals)        # $ref parameter resolved
+        self.assertIn("email in:body @ POST /api/users", vals)       # v2 body schema prop
+
+    def test_graphql_sdl_and_introspection(self):
+        sdl = ("type Query { user(id: ID!, active: Boolean): User me: User }\n"
+               "type Mutation { pay(amount: Int): Txn }")
+        g = {i["value"] for i in sf.explode_graphql_sdl(sdl)}
+        self.assertIn("graphql query user", g)
+        self.assertIn("id in:arg @ graphql query user", g)
+        self.assertIn("active in:arg @ graphql query user", g)
+        self.assertIn("graphql mutation pay", g)
+        intro = {"data": {"__schema": {"queryType": {"name": "Query"},
+                 "types": [{"name": "Query", "fields": [{"name": "order", "args": [{"name": "orderId"}]}]}]}}}
+        gi = {i["value"] for i in sf.explode_graphql_introspection(intro)}
+        self.assertIn("graphql query order", gi)
+        self.assertIn("orderId in:arg @ graphql query order", gi)
+
+    def test_load_and_plan_explodes_from_api_specs_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            specs = eng / "content-discovery" / "api_specs"
+            specs.mkdir(parents=True)
+            (specs / "openapi.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {
+                "/orders/{id}": {"get": {"parameters": [{"name": "id", "in": "path"}]}}}}), encoding="utf-8")
+            (specs / "schema.graphql").write_text("type Query { me: User }", encoding="utf-8")
+            items = sf.load_spec_surfaces(eng)
+            vals = {i["value"] for i in items}
+            self.assertIn("GET /orders/{id}", vals)
+            self.assertIn("id in:path @ GET /orders/{id}", vals)
+            self.assertIn("graphql query me", vals)
+            # end-to-end: the ledger's api-operation routes to api/authz (the BOLA/BFLA surface)
+            led = sf.plan_from_items(eng.name, items)
+            op = next(s for s in led["surfaces"] if s["value"] == "GET /orders/{id}")
+            self.assertIn("api", op["routed_to"])
+            self.assertIn("authz", op["routed_to"])
+
+    def test_yaml_subset_parser_handles_simple_openapi(self):
+        y = "openapi: \"3.0.0\"\npaths:\n  /ping:\n    get:\n      summary: ok\n"
+        data = sf._yaml_min_load(y)
+        self.assertIsInstance(data, dict)
+        self.assertIn("/ping", data.get("paths") or {})
+        self.assertIn("GET /ping", {i["value"] for i in sf.explode_openapi(data)})
+
+
+class ElementBreadth(unittest.TestCase):
+    """DELIVER #3: the per-ELEMENT breadth view — every DISCOVERED (untested) routed element grouped by the
+    class it routes to, so coverage can require a per-element surface mark (breadth), not just depth."""
+
+    def test_untested_grouped_by_category(self):
+        led = sf.plan_from_items("demo", [{"kind": "param", "value": "id@/a"},
+                                          {"kind": "param", "value": "q@/a"},
+                                          {"kind": "api-operation", "value": "GET /v1/pets"}])
+        for s in led["surfaces"]:
+            if s["value"] == "id@/a":
+                s["status"] = "tested"
+        ubc = sf.untested_by_category(led)
+        self.assertIn("q@/a", ubc.get("sqli", []))
+        self.assertNotIn("id@/a", ubc.get("sqli", []))          # tested -> not a breadth gap
+        self.assertIn("GET /v1/pets", ubc.get("api", []))
+
+    def test_all_tested_is_no_breadth_gap(self):
+        led = sf.plan_from_items("demo", [{"kind": "param", "value": "id@/a"}])
+        for s in led["surfaces"]:
+            s["status"] = "tested"
+        self.assertEqual(sf.untested_by_category(led), {})
+
+
 if __name__ == "__main__":
     unittest.main()

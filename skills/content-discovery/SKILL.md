@@ -9,10 +9,26 @@
 - **AUTHENTICATED & STATE-AWARE (don't leave the post-login surface unmapped):** most access-control, BOLA/BFLA, workflow and business-logic bugs live *behind auth* and *across steps*. With provided credentials (or self-registered test accounts), **log in and crawl the authenticated surface**, then **diff authed-vs-unauth** to surface role-gated/hidden endpoints, and **map multi-step workflows** (checkout, password-reset, upload, admin, cart/coupon) as state transitions. Unauth-only recon starves `authz-context`/`api-context` and misses that surface entirely. Use TEST accounts only; never authenticate with found/real creds. **Persist the session** — save the
 authenticated cookie jar to a file (e.g. a Netscape/`MozillaCookieJar`) so multi-step authed crawling +
 every later executor reuse the SAME login instead of re-authenticating per request (re-login per step is
-slow, noisy, and lockout-risky). Log in once, save, reuse.
+slow, noisy, and lockout-risky). Log in once, save, reuse. **Declare the authed rungs** per host in
+`recon_depth.json` (`authenticated_crawl` + `state_flow_map`) — each RAN with evidence, or an explicit blocker
+(login failed / step unreachable in-scope). When identities exist the completion gate HARD-fails a host whose
+authed surface is unmapped (`authed-surface-unmapped`); with **no identity available it is a recorded blocker,
+not a silent skip** (there is no authed surface to map, so the authed rungs are not required).
 - **TOOLS:** `katana`/`hakrawler`/`gospider` (crawl), `gau`/`waymore` (historical), `cewl` + synth (wordlist), `ffuf`/`feroxbuster`/`gobuster`/`dirsearch` (brute-force), `arjun`/`paramspider`/`x8` (params), `wafw00f` (WAF fingerprint). Tool-first — `_contract/tooling.md`.
-- **GOAL:** Produce the content map per host — crawled + brute-forced endpoints, discovered params, and a **custom wordlist** — feeding js-analysis and the vuln agents. Done = checklist `- [x]`, review passes.
-- **OUTPUT:** `crawl.txt`, `endpoints.txt`, `params.txt`, `custom_wordlist.txt`, `content.json`, `summary.md`, `logs/`.
+- **SPEC-EXPLOSION (make the recall denominator honest):** when the crawl/build-artifact probe discovers a
+  machine-readable API spec — an OpenAPI/Swagger document (`/openapi.json`, `/swagger.json`, `/v3/api-docs`,
+  `/api-docs`, a `*.yaml`), or a GraphQL schema (an introspection result from a `{__schema{...}}` query, or an
+  SDL file) — **save it under `api_specs/`** (prefer the JSON form; `graphql_introspection.json` for a dump).
+  `scripts/surface.py --plan` auto-loads it and EXPLODES every documented operation × method × parameter
+  (+ role/scope) into the surface ledger, so the BOLA/BFLA/injection/authz gates test the WHOLE spec'd surface
+  (often 10–100× the crawlable surface), not just the endpoints the crawler happened to reach. Do not hand-copy
+  the operations into `content.json` — emitting the raw spec is enough; the ledger does the explosion.
+- **GOAL:** Produce the content map per host — crawled + brute-forced endpoints, discovered params, a **custom
+  wordlist**, any discovered **API spec**, and a **per-host recon-depth declaration** — feeding js-analysis,
+  surface.py and the vuln agents. Done = checklist `- [x]`, review passes.
+- **OUTPUT:** `crawl.txt`, `endpoints.txt`, `params.txt`, `custom_wordlist.txt`, `content.json`, `summary.md`,
+  `logs/`, `recon_depth.json` (per-host discovery-rung + authed-surface declaration), `api_specs/` (any
+  discovered OpenAPI/GraphQL spec, for surface explosion).
 - **DATA / RAG:** inputs = `<engagement>/host-discovery/host_discovery.json` (live hosts) + `<engagement>/osint/terms.txt` + `js-analysis/out/<site>/findings/{endpoints,params}.jsonl` (if run) + `scope.yaml`. `refs/` = `content_discovery_refs.md`. Chains FROM `host-discovery`, `osint`; chains TO `js-analysis` + every vuln feeder (endpoints/params/wordlist) + the **notebook** (`content.json` → content `recon_intel`, via `scripts/notebook.py --plan`). Canonical order: content-discovery PRECEDES js-analysis; the `js-analysis/*` inputs above are consumed ONLY on an OPTIONAL second enrichment pass, so recon stays acyclic.
 - **DECOMPOSITION:** n/a (recon feeder). Includes wordlist building.
 
@@ -62,7 +78,9 @@ lower-noise sources come first (they matter double under a stealth/rate cap):
 - `refs/content_discovery_refs.md`
 
 ## Outputs
-`crawl.txt` · `endpoints.txt` · `params.txt` · `custom_wordlist.txt` · `content.json` · `summary.md` · `logs/`
+`crawl.txt` · `endpoints.txt` · `params.txt` · `custom_wordlist.txt` · `content.json` · `summary.md` · `logs/` ·
+`recon_depth.json` (per-host discovery rungs + authed-surface rungs) · `api_specs/` (discovered OpenAPI/GraphQL
+spec(s) → `scripts/surface.py --plan` explodes every operation × method × parameter into the surface ledger)
 
 ### `content.json` shape (the consolidated content map)
 `content.json` is the structured map the surface/site-map views + downstream feeders read, so emit a
