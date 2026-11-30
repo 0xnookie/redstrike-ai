@@ -28,13 +28,18 @@ init validation is minimal (delegated to the CLI), and only autonomous runs are 
 
     Routes (all require the bearer token):
       GET  /api/status                         -> { ok, engagements:[...], runs:{id:pid} }
+      GET  /api/queue                           -> the fleet supervisor's live queue (queued/running/blocked/done)
+      POST /api/queue                           -> enqueue K engagements → run concurrently to a global budget
+                                                   (body: ids[], max_budget, max_concurrency, global_rps, allow[],
+                                                   shard_models, max_turns, max_resumes, pre_auth[], pre_auth_paths[])
+      POST /api/queue/stop                      -> stop the whole fleet (running workers → stopped, resumable)
       POST /api/engagements                     -> redstrike init  (body: client, domains[], authorized_by, confirm_authorization)
       POST /api/engagements/audit               -> redstrike audit <repo_url> (clone+scaffold a white-box
                                                    source engagement, then launch it autonomously)
       POST /api/engagements/<id>/run            -> redstrike run <id> --autonomous (body: allow[], max_turns, max_budget, resume)
       GET  /api/engagements/<id>/stream         -> SSE tail of runtime/autorun.jsonl
       GET  /api/engagements/<id>/approvals      -> runtime/approvals_pending.json
-      POST /api/engagements/<id>/approve        -> redstrike approve <id> (body: ids[] | all)
+      POST /api/engagements/<id>/approve        -> redstrike approve <id> (body: ids[] | all; resume:true auto-resumes)
       POST /api/engagements/<id>/stop           -> terminate the tracked run process group
       POST /api/engagements/<id>/delete         -> remove the engagement directory (refused while running)
 
@@ -64,11 +69,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import console  # type: ignore  # noqa: E402  (console.py — static serving + engagement discovery)
 
+# The fleet scheduler lives in the CLI package; add cli/ to the path so it imports whether the control
+# plane runs from an installed CLI or straight from the repo (mirrors _redstrike_base's PYTHONPATH).
+sys.path.insert(0, str(console.ROOT / "cli"))
+try:
+    from redstrike_cli import fleet as fleetmod  # type: ignore  # noqa: E402
+except Exception:  # pragma: no cover - the queue endpoints degrade to 503 if the CLI isn't importable
+    fleetmod = None  # type: ignore
+
 import http.server  # noqa: E402
 
 # in-flight runs: engagement id -> Popen (process-group leader)
 _RUNS: dict[str, subprocess.Popen] = {}
 _RUNS_LOCK = threading.Lock()
+
+# The fleet supervisor: ONE at a time. {"sched": FleetScheduler, "thread": Thread}. The scheduler ticks on
+# its own daemon thread (so the HTTP server never blocks) and spawns its workers through the SAME _RUNS
+# machinery as a solo run, so /status /stream /stop keep working per engagement for fleet-launched runs.
+_FLEET: dict = {"sched": None, "thread": None}
+_FLEET_LOCK = threading.Lock()
 # engagement id -> how its last run ended THIS session: {"how": "stopped"} (operator Stop)
 # or {"how": "exited", "rc": n} (the run finished on its own). Lets the console say
 # Paused vs Completed instead of guessing from whether a report exists.
@@ -401,6 +420,144 @@ def _tail_boundary_lines(f, size: int, max_bytes: int = _TAIL_BYTES) -> list[str
     return [b.decode("utf-8", "replace") for b in raw[boundary:]]
 
 
+# --- fleet supervisor (queue of concurrent engagements) ---------------------
+# One operator, K engagements, fire-and-forget. The scheduler (cli/redstrike_cli/fleet.py) partitions a
+# GLOBAL budget, caps global concurrency + per-run rps (the shared-WAF egress governor), auto-advances to
+# the next queued target when a slot frees, and AUTO-RESUMES a run that parked on an approval once it is
+# signed off. It spawns each worker through the SAME backgrounded `redstrike run --autonomous` path a solo
+# launch uses — registered into _RUNS so /status /stream /stop all keep working per engagement. It NEVER
+# pre-approves a gated action: every worker still defers destructive steps to the operator exactly as a
+# solo run does.
+
+def _make_fleet_spawn(run_opts: dict):
+    """A spawn callback for the FleetScheduler: launch `redstrike run <id> --autonomous` in its own process
+    group with the governor's per-run rps cap in its env, and REGISTER it in _RUNS under its engagement id so
+    the existing per-engagement stream/stop/status endpoints track fleet workers too."""
+    base, base_env = _redstrike_base()
+
+    def _spawn(fleet_target, *, budget, rps_cap, resume):
+        argv = fleetmod.build_run_argv(
+            fleet_target.id, budget=budget, max_turns=run_opts.get("max_turns", fleetmod.DEFAULT_MAX_TURNS),
+            allow=run_opts.get("allow"), shard_models=run_opts.get("shard_models"),
+            resume=resume, base=base)
+        env = fleetmod.worker_env(rps_cap, base_env if base_env else None)
+        popen_kw: dict = (
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+            else {"start_new_session": True}
+        )
+        proc = subprocess.Popen(argv, cwd=str(console.ROOT), env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **popen_kw)
+        with _RUNS_LOCK:
+            _RUNS[fleet_target.id] = proc
+            _ENDED.pop(fleet_target.id, None)
+        return proc
+
+    return _spawn
+
+
+def _fleet_running() -> bool:
+    th = _FLEET.get("thread")
+    return bool(th and th.is_alive())
+
+
+def _fleet_manages(eid: str) -> bool:
+    """True when a LIVE fleet supervisor still owns this engagement (it is queued / running / blocked under
+    the fleet). Used so a manual approve auto-resume doesn't double-launch a run the fleet will resume itself."""
+    if not _fleet_running():
+        return False
+    sched = _FLEET.get("sched")
+    if sched is None:
+        return False
+    active = {fleetmod.QUEUED, fleetmod.RUNNING, fleetmod.BLOCKED}
+    try:
+        return any(t.id == eid and t.status in active for t in sched.targets)
+    except Exception:
+        return False
+
+
+def start_fleet(target: Path, body: dict) -> dict:
+    """Enqueue K engagements and run them concurrently under one global budget + egress governor. Returns the
+    initial queue snapshot, or an error dict. Only ONE fleet runs at a time."""
+    if fleetmod is None:
+        return {"ok": False, "error": "fleet scheduler unavailable (CLI package not importable)"}
+    ids = [str(i) for i in (body.get("ids") or body.get("engagements") or []) if str(i).strip()]
+    if not ids:
+        return {"ok": False, "error": "ids[] required"}
+    known = {e.name for e in console.discover(target)}
+    missing = [i for i in ids if i not in known]
+    if missing:
+        return {"ok": False, "error": f"unknown engagement(s): {', '.join(missing)}"}
+    with _FLEET_LOCK:
+        if _fleet_running():
+            return {"ok": False, "error": "a fleet is already running — stop it first", "running": True}
+
+        def _eng_dir_for(eid: str) -> Path:
+            return next((e for e in console.discover(target) if e.name == eid), target / eid)
+
+        # Optional standing BENIGN pre-authorization applied to every target up front (destructive classes
+        # are HARD-refused by escalation.preauth_grant). This only records grants the scope gate already
+        # honours — it never relaxes the gate.
+        preauth = body.get("pre_auth") or body.get("preauth") or []
+        refusals: list = []
+        if preauth:
+            gb = str(body.get("authorized_by") or "operator (console fleet pre-authorization)")
+            for eid in ids:
+                out = fleetmod.write_preauth_grants(
+                    _eng_dir_for(eid), preauth, granted_by=gb,
+                    path_prefixes=body.get("pre_auth_paths") or body.get("paths") or [],
+                    repo=console.ROOT)
+                refusals.extend(out.get("refusals") or [])
+
+        run_opts = {
+            "allow": [str(a) for a in (body.get("allow") or [])],
+            "shard_models": body.get("shard_models"),
+            "max_turns": int(body.get("max_turns", fleetmod.DEFAULT_MAX_TURNS)),
+        }
+        sched = fleetmod.FleetScheduler(
+            ids,
+            global_budget=float(body.get("max_budget", 40.0)),
+            max_concurrency=int(body.get("max_concurrency", fleetmod.DEFAULT_MAX_CONCURRENCY)),
+            global_rps=float(body.get("global_rps", fleetmod.DEFAULT_GLOBAL_RPS)),
+            run_opts=run_opts, engagements_root=target, eng_dir_for=_eng_dir_for,
+            spawn=_make_fleet_spawn(run_opts),
+            notify=fleetmod.make_notifier(_eng_dir_for),
+            max_resumes=int(body.get("max_resumes", fleetmod.DEFAULT_MAX_RESUMES)),
+            state_path=(target / "fleet_state.json"),
+        )
+        th = threading.Thread(
+            target=lambda: sched.run(poll_seconds=float(body.get("poll_seconds", fleetmod.DEFAULT_POLL_SECONDS))),
+            name="redstrike-fleet", daemon=True)
+        _FLEET["sched"] = sched
+        _FLEET["thread"] = th
+        th.start()
+        snap = sched.snapshot()
+        snap["ok"] = True
+        snap["preauth_refusals"] = [{"class": c, "reason": r} for c, r in refusals]
+        return snap
+
+
+def fleet_snapshot() -> dict:
+    with _FLEET_LOCK:
+        sched = _FLEET.get("sched")
+    if sched is None:
+        return {"ok": True, "active": False, "targets": [], "counts": {}}
+    snap = sched.snapshot()
+    snap["ok"] = True
+    snap["active"] = _fleet_running()
+    return snap
+
+
+def stop_fleet() -> dict:
+    with _FLEET_LOCK:
+        sched = _FLEET.get("sched")
+    if sched is None:
+        return {"ok": True, "active": False, "note": "no fleet running"}
+    snap = sched.stop(terminate=_terminate)
+    snap["ok"] = True
+    snap["active"] = False
+    return snap
+
+
 # --- request handler --------------------------------------------------------
 def make_control_handler(target: Path, token: str):
     Base = console.make_handler(target)  # read-only GET/HEAD for static + engagement JSON
@@ -502,6 +659,9 @@ def make_control_handler(target: Path, token: str):
                 })
             if path == "/api/auth":
                 return self._json(HTTPStatus.OK, auth_snapshot())
+            if path == "/api/queue":
+                # the fleet supervisor's live queue (queued / running / blocked / done) + budget + governor
+                return self._json(HTTPStatus.OK, fleet_snapshot())
             parts = path.strip("/").split("/")  # api / engagements / <id> / <verb>
             if len(parts) == 4 and parts[1] == "auth" and parts[3] == "login":
                 return self._json(HTTPStatus.OK, login_status(parts[2]))
@@ -530,6 +690,11 @@ def make_control_handler(target: Path, token: str):
                 return self._json(HTTPStatus.OK, start_login(parts[2]))
             if len(parts) == 3 and parts[1] == "auth":  # api / auth / <provider>
                 return self._set_auth(parts[2], self._body())
+            if path == "/api/queue":
+                # enqueue K engagements → run them concurrently to a global budget, fire-and-forget
+                return self._json(HTTPStatus.OK, start_fleet(target, self._body()))
+            if path == "/api/queue/stop":
+                return self._json(HTTPStatus.OK, stop_fleet())
             if path == "/api/engagements":
                 return self._init_engagement(self._body())
             if path == "/api/engagements/audit":
@@ -626,7 +791,9 @@ def make_control_handler(target: Path, token: str):
             # launch the autonomous run in the background, tracked like any other run
             return self._run_engagement(eid, body)
 
-        def _run_engagement(self, eid: str, body: dict):
+        def _launch_run(self, eid: str, body: dict) -> tuple[int, dict]:
+            """Build the argv + ATOMIC guard→spawn→register; return (status, dict) WITHOUT writing the
+            response, so callers (the /run route and the approve auto-resume) can both reuse it."""
             # Build the argv outside the lock (it touches no shared state), so the critical
             # section stays tight.
             # Web server has no TTY -> autonomous only (interactive needs a terminal).
@@ -645,11 +812,15 @@ def make_control_handler(target: Path, token: str):
             with _RUNS_LOCK:
                 existing = _RUNS.get(eid)
                 if existing and existing.poll() is None:
-                    return self._json(HTTPStatus.CONFLICT, {"error": "run already in progress", "pid": existing.pid})
+                    return HTTPStatus.CONFLICT, {"error": "run already in progress", "pid": existing.pid}
                 proc = _run_cli(args, background=True)
                 _RUNS[eid] = proc
                 _ENDED.pop(eid, None)  # a fresh run: forget how the last one ended
-            return self._json(HTTPStatus.ACCEPTED, {"ok": True, "pid": proc.pid, "engagement": eid})
+            return HTTPStatus.ACCEPTED, {"ok": True, "pid": proc.pid, "engagement": eid}
+
+        def _run_engagement(self, eid: str, body: dict):
+            status, obj = self._launch_run(eid, body)
+            return self._json(status, obj)
 
         def _approve(self, eid: str, body: dict):
             args = ["approve", eid]
@@ -662,8 +833,26 @@ def make_control_handler(target: Path, token: str):
                 for fp in ids:
                     args += ["--id", str(fp)]
             p = _run_cli(args)
-            return self._json(HTTPStatus.OK, {"ok": p.returncode == 0, "rc": p.returncode,
-                                              "stdout": p.stdout, "stderr": p.stderr})
+            resp = {"ok": p.returncode == 0, "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr}
+            # AUTO-RESUME after approval (Deliverable 2): today a console approve left the engagement parked
+            # until the operator manually relaunched. When `resume:true` is requested, relaunch the run with
+            # --resume so the approved action actually fires — fire-and-forget. Skipped when a run is already
+            # live for this engagement, or when the FLEET supervisor manages it (the fleet auto-resumes it
+            # itself once the pending queue drains, so a manual relaunch here would double-launch).
+            if p.returncode == 0 and body.get("resume"):
+                if _fleet_manages(eid):
+                    resp["auto_resume"] = "deferred-to-fleet"
+                else:
+                    with _RUNS_LOCK:
+                        live = _RUNS.get(eid)
+                        is_live = bool(live and live.poll() is None)
+                    if is_live:
+                        resp["auto_resume"] = "skipped-run-live"
+                    else:
+                        status, obj = self._launch_run(eid, {**body, "resume": True})
+                        resp["auto_resume"] = "launched" if status == HTTPStatus.ACCEPTED else "failed"
+                        resp["resume_launch"] = obj
+            return self._json(HTTPStatus.OK, resp)
 
         def _stop(self, eid: str):
             with _RUNS_LOCK:
@@ -905,6 +1094,11 @@ def main() -> int:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped.")
+        if _fleet_running():
+            try:
+                stop_fleet()
+            except Exception:
+                pass
         with _RUNS_LOCK:
             for proc in _RUNS.values():
                 if proc.poll() is None:

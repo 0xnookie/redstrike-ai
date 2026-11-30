@@ -235,6 +235,51 @@ export const stopRun = (token: string, id: string) =>
 export const deleteEngagement = (token: string, id: string) =>
   request<CliResult>(`/api/engagements/${encodeURIComponent(id)}/delete`, token, { method: "POST", body: "{}" });
 
+/* ---- fleet (run K engagements concurrently under one global budget + egress governor) ---- */
+export interface FleetTargetView {
+  id: string;
+  status: "queued" | "running" | "blocked" | "done" | "failed" | "stopped" | string;
+  budget: number;
+  rps_cap: number | null;
+  pid: number | null;
+  rc: number | null;
+  resumes: number;
+  reason: string;
+}
+export interface FleetSnapshot {
+  ok?: boolean;
+  active?: boolean;
+  done?: boolean;
+  started_at?: string;
+  global_budget: number;
+  max_concurrency: number;
+  global_rps: number;
+  per_run_rps_cap: number | null;
+  counts: Record<string, number>;
+  targets: FleetTargetView[];
+  // on an enqueue, destructive classes the standing pre-auth HARD-refused (never granted)
+  preauth_refusals?: { class: string; reason: string }[];
+}
+export interface EnqueueBody {
+  ids: string[];
+  max_budget?: number;     // GLOBAL budget, partitioned across the fleet
+  max_concurrency?: number; // how many run at once
+  global_rps?: number;     // GLOBAL egress ceiling, split across the concurrent runs (0 = none)
+  allow?: string[];
+  shard_models?: string;
+  max_turns?: number;
+  max_resumes?: number;
+  pre_auth?: string[];      // standing BENIGN class pre-authorizations (destructive are refused)
+  pre_auth_paths?: string[];
+  authorized_by?: string;
+  poll_seconds?: number;
+}
+export const getQueue = (token: string) => request<FleetSnapshot>("/api/queue", token);
+export const enqueueFleet = (token: string, body: EnqueueBody) =>
+  request<FleetSnapshot>("/api/queue", token, { method: "POST", body: JSON.stringify(body) });
+export const stopFleet = (token: string) =>
+  request<FleetSnapshot>("/api/queue/stop", token, { method: "POST", body: "{}" });
+
 /* ---- LLM provider auth (set a key/token the launched runs inherit — no .env editing) ---- */
 export const getAuth = (token: string) => request<AuthSnapshot>("/api/auth", token);
 

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Target, Bug, Workflow, Network, Activity, Share2,
-  Bot, FileText, Settings2, ListChecks, ShieldAlert, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints, type LucideIcon,
+  Bot, FileText, Settings2, ListChecks, ShieldAlert, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints, Rocket, type LucideIcon,
 } from "lucide-react";
 import { cx } from "@/lib/format";
 import { useConsole } from "@/lib/store";
@@ -29,6 +29,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { href: "/notebook", label: "Notebook", icon: NotebookPen },
       { href: "/cve-intel", label: "CVE intel", icon: ShieldAlert },
       { href: "/orchestration", label: "Orchestration", icon: Share2 },
+      { href: "/fleet", label: "Fleet", icon: Rocket },
       { href: "/activity", label: "Activity", icon: Activity },
     ],
   },

@@ -192,8 +192,17 @@ def load_config(eng_dir, env=None) -> dict | None:
     out: dict = {"webhook_url": url}
     tmpl = cfg.get("payload_template")
     out["payload_template"] = tmpl if isinstance(tmpl, (dict, list, str)) and tmpl else None
+    etmpl = cfg.get("event_template")
+    out["event_template"] = etmpl if isinstance(etmpl, (dict, list, str)) and etmpl else None
     notify_on = cfg.get("notify_on")
     out["notify_on"] = [str(x) for x in notify_on] if isinstance(notify_on, list) and notify_on else None
+    # Mid-run EVENT filter (pending-approval / finding-landed). None ⇒ all events fire; a list restricts
+    # to the named events. Env fallback: REDSTRIKE_NOTIFY_EVENTS="pending-approval,finding-landed".
+    notify_events = cfg.get("notify_events")
+    if not (isinstance(notify_events, list) and notify_events):
+        raw = (env.get("REDSTRIKE_NOTIFY_EVENTS") or "").strip()
+        notify_events = [p.strip() for p in raw.split(",") if p.strip()] if raw else None
+    out["notify_events"] = [str(x) for x in notify_events] if notify_events else None
     ms = str(cfg.get("min_severity") or _DEFAULT_MIN_SEVERITY).strip().lower()
     out["min_severity"] = ms if ms in _SEVERITY_ORDER else _DEFAULT_MIN_SEVERITY
     try:
@@ -423,3 +432,104 @@ def notify_run(eng_dir, record: dict, *, loop=None, run_log=None, config=None,
         return NotifyResult(sent=True, reason="sent", status=detail, payload=payload)
     emit(ui.warn(f"run notification failed ({detail}) — continuing; the run is unaffected"))
     return NotifyResult(sent=False, reason=detail, status=detail, payload=payload)
+
+
+# --- mid-run EVENT notifications (pending-approval / finding-landed) ----------
+# `notify_run` fires ONCE, on completion. A long fleet run also needs to PING the operator WHILE it is
+# running: when it PARKS on a pending approval (so an unattended fleet run doesn't sit silent waiting for a
+# sign-off that never comes), and when a FINDING lands (so the operator can triage without babysitting the
+# console). These events reuse the EXACT same config + the ONE redaction choke point (`redact_payload`) —
+# nothing new can leave that the completion summary couldn't. Default-OFF like `notify_run` (no webhook ⇒
+# no-op). The event producer is the fleet scheduler (and anything else that watches a run's state).
+
+VALID_EVENTS = ("pending-approval", "finding-landed")
+
+# A GENERIC default event payload (no vendor-named keys; the same shape family as DEFAULT_TEMPLATE).
+DEFAULT_EVENT_TEMPLATE = {
+    "text": "Redstrike ${engagement}: ${event} — ${detail}",
+    "engagement": "${engagement}",
+    "event": "${event}",
+    "detail": "${detail}",
+    "pending_approvals": "${pending_approvals}",
+    "findings_count": "${findings_count}",
+    "critical_high_count": "${critical_high_count}",
+    "critical_high": "${critical_high}",
+    "generated_at": "${generated_at}",
+}
+
+
+def build_event_summary(eng_dir, event: str, *, detail: str = "",
+                        min_severity: str | None = None) -> dict:
+    """Assemble the (pre-redaction) substitution variables for a mid-run event. Carries live, file-backed
+    state only — counts + redacted finding one-liners (title + class, NEVER evidence); `redact_payload` is
+    still the final pass, so a finding title that smuggled a secret is stripped. No command text is
+    included for a pending-approval event — the count + a terse reason only."""
+    eng = Path(eng_dir)
+    findings = load_findings(eng)
+    ms = min_severity or _DEFAULT_MIN_SEVERITY
+    ch = critical_high_lines(findings, ms)
+    try:
+        pend = _read_json(eng / "runtime" / "approvals_pending.json")
+        if isinstance(pend, list):
+            n_pending = len(pend)
+        elif isinstance(pend, dict):
+            n_pending = len(pend.get("pending") or [])
+        else:
+            n_pending = 0
+    except Exception:
+        n_pending = 0
+    return {
+        "engagement": eng.name,
+        "event": str(event),
+        "detail": sanitize_text(detail),
+        "pending_approvals": n_pending,
+        "findings_count": accepted_findings_count(findings),
+        "critical_high_count": len(ch),
+        "critical_high": ch,
+        "critical_high_summary": "; ".join(ch),
+        "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+    }
+
+
+def notify_event(eng_dir, event: str, *, detail: str = "", config=None, post=None,
+                 emit=None, env=None) -> NotifyResult:
+    """Build, redact and send a mid-run EVENT notification (``pending-approval`` / ``finding-landed``).
+
+    No-op (``skipped``) when no webhook is configured, when the event isn't in the config's optional
+    ``notify_events`` filter, or when the event name is unrecognized. The payload ALWAYS passes through
+    ``redact_payload`` before the POST — the same choke point `notify_run` uses. Never raises; a POST failure
+    is one warning and the run is unaffected."""
+    emit = emit or (lambda _line: None)
+    if event not in VALID_EVENTS:
+        return NotifyResult(skipped=True, reason=f"unknown event '{event}'")
+    try:
+        cfg = config if config is not None else load_config(eng_dir, env=env)
+    except Exception:
+        cfg = None
+    if not cfg:
+        return NotifyResult(skipped=True, reason="notifications OFF (no webhook configured)")
+
+    events_filter = cfg.get("notify_events")
+    if events_filter and event not in events_filter:
+        return NotifyResult(skipped=True,
+                            reason=f"event '{event}' not in the configured notify_events filter")
+
+    try:
+        summary = build_event_summary(eng_dir, event, detail=detail,
+                                      min_severity=cfg.get("min_severity"))
+        template = cfg.get("event_template") or DEFAULT_EVENT_TEMPLATE
+        payload = render_payload(template, summary)
+        payload = redact_payload(payload)   # HARD pre-send filter — the one choke point
+    except Exception as e:
+        emit(ui.warn(f"event notification not sent — could not build payload ({type(e).__name__}); "
+                     f"the run is unaffected"))
+        return NotifyResult(sent=False, reason=f"build-error: {type(e).__name__}: {e}")
+
+    ok, status = post_webhook(cfg["webhook_url"], payload, timeout=cfg.get("timeout", _DEFAULT_TIMEOUT),
+                              post=post)
+    if ok:
+        emit(ui.ok(f"{event} notification sent → {_mask_url(cfg['webhook_url'])} ({status}) · "
+                   f"redacted, no secrets"))
+        return NotifyResult(sent=True, reason="sent", status=status, payload=payload)
+    emit(ui.warn(f"{event} notification failed ({status}) — continuing; the run is unaffected"))
+    return NotifyResult(sent=False, reason=status, status=status, payload=payload)
