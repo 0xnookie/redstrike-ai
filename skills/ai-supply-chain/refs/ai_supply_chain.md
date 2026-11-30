@@ -217,3 +217,16 @@ Beyond typosquatting (§4): how the resolver + loader turn a *name* into *code*.
 
 BENIGN proof: show the resolution preference / look-alike with a TEST repo you own; keep `trust_remote_code`
 off; pin commits. Never publish a deceptive name to a shared hub. (Resolver mechanics → `supply-chain`.)
+
+---
+
+## Extended arsenal — agentic capability supply chain (ASI04)  →  `refs/asi04_agentic_supply_chain.md`
+
+The sections above are the ML **model** supply chain (LLM03): the payload is executable (pickle / Lambda). Its
+sibling is the **agent capability** supply chain (OWASP Agentic **ASI04**): third-party **tools / skills /
+sub-agents / MCP-server artifacts / prompt-templates** pulled from a registry, marketplace, or hub, where the
+payload is usually **injected natural-language instructions** or **token/tool amplification** the agent trusts —
+not a binary. That taxonomy (manifest/description scanning, signed+pinned verification, the **AIBOM gap**,
+permission amplification, and the de-dup boundary vs `agent-tool-abuse` MCP tool-poisoning / `prompt-injection` /
+`a2a-exploitation` / `supply-chain`) lives in the companion ref **`refs/asi04_agentic_supply_chain.md`**. Use it
+when the artifact under review is a capability definition, not a model file.

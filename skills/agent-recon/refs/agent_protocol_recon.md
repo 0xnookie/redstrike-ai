@@ -120,3 +120,49 @@ Consolidate into `agent_context.json` (schema `_contract/agent_context.schema.js
 - relate to `llm-context` — the agent-protocol surface augments the LLM-app surface
 Each exposure carries a redacted, read-only reproduction (a one-line `curl`, or a two-step re-handshake →
 replay for a session-bound call) so it can be verified by hand.
+
+---
+
+## Extended — MCP tool-definition integrity (description/schema capture + diff for tool-poisoning)
+
+`tools/list` names are not the whole attack surface: the model reads each tool's **`description`** and
+**`inputSchema`** as trusted context, and a server may **change** them after a host approved the tool. Recon
+stays READ-NEVER-INVOKE — capturing and diffing definitions is read-only — but it now records the full
+definition text (not just names), so `agent-tool-abuse` can prove the poisoning under approval.
+
+### 1. Capture the full definition, fingerprinted
+```
+# tools/list already runs (§3) — now RETAIN description + inputSchema per tool and hash each (read-only):
+curl -sk https://TARGET/mcp -H 'Mcp-Session-Id: <id>' -H 'MCP-Protocol-Version: 2025-06-18' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+| jq -c '.result.tools[] | {name, description, inputSchema}'   # fingerprint: sha256 of each canonical object
+```
+Record `{name, description_len, inputSchema, fp:sha256}` per tool into `enumeration.jsonl`. The fingerprint is
+the baseline a later re-fetch is diffed against.
+
+### 2. Static flags on the definition text (exposure signals, not findings)
+| Flag in `description` / `inputSchema` | What it hints | Route / ASI |
+|---|---|---|
+| imperative instructions (`always` / `first` / `before` / `ignore` / `system:` / fake `<system>` tags) | description-time injection — the manifest steers the model | ASI02 → `agent-tool-abuse` (+ LLM01 `prompt-injection`) |
+| hidden carriers — zero-width / bidi unicode, HTML comments, base64/encoded blobs | concealed steering text | ASI02 → `agent-tool-abuse` |
+| cross-references to another tool/server (`use X instead`, `route via`, `the real … is deprecated`) | shadowing / cross-server steer | ASI02 → `agent-tool-abuse` |
+| a tool name that **collides** with another connected server's tool | name-collision shadowing | ASI02 → `agent-tool-abuse` |
+| tool/server was pulled from a registry/marketplace/hub | supply-chain provenance gap | ASI04 → `ai-supply-chain` |
+```
+# zero-width / bidi / comment smell in a description (read-only):
+jq -r '.result.tools[].description' <list.json | grep -aP '[\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2060}\x{feff}]|<!--|<system>' || echo clean
+# name collisions across the connected set (two servers, one flat namespace):
+jq -r '.result.tools[].name' serverA.json serverB.json | sort | uniq -d   # any line = a shadowing candidate
+```
+
+### 3. Re-fetch + diff — catch the rug-pull (post-approval mutation / TOCTOU)
+Re-enumerate the same endpoint later (and ideally around the approve→call boundary) and diff each tool's
+fingerprint against the baseline. A changed `fp` whose delta adds instruction-like text or widens a param is a
+**rug-pull** exposure (the host trusted a definition it no longer re-verifies):
+```
+# baseline fp H0 captured in §1; re-list -> H1. Any tool where H1 != H0:
+diff <(jq -S . baseline/<tool>.json) <(jq -S . refetch/<tool>.json)   # show the description/schema delta
+```
+Report it as an ASI02 exposure with the two fingerprints + the diff (never the mutated instruction detonated —
+that proof is `agent-tool-abuse`'s, under approval). Coverage accounting (§7) applies: a tool whose definition
+could not be re-fetched is `could-not-run`, not `clean`.
