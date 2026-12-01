@@ -116,6 +116,11 @@ INDEPENDENT_EVIDENCE_TYPES = frozenset(
 )
 # A dom_capture is the signal that a real browser rendered/confirmed the effect (browser-exploit class).
 _BROWSER_EVIDENCE_TYPES = frozenset({"dom_capture"})
+# DYNAMIC (wire-execution) artifacts — the ones an execution receipt backs (T1.1 / T2.6). A fail/unknown
+# receipt outcome on one of these discounts the request_response + readback components (see `score`). A
+# white-box `code_citation` is NOT a wire artifact, so it is never outcome-discounted.
+_DYNAMIC_EVIDENCE_TYPES = frozenset({"request_response", "oob_callback", "dom_capture"})
+_OPERATOR_RECEIPT_SENTINELS = frozenset({"operator-captured", "operator"})
 
 
 def _round_half_up(x: float) -> int:
@@ -144,6 +149,12 @@ class EvidenceInputs:
     white_box: bool = False  # request_response credit came from a code_citation substitution (white-box)
     oob_callback: bool = False  # request_response credit came from an attributable oob_callback (blind/OOB)
     dom_capture: bool = False  # request_response credit came from a dom_capture of the sink firing (browser)
+    # The recorded WIRE-EXECUTION outcome of the backing dynamic artifact (T2.6, folds in T1.1). Default
+    # 'success' preserves existing behaviour (an artifact with no recorded outcome is trusted); 'fail'/
+    # 'unknown' means the execution did NOT succeed, so the wire-based request_response + readback components
+    # are NOT satisfied (a probe that did not succeed does not prove the effect). A white-box code_citation is
+    # never a wire artifact, so it is exempt from the discount.
+    dynamic_outcome: str = "success"
 
 
 @dataclass
@@ -205,18 +216,29 @@ def score(inputs: EvidenceInputs) -> EvidenceScore:
     flags: list = []
     comp: dict = {}
 
-    comp["request_response"] = W_REQUEST_RESPONSE if inputs.has_request_response else 0
+    # Execution-outcome discount (T2.6, folds in T1.1): a WIRE artifact (request_response, or an oob/dom
+    # substitution) whose recorded execution outcome is fail/unknown does NOT satisfy the request_response or
+    # readback components — the request was attempted, not shown to have succeeded. A white-box code_citation
+    # is NOT a wire artifact, so it keeps full credit regardless of outcome (nothing was sent to fail).
+    _wire_rr = inputs.has_request_response and not inputs.white_box
+    _outcome_bad = _wire_rr and str(inputs.dynamic_outcome or "success").strip().lower() in ("fail", "unknown")
+
+    comp["request_response"] = 0 if _outcome_bad else (W_REQUEST_RESPONSE if inputs.has_request_response else 0)
     if inputs.has_request_response and inputs.white_box:
         flags.append("white-box: a code_citation substitutes for the HTTP request/response artifact")
-    if inputs.has_request_response and inputs.oob_callback:
+    if inputs.has_request_response and inputs.oob_callback and not _outcome_bad:
         flags.append("oob-callback: an attributable out-of-band callback (blind/OOB class) is the decisive "
                      "independent proof and substitutes for a self-captured HTTP request/response artifact "
                      "(an OOB callback is MORE independent — the target itself reached out)")
-    if inputs.has_request_response and inputs.dom_capture:
+    if inputs.has_request_response and inputs.dom_capture and not _outcome_bad:
         flags.append("browser: a dom_capture of the sink firing substitutes for the HTTP request/response "
                      "artifact (the execution IS the proof; a page-load request/response is "
                      "evidentially irrelevant to a proven DOM sink)")
-    comp["readback"] = W_READBACK if inputs.has_readback else 0
+    if _outcome_bad:
+        flags.append("execution-outcome: the backing wire execution outcome is "
+                     f"'{inputs.dynamic_outcome}', not 'success' — request_response + readback NOT satisfied "
+                     "(a probe that did not succeed does not prove the effect)")
+    comp["readback"] = 0 if _outcome_bad else (W_READBACK if inputs.has_readback else 0)
     comp["impact_artifact"] = W_IMPACT_ARTIFACT if inputs.has_impact_artifact else 0
     comp["browser_verification"] = W_BROWSER_VERIFICATION if inputs.has_browser_verification else 0
 
@@ -288,14 +310,40 @@ def reliability_from_json(data) -> tuple:
 
 
 # --- finding extraction -----------------------------------------------------
-def inputs_from_finding(finding: dict) -> EvidenceInputs:
+def _dynamic_outcome_from_evidence(ev_items: list, receipts) -> str:
+    """Resolve the wire-execution outcome of a finding's DYNAMIC evidence (request_response/oob_callback/
+    dom_capture) against an injected {receipt_id: outcome} map (T2.6). 'success' when there is no dynamic
+    item (outcome irrelevant — code_citation etc.), when a dynamic item is operator-captured, or when one
+    resolves to a success receipt. Otherwise the worst recorded outcome ('fail' beats 'unknown'). Pure — the
+    receipts map is INJECTED (the gate/caller reads runtime/audit.jsonl); this function does NO I/O, so the
+    scorer stays network-free + unit-testable. With `receipts` None it returns 'success' (unchanged behaviour)."""
+    if not receipts:
+        return "success"
+    dyn = [it for it in ev_items if isinstance(it, dict) and it.get("type") in _DYNAMIC_EVIDENCE_TYPES]
+    if not dyn:
+        return "success"
+    outs = []
+    for it in dyn:
+        rid = str(it.get("receipt_id") or "").strip()
+        if rid and (rid.lower() in _OPERATOR_RECEIPT_SENTINELS or receipts.get(rid) == "success"):
+            return "success"
+        if rid and rid.lower() not in _OPERATOR_RECEIPT_SENTINELS:
+            outs.append(receipts.get(rid, "unknown"))
+    return "fail" if "fail" in outs else "unknown"
+
+
+def inputs_from_finding(finding: dict, receipts=None) -> EvidenceInputs:
     """Derive the MECHANICAL inputs from a finding dict (evidence types + composite flag). The SEMANTIC
     components (readback, impact_artifact) default off — the reviewer asserts those via CLI flags when it
     computes the score, because an evidence TYPE alone cannot prove the effect was read back / had impact.
 
     Reliability counts and an explicit chain depth are read from an already-present `evidence_score` block
     when one exists (so re-scoring preserves measured facts); otherwise reliability is 0 (deterministic) and
-    chain depth is CHAIN_DEPTH_MIN for a `composite` finding, else 0."""
+    chain depth is CHAIN_DEPTH_MIN for a `composite` finding, else 0.
+
+    `receipts` ({receipt_id: outcome}, the injected T1.1 seam) is OPTIONAL: when given, the finding's dynamic
+    evidence is resolved against it and a fail/unknown outcome discounts request_response + readback (T2.6).
+    None (the default) => outcome 'success' => behaviour is byte-identical to before."""
     if not isinstance(finding, dict):
         finding = {}
     ev = finding.get("evidence") or []
@@ -343,6 +391,7 @@ def inputs_from_finding(finding: dict) -> EvidenceInputs:
         white_box=white_box,
         oob_callback=oob_sub,
         dom_capture=dom_sub,
+        dynamic_outcome=_dynamic_outcome_from_evidence(ev, receipts),
     )
 
 
@@ -498,6 +547,11 @@ def main(argv=None) -> int:
                     help="read MEASURED {runs, hits} from scripts/reproduce.py (a file, or '-' for stdin) "
                          "instead of hand-asserting the counts; explicit --reliability-runs/-hits override it")
     ap.add_argument("--chain-depth", dest="depth", type=int, default=None, help="chained-leg count")
+    ap.add_argument("--dynamic-outcome", dest="dyn_outcome", choices=["success", "fail", "unknown"],
+                    default=None,
+                    help="the recorded wire-execution outcome of the backing dynamic artifact "
+                         "(request_response/oob_callback/dom_capture); 'fail'/'unknown' discounts the "
+                         "request_response + readback components (T2.6)")
     ap.add_argument("--selftest", action="store_true", help="run the module selftest")
     args = ap.parse_args(argv)
 
@@ -553,6 +607,8 @@ def main(argv=None) -> int:
         inputs.reliability_hits = args.hits
     if args.depth is not None:
         inputs.chain_depth = args.depth
+    if args.dyn_outcome is not None:
+        inputs.dynamic_outcome = args.dyn_outcome
 
     print(json.dumps(score(inputs).to_dict(), indent=2))
     return 0
@@ -689,6 +745,42 @@ def selftest() -> None:
     rm = score_components(has_request_response=True, has_readback=True, has_impact_artifact=True,
                           reliability_runs=runs, reliability_hits=hits)
     assert any("race/timing" in f for f in rm.flags) and rm.reliability_runs == 5, rm
+
+    # 15) EXECUTION-OUTCOME discount (T2.6, folds in T1.1): a fail/unknown wire outcome does NOT satisfy the
+    #     request_response + readback components, and is flagged. 'success' (the default) is unchanged.
+    good = score_components(has_request_response=True, has_readback=True, has_impact_artifact=True,
+                            has_independent_artifact=True)  # outcome defaults to success -> 75 PASS
+    assert good.score == 75 and good.decision == DECISION_PASS, good
+    bad = score_components(has_request_response=True, has_readback=True, has_impact_artifact=True,
+                           has_independent_artifact=True, dynamic_outcome="fail")
+    assert bad.components["request_response"] == 0 and bad.components["readback"] == 0, bad
+    assert bad.score == 35 and bad.decision == DECISION_KILL, bad  # only 20 impact + 15 reliability
+    assert any("execution-outcome" in f for f in bad.flags), bad
+    # 'unknown' discounts identically to 'fail'.
+    unk = score_components(has_request_response=True, has_readback=True, dynamic_outcome="unknown")
+    assert unk.components["request_response"] == 0 and unk.components["readback"] == 0, unk
+    # WHITE-BOX is exempt — a code_citation is not a wire artifact, so a non-success outcome never discounts it.
+    wb = score(EvidenceInputs(has_request_response=True, white_box=True, has_independent_artifact=True,
+                              has_readback=True, dynamic_outcome="fail"))
+    assert wb.components["request_response"] == W_REQUEST_RESPONSE and wb.components["readback"] == W_READBACK, wb
+
+    # 16) receipts-fed discount via inputs_from_finding (the injected T1.1 seam): a dynamic request_response
+    #     whose receipt resolves to fail is discounted; a success receipt (or operator-captured) keeps credit;
+    #     receipts=None leaves full credit (byte-identical to before).
+    fdyn = {"evidence": [{"type": "request_response", "ref": "e.txt", "receipt_id": "rcpt-abc"}]}
+    assert inputs_from_finding(fdyn).dynamic_outcome == "success"               # no receipts -> trusted
+    assert inputs_from_finding(fdyn, {"rcpt-abc": "fail"}).dynamic_outcome == "fail"
+    assert inputs_from_finding(fdyn, {"rcpt-abc": "success"}).dynamic_outcome == "success"
+    assert inputs_from_finding(fdyn, {}).dynamic_outcome == "success"          # empty map -> unchanged
+    assert inputs_from_finding(fdyn, {"other": "fail"}).dynamic_outcome == "unknown"  # no matching receipt
+    op = {"evidence": [{"type": "dom_capture", "ref": "d.html", "receipt_id": "operator-captured"}]}
+    assert inputs_from_finding(op, {"x": "fail"}).dynamic_outcome == "success"  # operator-captured -> exempt
+    # a code_citation-only finding is never outcome-discounted (no dynamic item).
+    wbf = {"evidence": [{"type": "code_citation", "file": "a.php", "line": 1, "snippet": "x"}]}
+    assert inputs_from_finding(wbf, {"x": "fail"}).dynamic_outcome == "success"
+    # end-to-end: a confirmed-looking dynamic finding with a FAIL receipt scores KILL, not a pass.
+    rfail = score(inputs_from_finding(fdyn, {"rcpt-abc": "fail"}))
+    assert rfail.components["request_response"] == 0 and rfail.decision == DECISION_KILL, rfail
 
     print("evidence_score selftest: OK")
 

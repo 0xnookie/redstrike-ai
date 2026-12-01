@@ -1854,6 +1854,110 @@ def _independent_evidence_check(eng: Path, findings: list) -> tuple:
     return hard, warns
 
 
+# --- Execution-PROVENANCE binding HARD gate (T1.1 — close the fabrication hole) ------------------ #
+# The framework seals evidence (sha256, scripts/evidence_seal.py), de-dangles refs (evidence_ref_gate.py)
+# and kills CIRCULAR evidence (the independent-evidence gate above). But NOTHING proved a DYNAMIC artifact
+# (request_response / oob_callback / dom_capture) corresponds to a REAL wire execution: a fork/subagent can
+# `Write` a plausible-looking request_response file — it seals clean, resolves clean, reads non-circular — yet
+# was never sent. That is the fabrication the TRUST brand exists to stop. scripts/evidence_capture.py now
+# stamps an execution RECEIPT (receipt_id + outcome + request fingerprint) into runtime/audit.jsonl whenever
+# it mints a dynamic artifact, and the finding's evidence item carries the receipt_id. This gate binds the
+# two: a confirmed OR Medium+ REPORTABLE finding resting on a dynamic artifact must carry >=1 evidence item
+# whose receipt_id resolves to a real audit receipt with outcome:success. EXEMPT (explicit): white-box
+# `code_citation` (never a wire artifact — such a finding has NO dynamic item, so the gate no-ops) and an
+# operator-captured artifact (receipt_id == the sentinel — a human attests, no automated execution to log).
+# SACRED: it routes a failing finding to NEEDS-EVIDENCE / open-proof-gap, NEVER reject-FP; warn-only until a
+# report exists (legacy engagements that predate receipts are never falsely denied).
+_DYNAMIC_EVIDENCE_TYPES = {"request_response", "oob_callback", "dom_capture"}
+_OPERATOR_RECEIPT_SENTINELS = {"operator-captured", "operator"}
+_RECEIPT_SUCCESS = "success"
+
+
+def _load_audit_receipts(eng: Path) -> dict:
+    """{receipt_id: outcome} from runtime/audit.jsonl receipt records (any line carrying a `receipt_id`).
+    Best-effort + stdlib-only: a `#`-prefixed marker / garbled line is skipped, the whole file is never
+    fatal, last write wins (a re-capture updates the outcome). {} when the log is absent/unreadable."""
+    out = {}
+    p = eng / "runtime" / "audit.jsonl"
+    if not p.is_file():
+        return out
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 — a half-written custody log must never crash the gate
+        return out
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        try:
+            rec = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and rec.get("receipt_id"):
+            out[str(rec["receipt_id"])] = str(rec.get("outcome") or "unknown").strip().lower()
+    return out
+
+
+def _dynamic_item_backed(item: dict, receipts: dict) -> bool:
+    """True iff this dynamic evidence item is backed: an explicit operator-captured sentinel (human
+    attestation — no automated execution to log), or a receipt_id resolving to an outcome:success receipt."""
+    rid = str(item.get("receipt_id") or "").strip()
+    if not rid:
+        return False
+    if rid.lower() in _OPERATOR_RECEIPT_SENTINELS:
+        return True
+    return receipts.get(rid) == _RECEIPT_SUCCESS
+
+
+def _execution_provenance_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the execution-provenance gate (T1.1). HARD once a report exists; a soft
+    warning before (legacy-safe). Only findings that actually reach reporting (verdict accepted/blocked) and
+    read confirmed OR Medium+ are in scope; a finding with no dynamic artifact is exempt by construction."""
+    armed = _report_present(eng)
+    receipts = _load_audit_receipts(eng)
+    hard, warns = [], []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        verdict, _ = _review_of(f, eng)
+        if verdict not in ("accepted", "blocked"):
+            continue  # not reportable → the gate doesn't apply
+        conf = str(f.get("confidence", "")).lower()
+        sev = str(f.get("severity", "")).lower()
+        if conf != "confirmed" and sev not in _MEDIUM_PLUS_SEVERITIES:
+            continue
+        ev = [it for it in (f.get("evidence") or []) if isinstance(it, dict)]
+        dyn = [it for it in ev if it.get("type") in _DYNAMIC_EVIDENCE_TYPES]
+        if not dyn:
+            continue  # EXEMPT: no dynamic artifact (white-box code_citation / static evidence) — nothing to bind
+        if any(_dynamic_item_backed(it, receipts) for it in dyn):
+            continue  # >=1 dynamic item is receipt-backed (or operator-captured) → ok
+        fid = f.get("id", "<no-id>")
+        types = ", ".join(sorted({str(it.get("type")) for it in dyn}))
+        rids = [str(it.get("receipt_id") or "").strip() for it in dyn]
+        named = [r for r in rids if r and r.lower() not in _OPERATOR_RECEIPT_SENTINELS]
+        if not any(rids):
+            why = ("no dynamic evidence item carries a receipt_id — the artifact was not minted through "
+                   "scripts/evidence_capture.py, so nothing proves it was really sent (a hand-written file "
+                   "seals + resolves clean yet never hit the wire)")
+        else:
+            outs = sorted({receipts.get(r, "missing") for r in named}) or ["missing"]
+            why = (f"its receipt_id(s) resolve to outcome {outs} in runtime/audit.jsonl, not 'success' — the "
+                   "recorded wire execution did not succeed (or no receipt was stamped for it)")
+        msg = (f"{fid} [{sev}/{conf or 'n/a'}] rests on a DYNAMIC artifact ({types}) with no execution "
+               f"receipt proving a REAL wire send: {why}. Re-capture the proof through "
+               f"scripts/evidence_capture.py (it stamps the receipt into runtime/audit.jsonl), or — if a "
+               f"human captured it by hand with no automated execution — mark the item operator-captured "
+               f"(receipt_id='operator-captured'). Route the finding to NEEDS-EVIDENCE / open-proof-gap "
+               f"(never reject-FP).")
+        if armed:
+            hard.append("execution-provenance gate (report present → a confirmed/Medium+ dynamic-evidence "
+                        f"finding needs a real wire-execution receipt): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
 # --- Cross-model second-verification HARD gate (R3) --------------------------------------------- #
 # Every `*-verify` agent runs `model: inherit` (the executor's model), so a shared-model hallucination
 # can pass BOTH the executor and its reviewer. The model-pinned `adversarial-verify` agent re-runs the
@@ -2292,6 +2396,13 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # its own log/tool_output/analysis (circular). Warn while hunting, HARD once a report exists.
     evidence_errors, evidence_warns = _independent_evidence_check(eng, findings)
     top_warnings.extend(evidence_warns)
+    # Execution-provenance gate (T1.1): a confirmed/Medium+ reportable finding resting on a DYNAMIC artifact
+    # (request_response/oob_callback/dom_capture) needs >=1 evidence item whose receipt_id resolves to a real
+    # runtime/audit.jsonl execution receipt with outcome:success — proof the artifact backs a REAL wire send,
+    # not a hand-written file that merely seals + resolves clean. White-box code_citation + operator-captured
+    # artifacts are exempt. Warn before a report, HARD once a report exists (routes to needs-evidence).
+    exec_prov_errors, exec_prov_warns = _execution_provenance_check(eng, findings)
+    top_warnings.extend(exec_prov_warns)
     # Cross-model second-verification gate (R3): a High/Critical accepted finding or any chain needs a
     # second, model-pinned (adversarial-verify) verdict. Warn while hunting, HARD once a report exists.
     secondary_errors, secondary_warns = _secondary_review_check(eng, findings)
@@ -2359,6 +2470,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not chain_errors) and (not diagnostics_errors)
                and (not whitebox_errors) and (not candidate_errors)
                and (not cvss_errors) and (not vrt_errors) and (not evidence_errors)
+               and (not exec_prov_errors)
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
                and (not recon_depth_errors))
@@ -2378,6 +2490,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "cvss_drift_errors": cvss_errors,
                           "vrt_governance_errors": vrt_errors,
                           "independent_evidence_errors": evidence_errors,
+                          "execution_provenance_errors": exec_prov_errors,
                           "secondary_review_errors": secondary_errors,
                           "exhaustion_review_errors": exhaustion_errors,
                           "deliverable_consistency_errors": deliverable_errors,
@@ -2447,6 +2560,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "independent artifact — circular evidence):")
             for eve in evidence_errors:
                 print(f"  - {eve}")
+        if exec_prov_errors:
+            print("\n✗ execution-provenance gate FAILED (a confirmed/Medium+ dynamic-evidence finding has no "
+                  "wire-execution receipt — the artifact was never proven sent):")
+            for epe in exec_prov_errors:
+                print(f"  - {epe}")
         if secondary_errors:
             print("\n✗ secondary-review gate FAILED (a High/Critical accepted finding or a chain lacks a "
                   "cross-model second verdict):")
@@ -2494,7 +2612,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"error(s), {len(whitebox_errors)} white-box-shape error(s), {len(candidate_errors)} "
               f"candidate-reconciliation error(s), {len(cvss_errors)} cvss-drift error(s), "
               f"{len(vrt_errors)} VRT-governance error(s), "
-              f"{len(evidence_errors)} independent-evidence error(s), {len(secondary_errors)} "
+              f"{len(evidence_errors)} independent-evidence error(s), "
+              f"{len(exec_prov_errors)} execution-provenance error(s), {len(secondary_errors)} "
               f"secondary-review error(s), {len(exhaustion_errors)} exhaustion-adversary error(s), "
               f"{len(deliverable_errors)} deliverable-consistency error(s), "
               f"{len(coverage_floor_errors)} coverage-floor error(s), "
@@ -2547,6 +2666,12 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
             print("A confirmed/Medium+ finding rests on circular evidence (its own log/tool_output/analysis) "
                   "=> add a reproducible INDEPENDENT artifact (request_response/poc_script/screenshot/"
                   "dom_capture/code_citation), or lower severity/confidence, before reporting.")
+        if exec_prov_errors:
+            print("A confirmed/Medium+ finding rests on a DYNAMIC artifact (request_response/oob_callback/"
+                  "dom_capture) with no execution receipt proving it was really sent => re-capture the proof "
+                  "through scripts/evidence_capture.py (it stamps the receipt into runtime/audit.jsonl), or "
+                  "mark a hand-captured artifact operator-captured, and route the finding to needs-evidence "
+                  "(never reject-FP), before reporting.")
         if secondary_errors:
             print("A High/Critical accepted finding or a chain has only one model's verdict => run the "
                   "model-pinned adversarial-verify reviewer and record its secondary_review before reporting.")

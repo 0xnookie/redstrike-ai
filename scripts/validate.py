@@ -1431,6 +1431,77 @@ def check_coverage_mark():
 
 check_coverage_mark()
 
+
+# 22d — execution-PROVENANCE binding (T1.1): the receipt contract that closes the fabrication hole. A
+# dynamic evidence artifact (request_response/oob_callback/dom_capture) must be bound to a REAL wire execution
+# by a receipt, or a fork/subagent that merely Writes a plausible file passes every mechanical gate. This
+# lint enforces the contract STRUCTURALLY, so the binding can't silently fall out of alignment: the schema
+# declares the optional fields, the capture path stamps the receipt, the gate consumes it, and the scorer
+# carries the outcome-discount seam. Mirrors check_evidence_score / check_exhaustion_adversary.
+def check_execution_provenance():
+    checked["execution_provenance"] = 1
+    # (a) finding.schema: a vault-referenced evidence item declares the optional receipt_id binding.
+    fsp = skills_dir / "_contract" / "finding.schema.json"
+    if fsp.is_file():
+        try:
+            fd = json.loads(fsp.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            fd = None  # invalid-JSON already reported by check 4
+        if fd is not None:
+            ev = (fd.get("$defs") or {}).get("evidence") or {}
+            has_receipt = any("receipt_id" in (b.get("properties") or {}) for b in (ev.get("anyOf") or []))
+            if not has_receipt:
+                err("finding.schema.json: an evidence item must declare an optional 'receipt_id' "
+                    "(the execution-provenance binding — T1.1)")
+    # (b) audit.schema: the receipt record fields are declared, OPTIONAL (additive), with the outcome enum.
+    asp = skills_dir / "_contract" / "audit.schema.json"
+    if asp.is_file():
+        try:
+            au = json.loads(asp.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            au = None
+        if au is not None:
+            aprops = au.get("properties") or {}
+            arequired = au.get("required") or []
+            for fld in ("receipt_id", "outcome", "request_fingerprint"):
+                if fld not in aprops:
+                    err(f"audit.schema.json: must declare the receipt field '{fld}' (optional, additive)")
+                if fld in arequired:
+                    err(f"audit.schema.json: receipt field '{fld}' must stay OPTIONAL (additive — existing "
+                        "custody lines omit it)")
+            oc_enum = set((aprops.get("outcome") or {}).get("enum") or [])
+            if oc_enum != {"success", "fail", "unknown"}:
+                err("audit.schema.json: receipt outcome enum must be exactly "
+                    f"['success','fail','unknown'] (got {sorted(oc_enum)})")
+    # (c) evidence_capture.py is the sanctioned path that stamps the receipt into runtime/audit.jsonl.
+    ecf = ROOT / "scripts" / "evidence_capture.py"
+    if not ecf.is_file():
+        err("scripts/evidence_capture.py missing (the sanctioned receipt-stamping capture path)")
+    else:
+        ect = ecf.read_text(encoding="utf-8", errors="replace")
+        for tok in ("DYNAMIC_EVIDENCE_TYPES", "receipt_id", "runtime/audit.jsonl", "OPERATOR_RECEIPT_ID"):
+            if tok not in ect:
+                err(f"evidence_capture.py: the receipt-stamping path is incomplete (missing '{tok}')")
+    # (d) the hard gate actually consumes the receipt (wiring present, not dead code).
+    vcp = skills_dir / "_contract" / "verify_completion.py"
+    if vcp.is_file():
+        vct = vcp.read_text(encoding="utf-8", errors="replace")
+        if "_execution_provenance_check" not in vct or "execution_provenance_errors" not in vct:
+            err("verify_completion.py: the execution-provenance gate is not wired "
+                "(expected _execution_provenance_check + execution_provenance_errors)")
+        if "_load_audit_receipts" not in vct:
+            err("verify_completion.py: the execution-provenance gate does not read runtime/audit.jsonl "
+                "receipts (expected _load_audit_receipts)")
+    # (e) the scorer carries the outcome-discount seam (T2.6).
+    esf = ROOT / "scripts" / "evidence_score.py"
+    if esf.is_file():
+        est = esf.read_text(encoding="utf-8", errors="replace")
+        if "dynamic_outcome" not in est:
+            err("evidence_score.py: the execution-outcome discount seam (dynamic_outcome) is missing (T2.6)")
+
+
+check_execution_provenance()
+
 check_vrt()
 
 # report — guarded so the module can be imported (e.g. by scripts/tests/test_vrt.py) to exercise its
