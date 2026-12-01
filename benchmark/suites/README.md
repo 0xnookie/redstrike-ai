@@ -56,4 +56,7 @@ baseline, scoreboard and regression-check machinery — and the SCOREBOARD rende
 Wilson 95% confidence intervals.
 
 `sample-suite.json` is a tiny worked example: task 1 reports 3 findings (2 expected hit + 1 trap → a
-confirmed FP), task 2 marks `idor` solved and leaves `ssrf` missed → overall recall 3/5.
+confirmed FP), task 2 marks `idor` solved and leaves `ssrf` missed → overall recall 3/5, precision TP=2 /
+confirmed-FP=1. Those numbers are **pinned** by `python scripts/benchmark.py --selftest` (which CI runs via
+`scripts/validate.py`): the shipped example is loaded through the real load/score path and asserted, so a
+scorer or schema change can never silently rot the file users are told to copy.

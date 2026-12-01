@@ -44,6 +44,68 @@ class TestScope(unittest.TestCase):
         }
         self.assertTrue(scope.is_complete(good)[0])
 
+    def test_enablements_absent_not_projected(self):
+        # No enablements block => the projection carries none (gate stays OFF, byte-identical to before).
+        proj = scope.build_projection({"engagement": "x", "oob": {"collaborator": "abc.oast.me"}})
+        self.assertNotIn("enablements", proj)
+
+    def test_enablements_projected_when_declared(self):
+        proj = scope.build_projection({"engagement": "x", "enablements": {"identity_b": True, "browser": 1}})
+        self.assertEqual(proj["enablements"],
+                         {"identity_b": True, "oob": False, "browser": True, "held_probe": False})
+        json.dumps(proj)  # still serializable
+
+
+class TestEnablementSeam(unittest.TestCase):
+    """The opt-in enablement auto-pass seam: scope declaration -> coverage.py --plan --enablements."""
+
+    def test_scope_enablements_none_when_undeclared(self):
+        from redstrike_cli import launch
+        # Undeclared (even with an oob host) => None => the gate stays OFF (recall-safe).
+        self.assertIsNone(launch._scope_enablements({}))
+        self.assertIsNone(launch._scope_enablements({"oob": {"collaborator": "abc.oast.me"}}))
+
+    def test_scope_enablements_csv_and_oob_implied(self):
+        from redstrike_cli import launch
+        # Declared identity_b only -> "identity-B".
+        self.assertEqual(launch._scope_enablements({"enablements": {"identity_b": True}}), "identity-B")
+        # oob implied from a configured collaborator even if not restated in the block.
+        self.assertEqual(
+            launch._scope_enablements({"enablements": {"browser": True},
+                                       "oob": {"collaborator": "abc.oast.me"}}),
+            "oob,browser")
+        # Declared-but-nothing-available -> "" (gate ON, every enablement-gated class honestly blocked).
+        self.assertEqual(launch._scope_enablements({"enablements": {"identity_b": False}}), "")
+
+    def test_seed_threads_enablements_flag(self):
+        import tempfile
+        from redstrike_cli import launch
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        captured = {}
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = cmd
+            return None
+
+        orig = launch.subprocess.run
+        launch.subprocess.run = fake_run
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                eng = pathlib.Path(d)
+                # gate OFF: no --enablements in argv (byte-identical to before)
+                launch._seed_coverage_ledger(eng, repo_root, sys.executable, enablements=None)
+                self.assertNotIn("--enablements", captured["cmd"])
+                # gate ON: the flag + value are threaded through
+                launch._seed_coverage_ledger(eng, repo_root, sys.executable, enablements="identity-B,oob")
+                self.assertIn("--enablements", captured["cmd"])
+                i = captured["cmd"].index("--enablements")
+                self.assertEqual(captured["cmd"][i + 1], "identity-B,oob")
+                # an empty (declared-but-none) value still turns the gate ON (flag present, empty arg)
+                launch._seed_coverage_ledger(eng, repo_root, sys.executable, enablements="")
+                self.assertIn("--enablements", captured["cmd"])
+        finally:
+            launch.subprocess.run = orig
+
 
 class TestSettings(unittest.TestCase):
     def test_render_settings(self):

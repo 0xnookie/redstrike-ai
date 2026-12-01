@@ -1726,8 +1726,21 @@ def selftest() -> int:
     assert ires["precision"]["true_positives"] == 1 and ires["precision"]["confirmed_fp"] == 1, ires["precision"]
     assert ires["imported"]["tasks"] == 2, ires["imported"]
 
+    # ANTI-ROT: the SHIPPED worked example (benchmark/suites/sample-suite.json — the file the README tells
+    # users to copy) is loaded through the real load/score path and its numbers are PINNED, so a scorer or
+    # schema change can never silently rot the documented example. Its labels: task-a solves sqli+xss (miss
+    # os-cmd) and reports a CWE-77 that hits the not_expected trap (a confirmed FP) alongside the 2 real
+    # hits; task-b solves idor (miss ssrf) via the explicit `solved` list -> recall 3/5, precision TP=2/cFP=1.
+    sample_path = BENCH / "suites" / "sample-suite.json"
+    assert sample_path.is_file(), f"shipped import-suite example missing: {sample_path}"
+    sres = score_import_suite(load_import_suite(str(sample_path)))
+    assert sres["overall"] == {"solved": 3, "total": 5, "recall": 0.6}, sres["overall"]
+    assert sres["precision"]["true_positives"] == 2 and sres["precision"]["confirmed_fp"] == 1, sres["precision"]
+    assert sres["imported"]["tasks"] == 2, sres["imported"]
+
     print(f"benchmark.py selftest: OK ({len(specs)} target spec(s); recall + precision/FP + cost/time + "
-          f"reproducibility + Wilson-CI + scoreboard + labeled-labs + FP-trap/ablation + import-suite + "
+          f"reproducibility + Wilson-CI + scoreboard + labeled-labs + FP-trap/ablation + import-suite "
+          f"(+ shipped sample pinned) + "
           f"reviewer-discipline suite ({len(man['fixtures'])} reviewers, coverage {cov['covered']}/"
           f"{cov['total']}) verified)")
     return 0
