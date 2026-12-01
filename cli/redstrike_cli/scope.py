@@ -79,6 +79,15 @@ def build_projection(scope_yaml: dict) -> dict:
     mission = scope_yaml.get("mission")
     if mission:
         proj["mission"] = str(mission)
+    # Fail-closed containment preflight (opt-in): `rules.require_confinement` makes an AUTONOMOUS run
+    # REFUSE to launch where OS network confinement is not live, unless the operator records an explicit
+    # `--allow-no-sandbox` override. Surfaced as a top-level projection bool (mirrors `mission`) so the
+    # console / served scope.json shows the requirement; the launcher's containment preflight reads it
+    # (or the `REDSTRIKE_REQUIRE_SANDBOX` env override). The full `rules` dict is carried above too, so
+    # the rule rides along either way. Emitted only when set, so a run that does not opt in is unchanged.
+    rules = scope_yaml.get("rules", {}) or {}
+    if rules.get("require_confinement"):
+        proj["require_confinement"] = True
     # Enablement declaration (optional, opt-in): the operator-declared capabilities available THIS
     # engagement (a 2nd/elevated identity, an OOB endpoint, a real browser, held-probe authorization).
     # ABSENT => the coverage enablement gate stays OFF (recall-safe: every class is still attempted,

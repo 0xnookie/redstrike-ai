@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, accounts, curlparse, diagnostics, engagement, gate, launch, preflight, reasoning_trace, runloop, source_audit, ui
+from . import containment
 from . import approvals as approvalsmod
 from . import fleet as fleetmod
 from . import engines as enginesmod
@@ -369,6 +370,39 @@ def _warn_no_sandbox() -> None:
         print()
 
 
+def _enforce_require_sandbox(args, eng_dir: Path, scope: dict) -> int | None:
+    """Fail-closed containment preflight for an AUTONOMOUS run (T1.5). `preflight.sandbox_status()` only
+    WARNS (`_warn_no_sandbox`); this makes sandbox-absence FAIL CLOSED when the engagement opts in
+    (`rules.require_confinement` / `REDSTRIKE_REQUIRE_SANDBOX=1`). Returns a non-zero exit code to REFUSE
+    the launch, or None to proceed. Only the autonomous path calls this, so INTERACTIVE runs and the
+    DEFAULT (no require flag) stay warn-only — byte-identical to before. The ONLY escape is an explicit
+    `--allow-no-sandbox`, which records a timestamped, audited override into runtime/ before proceeding."""
+    sandbox_ok, sandbox_detail = preflight.sandbox_status()
+    decision = containment.evaluate(
+        scope, autonomous=True, sandbox_ok=sandbox_ok, sandbox_detail=sandbox_detail,
+        allow_no_sandbox=getattr(args, "allow_no_sandbox", False),
+    )
+    if decision.action == "refuse":
+        print()
+        print(ui.rule("containment preflight (fail-closed)"))
+        print(ui.err(decision.message))
+        print(ui.err("launch REFUSED — run the engagement on a WSL2/Linux host with the OS sandbox "
+                     "(bwrap + socat) live, or record an explicit, audited override by re-running with "
+                     "--allow-no-sandbox."))
+        return 2
+    if decision.action == "override":
+        path = containment.record_override(
+            eng_dir / "runtime", operator=_operator(), sandbox_detail=sandbox_detail,
+            source=containment.require_source(scope))
+        print()
+        print(ui.rule("containment preflight (fail-closed)"))
+        print(ui.warn("OS network confinement is NOT live and this engagement REQUIRES it — proceeding "
+                      "under an explicit operator override (--allow-no-sandbox); the scope gate is the "
+                      "only boundary."))
+        print(ui.warn(f"override recorded on the engagement record: {path}"))
+    return None
+
+
 def _prelaunch_artifacts(eng_dir: Path, repo: Path) -> None:
     """At hunt start, produce the derived launch artifacts the executors depend on but that nothing
     else writes. Called ONCE from `cmd_run` before the interactive/autonomous split, so it covers
@@ -616,6 +650,13 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
     except FileNotFoundError as e:
         print(ui.err(str(e)))
         return 1
+
+    # T1.5 fail-closed containment preflight: when the engagement opts into require_confinement and the
+    # OS network boundary is NOT live, REFUSE this autonomous launch unless an explicit --allow-no-sandbox
+    # override is recorded. No-ops for a default (warn-only) run, so behavior is unchanged there.
+    refusal = _enforce_require_sandbox(args, eng_dir, prep.scope)
+    if refusal is not None:
+        return refusal
 
     for line in scopemod.summary_lines(prep.scope):
         print(f"  {line}")
@@ -1483,6 +1524,8 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     au.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     au.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
+    au.add_argument("--allow-no-sandbox", action="store_true",
+                    help="autonomous: record an explicit override when required OS network confinement is absent")
     au.add_argument("--model", metavar="MODEL",
                     help="engine model for this run (default: the global ANTHROPIC_MODEL). "
                          "Route reasoning-heavy work to opus; mechanical/reviewer/recon can run cheaper.")
@@ -1505,6 +1548,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     r.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     r.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
+    r.add_argument("--allow-no-sandbox", action="store_true",
+                   help="autonomous: record an explicit, audited override to proceed when OS network "
+                        "confinement is REQUIRED (require_confinement) but not live on this host")
     r.add_argument("--model", metavar="MODEL",
                    help="engine model for this run (default: the global ANTHROPIC_MODEL). "
                         "Route reasoning-heavy work to opus; mechanical/reviewer/recon can run cheaper.")
