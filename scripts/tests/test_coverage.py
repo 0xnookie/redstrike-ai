@@ -967,5 +967,105 @@ class HostPlanWriter(unittest.TestCase):
             self.assertNotIn("coverage_ledger.json", [p.name for p in eng.iterdir()])  # writes NO ledger
 
 
+class FindingWeightedHostOrdering(unittest.TestCase):
+    """T2.4: a host that already yielded an ACCEPTED finding is the best place to spend the next wave, so it
+    ranks ABOVE an equal-surface never-productive host and is bumped standard->deep. STRICTLY ORDER + depth
+    tier: never drops a host, never lifts a `sample` (blocked/zero-surface) host off its floor, and with no
+    findings it is byte-identical to the surface-only ranking."""
+
+    HD = {"live_hosts": [{"host": "a.acme.com"}, {"host": "b.acme.com"}]}
+    SURF = {"surfaces": [{"kind": "endpoint", "value": "https://a.acme.com/1"},
+                         {"kind": "endpoint", "value": "https://b.acme.com/1"}]}   # equal surface, 1 each
+
+    def test_confirmed_finding_ranks_first_and_bumps_tier(self):
+        base = c.host_ranking(self.HD, self.SURF)                                   # no findings -> tie
+        self.assertEqual([h["host"] for h in base], ["a.acme.com", "b.acme.com"])   # lexical tie-break
+        find = [{"id": "RS-2026-001", "asset": "https://b.acme.com/1", "status": "verified"}]
+        wtd = c.host_ranking(self.HD, self.SURF, findings=find)
+        self.assertEqual(wtd[0]["host"], "b.acme.com")                              # finding host ranks first
+        self.assertEqual(wtd[0]["confirmed_findings"], 1)
+        self.assertEqual(wtd[0]["tier"], "deep")                                    # bumped a tier
+        self.assertEqual(len(wtd), 2)                                               # never drops a host
+
+    def test_findings_absent_is_byte_identical_ordering(self):
+        base = c.host_ranking(self.HD, self.SURF)
+        # None / [] / omitted are all strict no-ops: identical lists (same order, same fields, zero counts).
+        self.assertEqual(c.host_ranking(self.HD, self.SURF, findings=None), base)
+        self.assertEqual(c.host_ranking(self.HD, self.SURF, findings=[]), base)
+        self.assertTrue(all(h["confirmed_findings"] == 0 for h in base))
+        # and the host ORDER + per-host (surface_count, blocked, tier) match the surface-only expectation.
+        self.assertEqual([(h["host"], h["surface_count"], h["blocked"], h["tier"]) for h in base],
+                         [("a.acme.com", 1, False, "deep"), ("b.acme.com", 1, False, "standard")])
+
+    def test_only_accepted_findings_count(self):
+        # rejected verdict, un-reviewed (status open/no verdict), duplicate, and composite do NOT count.
+        noncount = [
+            {"asset": "https://b.acme.com/1", "review": {"verdict": "rejected"}},
+            {"asset": "https://b.acme.com/1", "status": "open"},
+            {"asset": "https://b.acme.com/1", "status": "duplicate"},
+            {"asset": "https://b.acme.com/1", "status": "verified", "composite": True},
+        ]
+        wtd = c.host_ranking(self.HD, self.SURF, findings=noncount)
+        self.assertEqual([h["host"] for h in wtd], ["a.acme.com", "b.acme.com"])    # order unchanged
+        self.assertTrue(all(h["confirmed_findings"] == 0 for h in wtd))
+        # an accepted / blocked verdict DOES count.
+        for verdict in ("accepted", "blocked"):
+            f = [{"asset": "https://b.acme.com/1", "review": {"verdict": verdict}}]
+            by = {h["host"]: h for h in c.host_ranking(self.HD, self.SURF, findings=f)}
+            self.assertEqual(by["b.acme.com"]["confirmed_findings"], 1, verdict)
+
+    def test_tier_bump_is_standard_to_deep_only(self):
+        # finding_weight=0 isolates the TIER-BUMP from the ORDER lever: order stays pure-surface, yet a
+        # productive `standard` host is still lifted to `deep`, while a zero-surface `sample` host is NOT.
+        hd = {"live_hosts": [{"host": "big1.x"}, {"host": "big2.x"}, {"host": "mid.x"},
+                             {"host": "zero.x"}]}
+        surf = {"surfaces": (
+            [{"kind": "e", "value": f"https://big1.x/{i}"} for i in range(10)]
+            + [{"kind": "e", "value": f"https://big2.x/{i}"} for i in range(9)]
+            + [{"kind": "e", "value": f"https://mid.x/{i}"} for i in range(3)])}    # zero.x: no surface
+        # a finding on the mid (standard) host AND on the zero-surface host.
+        find = [{"asset": "https://mid.x/0", "status": "verified"},
+                {"asset": "https://zero.x/0", "status": "verified"}]
+        ranked = c.host_ranking(hd, surf, findings=find, finding_weight=0)
+        by = {h["host"]: h for h in ranked}
+        self.assertEqual([h["host"] for h in ranked], ["big1.x", "big2.x", "mid.x", "zero.x"])  # order intact
+        self.assertEqual(by["mid.x"]["tier"], "deep")       # standard productive host bumped to deep
+        self.assertEqual(by["zero.x"]["tier"], "sample")    # zero-surface host STAYS on its floor tier
+        self.assertEqual(by["zero.x"]["confirmed_findings"], 1)
+        self.assertEqual(len(ranked), 4)                    # never drops a host
+
+    def test_blocked_host_stays_sample_floor(self):
+        th = {"hosts": [{"host": "b.acme.com", "classification": "blocked"}]}
+        find = [{"asset": "https://b.acme.com/1", "status": "verified"}]            # finding on the blocked host
+        ranked = c.host_ranking(self.HD, self.SURF, th, findings=find)
+        by = {h["host"]: h for h in ranked}
+        self.assertTrue(by["b.acme.com"]["blocked"])
+        self.assertEqual(by["b.acme.com"]["tier"], "sample")   # blocked -> stays sampled even with a finding
+        self.assertEqual(len(ranked), 2)                       # never drops a host
+
+    def test_host_plan_cmd_weights_findings_and_writes_no_ledger(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "host-discovery").mkdir()
+            (eng / "host-discovery" / "host_discovery.json").write_text(json.dumps({
+                "live_hosts": [{"host": "a.acme.com"}, {"host": "b.acme.com"}]}), encoding="utf-8")
+            (eng / "surface_ledger.json").write_text(json.dumps({"surfaces": [
+                {"id": "a", "kind": "endpoint", "value": "https://a.acme.com/1"},
+                {"id": "b", "kind": "endpoint", "value": "https://b.acme.com/1"}]}), encoding="utf-8")
+            # a confirmed finding on b.acme.com, in the single-vault findings.json layout.
+            (eng / "findings.json").write_text(json.dumps([
+                {"id": "RS-2026-001", "asset": "https://b.acme.com/1", "status": "verified"}]),
+                encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                rc = c.host_plan_cmd(eng)
+            self.assertEqual(rc, 0)
+            doc = json.loads((eng / "host_plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(doc["hosts"][0]["host"], "b.acme.com")                 # finding host ranks first
+            self.assertEqual(doc["hosts"][0]["confirmed_findings"], 1)
+            self.assertEqual(doc["hosts"][0]["tier"], "deep")
+            self.assertEqual({h["host"] for h in doc["hosts"]}, {"a.acme.com", "b.acme.com"})  # never drops
+            self.assertNotIn("coverage_ledger.json", [p.name for p in eng.iterdir()])  # writes NO ledger
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
