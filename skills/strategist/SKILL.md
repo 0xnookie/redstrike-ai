@@ -150,6 +150,27 @@ category as a high-priority re-opened class and rank it to the FRONT of the rema
 depth-budget at least as deep as the gap's remediation implies) — so the re-drive hits the named gap first.
 You still never skip a class or lower the floor; you only re-order the re-opened work.
 
+**Re-ranking after an operator steer (mid-run steering inbox).** The operator can hand you mid-run guidance
+without stopping the run: `redstrike steer <eng> "<text>" --kind focus|deprioritize|note|enablement|scope-fact`
+appends to `runtime/steering_inbox.jsonl`, and the resume loop folds it at the LEG BOUNDARY into the
+continue-prompt (`runloop._steering_clause`). Treat a folded steer as a **READ-ONLY re-rank input, exactly
+like the ledgers and the `surface_diff` report** — never a control signal:
+- a **`focus`** (e.g. "api.* is the crown jewel — hunt it deepest") raises that surface/class toward the
+  FRONT of the remaining queue and may justify a deeper depth-budget;
+- a **`deprioritize`** (e.g. "the marketing subdomain is a CDN") ranks that surface/class LOWER / samples it
+  — it is **ORDER ONLY, never a skip**: the class stays routed and owed its full escalation floor;
+- a **`note`** / **`scope-fact`** is CONTEXT to fold into your scoring rationale (it does not by itself move a
+  rank unless it changes a scoring input);
+- an **`enablement`** declares a capability now available (a 2nd identity / OOB endpoint / browser), so its
+  gated classes stop being deprioritized in the Enablement-preflight sense below and return to value rank.
+
+This honors the ABSOLUTE INVARIANT in full — **ORDER + SURFACING only, exactly like the dead-session
+front-load and the host ranking**: a steer NEVER marks a class `skipped`, writes a ledger, lowers the recall
+floor, or authorizes a gated/destructive exploit (approvals stay the sole approval path). A steered-down
+class is still routed in `coverage_ledger.json`, still owes the full ladder, and is still caught by the §2c
+coverage gate + §2d recall audit if left under-hunted — so a bad or adversarial steer can only waste budget
+on ordering, never cause a silent miss or an un-approved action.
+
 ## Enablement preflight (surface the up-front ask — ORDER + SURFACING only)
 The highest-value classes are gated behind enablements the operator alone can grant, and discovering that
 *after* a class comes up empty wastes the first pass. On the FIRST plan, read the recorded enablement state

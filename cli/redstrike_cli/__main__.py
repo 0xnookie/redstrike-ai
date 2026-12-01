@@ -1384,6 +1384,35 @@ def cmd_scope(args, repo) -> int:
     return 0
 
 
+# --- steer (mid-run operator steering inbox) -------------------------------
+# SELF-CONTAINED block (T1.4): subparser registered in build_parser(), handler here, dispatch entry below.
+def cmd_steer(args, repo: Path) -> int:
+    """Append an operator STEERING record to the engagement's mid-run inbox so the autonomous loop reshapes
+    its NEXT leg without a stop/relaunch. Writes {ts, kind, text, consumed:false} to
+    runtime/steering_inbox.jsonl; the loop folds it at the leg boundary into the continue-prompt (ORDER +
+    context for the strategist re-rank). It can NEVER skip a class, lower the recall floor, or pre-approve a
+    gated exploit — approvals stay the sole approval path."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    text = (args.text or "").strip()
+    if not text:
+        print(ui.err("steer needs the guidance text: "
+                     "redstrike steer <eng> \"api.* is the crown jewel — hunt it deepest\" --kind focus"))
+        return 2
+    rec = runloop.append_steering(eng_dir, args.kind, text)
+    if not args.no_banner:
+        ui.print_banner(f"operator steering · {eng_dir.name}")
+    print(ui.ok(f"steering recorded [{rec['kind']}] — folds into the NEXT leg of the autonomous loop "
+                "(no stop/relaunch needed)"))
+    print(ui.kv("text", rec["text"]))
+    print(ui.kv("inbox", str(eng_dir / runloop.STEERING_INBOX_REL)))
+    print(ui.info("ORDER + context only (a strategist re-rank input) — never a class skip, a lowered recall "
+                  "floor, or an exploit pre-approval; approvals stay operator-gated."))
+    return 0
+
+
 # --- parser ----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
@@ -1588,6 +1617,18 @@ def build_parser() -> argparse.ArgumentParser:
     px.add_argument("--engagement", required=True, metavar="ENG",
                     help="engagement id or path to merge the capture into")
 
+    # steer (T1.4) — SELF-CONTAINED block; handler cmd_steer + the dispatch entry below.
+    st = sub.add_parser(
+        "steer",
+        help="append mid-run operator STEERING to an engagement's inbox so the autonomous loop reshapes its "
+             "NEXT leg without a stop/relaunch (ORDER + context only — never a skip / floor change / approval)")
+    st.add_argument("engagement", help="engagement id or path")
+    st.add_argument("text", help="the steering guidance, e.g. \"api.* is the crown jewel — hunt it deepest\"")
+    st.add_argument("--kind", choices=["focus", "deprioritize", "note", "enablement", "scope-fact"],
+                    default="note",
+                    help="focus/deprioritize = hunt ORDER · note/scope-fact = CONTEXT · enablement = a "
+                         "declared capability (default: note)")
+
     se = sub.add_parser("session",
                         help="session liveness (offline JWT-exp preflight) + browser 'Copy as cURL' import")
     se.add_argument("action", choices=["status", "import"],
@@ -1641,6 +1682,7 @@ _DISPATCH = {
     "proxy": cmd_proxy,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
+    "steer": cmd_steer,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).
