@@ -521,6 +521,157 @@ def _strategist_clause(eng_dir: Path) -> str:
             "only — it never changes WHICH classes run or lowers any floor.")
 
 
+# --- operator steering inbox (mid-run steering seam) -------------------------
+# A bounded operator channel that reshapes the NEXT leg without a stop/relaunch. `redstrike steer` appends a
+# timestamped {ts, kind, text, consumed:false} record to runtime/steering_inbox.jsonl. At the LEG BOUNDARY
+# (run_plan_steps — between legs, never mid-turn, which would race the live --resume session) the loop
+# CONSUMES the unconsumed records: it marks them consumed in the inbox (durable history — nothing deleted)
+# and stages the just-consumed batch into runtime/steering_active.json; the PURE `_steering_clause` renders
+# that staged batch into the continue-prompt as an explicit ORDER + CONTEXT directive (a sibling of
+# `_strategist_clause` / `_chain_pending_clause`). SACRED — the same safety proof as the strategist reorder:
+# steering flows ONLY through the strategist re-rank + the continue-prompt; a `focus`/`deprioritize` is hunt
+# ORDER, a `note`/`scope-fact` is CONTEXT, an `enablement` is a declared capability — NONE of them can skip a
+# class, lower the recall floor, or pre-approve a gated exploit (approvals stay the SOLE approval path). The
+# clause TEXT restates that so the engine can't read a steer as license. Staging an EMPTY batch each leg with
+# no new steer is what guarantees a previously-consumed directive is NOT re-emitted on later legs.
+STEERING_INBOX_REL = "runtime/steering_inbox.jsonl"
+STEERING_ACTIVE_REL = "runtime/steering_active.json"
+STEERING_KINDS = ("focus", "deprioritize", "note", "enablement", "scope-fact")
+
+_STEERING_KIND_ROLE = {
+    "focus": "ORDER — hunt this sooner/deeper",
+    "deprioritize": "ORDER — sample / rank lower (NEVER a skip)",
+    "note": "CONTEXT",
+    "scope-fact": "CONTEXT",
+    "enablement": "DECLARED CAPABILITY",
+}
+
+
+def append_steering(eng_dir: Path, kind: str, text: str, *, ts: str | None = None) -> dict:
+    """Append one operator steering record ``{ts, kind, text, consumed:false}`` to the append-only inbox
+    (runtime/steering_inbox.jsonl) and return it. The CLI `steer` handler calls this; kept here so the record
+    shape is shared + unit-tested. ``kind`` is normalized to a known STEERING_KIND (an unknown one ⇒ 'note')."""
+    k = str(kind or "note").strip().lower()
+    if k not in STEERING_KINDS:
+        k = "note"
+    rec = {
+        "ts": ts or _dt.datetime.now(_dt.timezone.utc).isoformat(),
+        "kind": k,
+        "text": str(text or "").strip(),
+        "consumed": False,
+    }
+    inbox = Path(eng_dir) / STEERING_INBOX_REL
+    inbox.parent.mkdir(parents=True, exist_ok=True)
+    with open(inbox, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+    return rec
+
+
+def read_steering_inbox(eng_dir: Path) -> list[dict]:
+    """Every steering record in the inbox (append-only JSONL), fail-safe: a missing file or a malformed line
+    is skipped, never raised."""
+    path = Path(eng_dir) / STEERING_INBOX_REL
+    out: list[dict] = []
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except Exception:
+        return out
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
+
+
+def consume_steering(eng_dir: Path) -> list[dict]:
+    """At the leg boundary: mark every UNCONSUMED inbox record consumed and stage the just-consumed batch into
+    runtime/steering_active.json (the directives in effect for the NEXT leg's prompt), returning that batch.
+
+    The inbox is rewritten with ``consumed:true`` + ``consumed_at`` on the folded records (durable append-only
+    history — nothing is deleted). steering_active.json is OVERWRITTEN with the batch each leg (an EMPTY list
+    when there was nothing new), so a previously-consumed steer is NOT re-emitted on later legs — and it is
+    written only when there is something fresh OR a stale active file to clear, so a healthy no-steer run
+    leaves no artifact. Best-effort end to end: any failure degrades to ``[]`` (no steering this leg) and never
+    raises / never fails the leg."""
+    try:
+        records = read_steering_inbox(eng_dir)
+    except Exception:
+        records = []
+    fresh = [r for r in records if isinstance(r, dict) and not r.get("consumed")]
+    stamp = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    active: list[dict] = []
+    if fresh:
+        for r in fresh:
+            r["consumed"] = True
+            r["consumed_at"] = stamp
+            active.append({"ts": r.get("ts"), "kind": r.get("kind"), "text": r.get("text")})
+        try:   # rewrite the inbox with the folded records marked consumed (history preserved)
+            inbox = Path(eng_dir) / STEERING_INBOX_REL
+            inbox.parent.mkdir(parents=True, exist_ok=True)
+            with open(inbox, "w", encoding="utf-8") as fh:
+                for r in records:
+                    fh.write(json.dumps(r) + "\n")
+        except Exception:
+            pass
+    act = Path(eng_dir) / STEERING_ACTIVE_REL
+    if fresh or act.is_file():   # stage the batch, or CLEAR a stale one so it is not re-emitted
+        try:
+            act.parent.mkdir(parents=True, exist_ok=True)
+            act.write_text(json.dumps({"staged_at": stamp, "records": active}, indent=2) + "\n",
+                           encoding="utf-8")
+        except Exception:
+            pass
+    return active
+
+
+def _steering_active_records(eng_dir: Path) -> list[dict]:
+    """The steering batch staged for THIS leg (runtime/steering_active.json), pure fail-safe read."""
+    doc = _read_json(Path(eng_dir) / STEERING_ACTIVE_REL)
+    if isinstance(doc, dict):
+        recs = doc.get("records")
+        if isinstance(recs, list):
+            return [r for r in recs if isinstance(r, dict)]
+    return []
+
+
+def _steering_clause(eng_dir: Path, *, max_list: int = 12) -> str:
+    """Render the operator steering staged for this leg (runtime/steering_active.json) into an explicit
+    ORDER + CONTEXT resume directive — a sibling of `_strategist_clause` / `_chain_pending_clause`. PURE: it
+    only READS (the consume/mark happens at the leg boundary in run_plan_steps). '' when there is no active
+    steering, so the healthy path is byte-for-byte unchanged. The directive RESTATES the invariant (never a
+    class skip, never a lowered recall floor, never an exploit pre-approval) so the engine can't read a steer
+    as license — it flows ONLY through the strategist re-rank + this prompt; approvals stay the sole gate."""
+    records = _steering_active_records(eng_dir)
+    if not records:
+        return ""
+    bullets = []
+    for r in records[:max_list]:
+        kind = str(r.get("kind") or "note").strip().lower()
+        role = _STEERING_KIND_ROLE.get(kind, "CONTEXT")
+        text = str(r.get("text") or "").strip()
+        bullets.append(f"  - [{kind} · {role}] {text}")
+    more = len(records) - min(len(records), max_list)
+    if more > 0:
+        bullets.append(f"  - …and {more} more in {STEERING_INBOX_REL}")
+    return (
+        " OPERATOR STEERING — the operator issued mid-run guidance since the last leg. A `focus` or "
+        "`deprioritize` is hunt ORDER ONLY (hunt that surface sooner/deeper, or sample it later and rank it "
+        "lower — a `deprioritize` is NEVER a skip); a `note` or `scope-fact` is CONTEXT to fold into your "
+        "reasoning; an `enablement` is a declared capability now available. Feed this to the `strategist` as "
+        "a READ-ONLY re-rank input (re-invoke it so the remaining queue reflects the steer) and into your "
+        "hunt reasoning. These directives NEVER authorize skipping a class, lowering the recall floor, or "
+        "running an un-approved / destructive exploit — every class stays routed and owed in full, and the "
+        "approvals queue remains the SOLE path for any gated action:\n"
+        + "\n".join(bullets)
+    )
+
+
 def host_focus_clause(eng_dir: Path, *, shard_idx: int | None = None, n_shards: int = 1) -> str:
     """PER-HOST SCHEDULING seam (DELIVER 3 — extension point). When coverage.py --host-plan has written
     host_plan.json (a ranked host list + per-host tier), return a prompt annotation that ORDERS the wave's
@@ -724,6 +875,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
             "whole run at a gate."
             + chain_clause
             + _strategist_clause(eng_dir)
+            + _steering_clause(eng_dir)
         )
     shown = outstanding[:max_list]
     bullets = []
@@ -791,6 +943,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         "then write the report."
         + chain_clause
         + _strategist_clause(eng_dir)
+        + _steering_clause(eng_dir)
         + volatile
     )
 
@@ -1184,6 +1337,19 @@ def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
     # 5. FLAG a skipped strategist re-rank (DELIVER 2): detect, record + warn — never gate.
     try:
         flag_strategist_rerank(eng, emit=emit)
+    except Exception:
+        pass
+    # 6. OPERATOR STEERING (mid-run steering seam): fold the operator's steering inbox at the LEG BOUNDARY —
+    #    mark the unconsumed records consumed and stage them for the continue-prompt's `_steering_clause`.
+    #    ORDER + SURFACING only (a strategist re-rank input): it NEVER skips a class, lowers the recall floor,
+    #    or pre-approves an exploit (approvals stay the sole gate). Best-effort; never gates/raises. Consuming
+    #    here (never mid-turn) is what keeps it from racing the live --resume session.
+    try:
+        batch = consume_steering(eng)
+        if batch:
+            emit(ui.info(f"operator steering: folded {_plural(len(batch), 'directive')} into the next leg "
+                         f"(ORDER + context for the strategist re-rank — never a skip / floor change / "
+                         f"exploit approval)"))
     except Exception:
         pass
 

@@ -509,6 +509,37 @@ def load_recon_surfaces(eng: Path) -> list:
         if isinstance(t, dict) and (t.get("kind") or "") == "upload":
             add("upload", t.get("endpoint"), "file-context")
 
+    # --- proxy-context: captured traffic (imported static capture or live proxy export) ---
+    # http_history.json carries REAL request/response exchanges — authed / SPA / server-action loci a
+    # crawler can't reach. Fold each captured locus in as surface so it is TRACKED (coverage-accounted),
+    # not merely replayable: the endpoint, its params (query + form), and an api-operation for JSON /
+    # GraphQL / write calls. Discovered-only (adds surface, never marks anything tested).
+    ph = _read_json(eng / "proxy-context" / "http_history.json")
+    exchanges = ph.get("exchanges") if isinstance(ph, dict) else (ph if isinstance(ph, list) else None)
+    for ex in exchanges or []:
+        if not isinstance(ex, dict):
+            continue
+        raw_path = str(ex.get("path") or "")
+        host = str(ex.get("host") or "")
+        # Prefix the host so _path_and_params splits path+query uniformly (urlsplit sees a netloc).
+        locus = f"//{host}{raw_path}" if (host and raw_path.startswith("/")) else raw_path
+        path, qparams = _path_and_params(locus)
+        endpoint = path or raw_path
+        if not endpoint:
+            continue
+        add("endpoint", endpoint, "proxy-context")
+        pnames = list(qparams)
+        for pn in ex.get("params") or []:
+            pn = str(pn).strip()
+            if pn and pn not in pnames:
+                pnames.append(pn)
+        for pn in pnames:
+            add("param", _attr_param(pn, endpoint), "proxy-context")
+        mime = str(ex.get("mime") or "").lower()
+        method = str(ex.get("method") or "").upper()
+        if "json" in mime or "graphql" in mime or method in ("POST", "PUT", "PATCH", "DELETE"):
+            add("api-operation", f"{method} {endpoint}".strip(), "proxy-context")
+
     return items
 
 
@@ -1122,7 +1153,86 @@ def load_spec_surfaces(eng: Path, warn: bool = True) -> list:
     return items
 
 
-def mark(eng: Path, sid: str, status: str, by: str, reason: str):
+# ------------------------------- element-level precondition staleness (invalidation axes) ------------------ #
+# A surface element is marked `tested` UNDER a set of preconditions — which identity, which tech fingerprint,
+# which entry point, which auth state — recorded in its optional `tested_under`. When one of those
+# preconditions changes mid-engagement (a SECOND identity is captured so the session goes multi-identity, or
+# a component version drifts per surface_diff tech-drift), a negative recorded under the OLD precondition is
+# STALE: it was a true negative for identity A, but says nothing about identity B. `restale` re-opens EXACTLY
+# those elements (tested -> discovered) so they are re-tested under the new precondition — the recorded
+# single-identity-param gap (a param tested as one identity that a second identity would invalidate).
+#
+# RECALL-POSITIVE INVARIANT: restale ONLY ever moves `tested` -> `discovered` (it adds work). It never marks
+# an element covered, never skips a class, never lowers the recall floor. It is ADDITIVE TO reconverge's
+# whole-CLASS re-open — never a replacement — so an element with NO recorded precondition for an axis is
+# deliberately LEFT to that broader class re-open. `tested_under` is an invalidation key ONLY; it is NEVER a
+# reason to SUPPRESS a reconverge class re-open ("confirmed negative" never skips a class).
+_UNDER_AXES = ("identity", "tech_fingerprint", "entry_point", "auth_state")
+# CLI short aliases for the `--under identity=A,tech=nextjs@14.1,entry=/api,auth=cookie` keys.
+_UNDER_ALIASES = {
+    "identity": "identity",
+    "tech": "tech_fingerprint", "tech_fingerprint": "tech_fingerprint",
+    "entry": "entry_point", "entry_point": "entry_point",
+    "auth": "auth_state", "auth_state": "auth_state",
+}
+
+
+def parse_under(spec: str) -> dict:
+    """Parse a `--under identity=A,tech=nextjs@14.1,entry=/api,auth=cookie` k=v CSV into a `tested_under`
+    dict keyed by canonical axis name (identity / tech_fingerprint / entry_point / auth_state). Unknown keys
+    and empty values are dropped; a blank spec -> {}. Pure (no I/O)."""
+    out: dict = {}
+    for tok in str(spec or "").split(","):
+        tok = tok.strip()
+        if not tok or "=" not in tok:
+            continue
+        k, _sep, v = tok.partition("=")
+        axis = _UNDER_ALIASES.get(k.strip().lower())
+        v = v.strip()
+        if axis and v:
+            out[axis] = v
+    return out
+
+
+def resolve_axis(axis: str) -> str:
+    """Canonicalize an axis name/alias (tech -> tech_fingerprint, entry -> entry_point, auth -> auth_state);
+    an already-canonical or unknown name is returned unchanged. Pure."""
+    a = str(axis or "").strip().lower()
+    return _UNDER_ALIASES.get(a, a)
+
+
+def restale(led: dict, axis: str, new_value: str):
+    """Re-open (tested -> discovered) EXACTLY the elements whose recorded `tested_under[axis]` no longer
+    matches `new_value`. Pure: mutates `led` in place and returns (led, changed_ids).
+
+    An element is restaled iff ALL hold:
+      * status == 'tested'                    — restale ONLY ever ADDS work; it never touches a
+                                                discovered/skipped/n-a element, so it can NEVER mark
+                                                anything covered or lower the recall floor;
+      * it RECORDED this axis in tested_under — we actually KNOW the precondition it was tested under;
+      * that recorded value != new_value      — the precondition changed, so the negative is now stale.
+    An element with NO recorded precondition for this axis is deliberately LEFT ALONE: it is covered by
+    reconverge's whole-CLASS re-open (restale is additive to that, never a replacement, and `tested_under`
+    is never a reason to SKIP a class re-open). The flip sets reason='stale: <axis> <old>->(new)'.
+    `axis` is canonicalized (tech/entry/auth aliases accepted)."""
+    axis = resolve_axis(axis)
+    changed = []
+    for s in led.get("surfaces", []) or []:
+        if s.get("status") != "tested":
+            continue
+        tu = s.get("tested_under") or {}
+        if axis not in tu:
+            continue
+        old = tu.get(axis)
+        if old == new_value:
+            continue
+        s["status"] = _OPEN_STATUS  # 'discovered' — back in the untested queue (recall-positive: adds work)
+        s["reason"] = f"stale: {axis} {old}→{new_value}"
+        changed.append(s.get("id"))
+    return led, changed
+
+
+def mark(eng: Path, sid: str, status: str, by: str, reason: str, under: dict | None = None):
     p = eng / LEDGER_NAME
     # Lock the read-modify-write so concurrent --mark calls (one per wave subagent) can't clobber each
     # other: the load happens INSIDE the lock, after any prior writer has committed.
@@ -1144,9 +1254,51 @@ def mark(eng: Path, sid: str, status: str, by: str, reason: str):
                 hit["consumed_by"].append(by)
         if reason:
             hit["reason"] = reason
+        if under:
+            # record (merge per-axis) the preconditions this element was tested UNDER, so a later --restale
+            # on a changed axis can re-open exactly the negatives that precondition invalidated.
+            merged = {**(hit.get("tested_under") or {}), **under}
+            hit["tested_under"] = {k: v for k, v in merged.items() if k in _UNDER_AXES and v}
         led["generated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         atomic_write(p, json.dumps(led, indent=2))
     print(f"marked {sid} -> {status}")
+    return 0
+
+
+def restale_cli(eng: Path, spec: str, as_json: bool = False) -> int:
+    """CLI for `--restale AXIS=NEW`: lock-safe re-open of the elements tested under a now-stale precondition.
+    `AXIS` accepts the canonical names or the short aliases (tech/entry/auth). Recall-positive: only ever
+    moves tested -> discovered."""
+    if "=" not in spec:
+        sys.exit(f"[!] --restale must be AXIS=NEW, got {spec!r} "
+                 f"(axes: {', '.join(_UNDER_AXES)}; aliases: tech/entry/auth)")
+    k, _sep, v = spec.partition("=")
+    axis = resolve_axis(k)
+    new_value = v.strip()
+    box = {"changed": []}
+
+    def _mut(led):
+        _led, changed = restale(led, axis, new_value)
+        box["changed"] = changed
+        return _led
+
+    out = update_ledger(eng, _mut)
+    changed = box["changed"]
+    if out is None:
+        if as_json:
+            print(json.dumps({"engagement": str(eng), "axis": axis, "new_value": new_value,
+                              "restaled": 0, "messages": [f"no {LEDGER_NAME}"]}))
+        else:
+            print(f"no {LEDGER_NAME} in {eng} — nothing to restale")
+        return 0
+    if as_json:
+        print(json.dumps({"engagement": str(eng), "axis": axis, "new_value": new_value,
+                          "restaled": len(changed), "changed_ids": changed}, indent=2))
+    else:
+        print(f"restaled {len(changed)} element(s) on {axis}->{new_value} "
+              f"(tested -> discovered; re-test under the new precondition)")
+        for cid in changed:
+            print(f"  - re-opened {cid}")
     return 0
 
 
@@ -1370,6 +1522,37 @@ def selftest() -> None:
     assert isinstance(ymin, dict) and "/ping" in (ymin.get("paths") or {}), ymin
     assert "GET /ping" in {i["value"] for i in explode_openapi(ymin)}
 
+    # --- element-level precondition staleness (invalidation axes) ---
+    # parse_under: short aliases -> canonical axis names; unknown/empty dropped.
+    assert parse_under("identity=A,tech=nextjs@14.1,entry=/api,auth=cookie") == {
+        "identity": "A", "tech_fingerprint": "nextjs@14.1", "entry_point": "/api", "auth_state": "cookie"}
+    assert parse_under("") == {} and parse_under("bogus=x,identity=") == {}
+    # restale(identity, A -> A+B): flips ONLY the single-identity-tested element; matching/other left alone.
+    _rl = plan_from_items("demo", [{"kind": "param", "value": "id@/a"},
+                                   {"kind": "param", "value": "id@/b"},
+                                   {"kind": "param", "value": "id@/c"},
+                                   {"kind": "param", "value": "id@/d"}])
+    byv = {s["value"]: s for s in _rl["surfaces"]}
+    byv["id@/a"].update(status="tested", tested_under={"identity": "A"})          # single-identity -> stale
+    byv["id@/b"].update(status="tested", tested_under={"identity": "A+B"})        # already both -> keep
+    byv["id@/c"].update(status="tested", tested_under={"tech_fingerprint": "x"})  # no identity axis -> keep
+    byv["id@/d"].update(status="tested")                                          # no tested_under -> keep
+    _led2, changed = restale(_rl, "identity", "A+B")
+    assert changed == [byv["id@/a"]["id"]], changed
+    assert byv["id@/a"]["status"] == "discovered" and "stale: identity A" in byv["id@/a"]["reason"]
+    assert byv["id@/b"]["status"] == "tested" and byv["id@/c"]["status"] == "tested"
+    assert byv["id@/d"]["status"] == "tested"
+    # recall-positive: restale NEVER produces a `tested`/covered element — it only yields tested->discovered.
+    _cov = plan_from_items("demo", [{"kind": "param", "value": "q"}])
+    _cov["surfaces"][0].update(status="discovered")  # an untested element is untouched by restale
+    _l3, ch3 = restale(_cov, "identity", "Z")
+    assert ch3 == [] and _cov["surfaces"][0]["status"] == "discovered"  # discovered stays discovered
+    # alias axis resolves (tech -> tech_fingerprint) + a drift re-opens the tech-recorded negative.
+    _tl = plan_from_items("demo", [{"kind": "endpoint", "value": "/x"}])
+    _tl["surfaces"][0].update(status="tested", tested_under={"tech_fingerprint": "nextjs@14.1"})
+    _l4, ch4 = restale(_tl, "tech", "nextjs@14.2")
+    assert ch4 == [_tl["surfaces"][0]["id"]] and _tl["surfaces"][0]["status"] == "discovered"
+
     print("surface selftest: OK")
 
 
@@ -1381,6 +1564,15 @@ def main() -> int:
     ap.add_argument("--status", choices=sorted(_MARK_STATUSES))
     ap.add_argument("--by", default="")
     ap.add_argument("--reason", default="")
+    ap.add_argument("--under", default="",
+                    help="--mark: record the PRECONDITIONS this element was tested UNDER as a k=v CSV "
+                         "(identity=A,tech=nextjs@14.1,entry=/api,auth=cookie) -> tested_under. A later "
+                         "--restale on a changed axis re-opens exactly the elements tested under the old value.")
+    ap.add_argument("--restale", dest="restale_spec", default=None, metavar="AXIS=NEW",
+                    help="re-open (tested->discovered) every element whose recorded tested_under[AXIS] != NEW "
+                         "(axes: identity/tech_fingerprint/entry_point/auth_state; aliases tech/entry/auth) — "
+                         "e.g. identity=A+B after a 2nd identity is captured, or tech_fingerprint=nextjs@14.2 "
+                         "after a version drift. Recall-positive (only ever adds work). Needs --engagement.")
     ap.add_argument("--engagement")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--routed-to", dest="routed_to", default=None,
@@ -1426,7 +1618,13 @@ def main() -> int:
     if args.mark:
         if not (args.engagement and args.status):
             ap.error("--mark needs --engagement and --status")
-        return mark(Path(args.engagement), args.mark, args.status, args.by, args.reason)
+        return mark(Path(args.engagement), args.mark, args.status, args.by, args.reason,
+                    under=parse_under(args.under))
+
+    if args.restale_spec is not None:
+        if not args.engagement:
+            ap.error("--restale needs --engagement")
+        return restale_cli(Path(args.engagement), args.restale_spec, as_json=args.as_json)
 
     if args.validate:
         if not args.engagement:

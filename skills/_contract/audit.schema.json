@@ -34,6 +34,19 @@
       "type": "string",
       "pattern": "^[a-f0-9]{64}$",
       "description": "Optional 64-hex binding hash. For a gate event: the fingerprint of the scope record in force (binds the decision to the exact authorized scope). For an evidence event: the sha256 of the captured/sealed artifact. Omitted when no binding hash applies."
+    },
+    "receipt_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional. Present on an EXECUTION-RECEIPT record (action 'receipt', stamped by scripts/evidence_capture.py for a DYNAMIC evidence artifact — request_response/oob_callback/dom_capture). A stable id (rcpt-<16hex>, content-bound to the finding id + artifact hash + request fingerprint) that the finding's evidence item references via its own receipt_id, so the completion gate can prove the artifact backs a REAL wire execution and was not a hand-written file. Omitted on an ordinary custody line. Additive + optional, so existing records are unaffected."
+    },
+    "outcome": {
+      "enum": ["success", "fail", "unknown"],
+      "description": "Optional. On an execution-receipt record, whether the wire execution SUCCEEDED. The completion gate requires 'success' for a confirmed/Medium+ dynamic-evidence finding — a 'fail'/'unknown' outcome proves the request was attempted, not that the effect occurred. Omitted on an ordinary custody line."
+    },
+    "request_fingerprint": {
+      "type": "string",
+      "description": "Optional. On an execution-receipt record, the compact request fingerprint 'METHOD host path sha256=<hash16>' — method+host+path plus a hash of the bytes actually sent (what was really on the wire). Binds the receipt to a specific request; a different request yields a different fingerprint. Omitted on an ordinary custody line."
     }
   }
 }

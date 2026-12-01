@@ -264,6 +264,83 @@ def to_observations(report) -> list:
     return [o for o in obs if o["surface"][0]["value"]]
 
 
+# --------------------------------- element-level restale directives (mid-engagement IR) --------------------- #
+def to_restale_directives(report) -> list:
+    """Element-level precondition RESTALE directives from the surface delta — the per-ELEMENT companion to
+    the class-level re-convergence feed (`to_observations`). A per-node tech-stack DRIFT means the tech
+    fingerprint an element was tested under may now be stale, so emit one `tech_fingerprint` restale per
+    drifted host whose new_value is a deterministic signature of that host's drift. Applying it (via
+    surface.restale / surface.py --restale / apply_restale_directives) re-opens EXACTLY the elements whose
+    recorded tested_under.tech_fingerprint no longer matches — recall-positive (only ever tested->discovered).
+
+    A status flip / new node / new subdomain is NEW surface (handled by to_observations), not a staleness
+    signal, so it is NOT emitted here. Pure (no I/O)."""
+    out, seen = [], set()
+    for t in report.get("tech_drift", []) or []:
+        key = str(t.get("key") or "").strip()
+        if not key:
+            continue
+        added = sorted(str(x) for x in (t.get("added") or []))
+        removed = sorted(str(x) for x in (t.get("removed") or []))
+        if not (added or removed):
+            continue
+        # a stable signature of the host's drifted stack — differs from the pre-drift fingerprint an
+        # executor recorded, so the negatives tested under that fingerprint re-open.
+        new_fp = f"{key}:+{','.join(added)}-{','.join(removed)}"
+        if new_fp in seen:
+            continue
+        seen.add(new_fp)
+        out.append({"axis": "tech_fingerprint", "new_value": new_fp, "host": key,
+                    "added": added, "removed": removed,
+                    "detail": f"tech drift on {key}: +[{', '.join(added)}] -[{', '.join(removed)}]"})
+    return out
+
+
+def _load_surface_mod():
+    """Import scripts/surface.py (for restale / update_ledger), the same robust way the other producers do."""
+    try:
+        import surface as _sf  # scripts/ on sys.path
+        return _sf
+    except ImportError:  # pragma: no cover - path fallback
+        import importlib.util as _ilu
+        _sp = _ilu.spec_from_file_location("surface", str(Path(__file__).resolve().parent / "surface.py"))
+        _sf = _ilu.module_from_spec(_sp)
+        _sp.loader.exec_module(_sf)
+        return _sf
+
+
+def apply_restale_directives(eng, directives) -> dict:
+    """Apply element-level restale directives (from `to_restale_directives`) to <eng>/surface_ledger.json,
+    lock-safe via surface.update_ledger. The mid-engagement-IR trigger: a recon re-run that finds a host's
+    stack drifted re-opens the negatives tested under the OLD stack so they are re-tested. Recall-positive —
+    each directive only ever moves tested -> discovered; it NEVER marks anything covered. Returns
+    {total_restaled, changed_ids, per_directive}. Best-effort: no ledger / surface unavailable -> a no-op."""
+    eng = Path(eng)
+    try:
+        sf = _load_surface_mod()
+    except Exception:  # noqa: BLE001
+        return {"total_restaled": 0, "changed_ids": [], "per_directive": []}
+    all_changed, per = [], []
+    for d in directives or []:
+        axis, new_value = d.get("axis"), d.get("new_value")
+        if not axis or new_value is None:
+            continue
+        box = {"changed": []}
+
+        def _mut(led, _box=box, _axis=axis, _nv=new_value):
+            _led, changed = sf.restale(led, _axis, _nv)
+            _box["changed"] = changed
+            return _led
+
+        out = sf.update_ledger(eng, _mut)
+        if out is None:  # no surface ledger in this engagement -> nothing to re-open
+            continue
+        all_changed += box["changed"]
+        per.append({"axis": axis, "new_value": new_value, "restaled": len(box["changed"]),
+                    "changed_ids": box["changed"]})
+    return {"total_restaled": len(all_changed), "changed_ids": all_changed, "per_directive": per}
+
+
 # --------------------------------- human render --------------------------------- #
 def render_markdown(report) -> str:
     s = report["summary"]
@@ -417,6 +494,14 @@ def selftest() -> None:
     assert all(o["surface"][0]["kind"] == "endpoint" for o in obs)
     assert to_observations(d2) == [], "an auth-gate-closed flip is never emitted as surface to test"
 
+    # element-level restale directives: a tech drift -> a tech_fingerprint restale on that host; a non-drift
+    # delta (new node / status flip) emits NO restale directive (that is NEW surface, not a staleness signal).
+    rds = to_restale_directives(d)
+    assert any(r["axis"] == "tech_fingerprint" and r["host"] == "https://app.acme.com" for r in rds), rds
+    assert all(r["new_value"] != "https://app.acme.com" for r in rds)  # new_value differs from a bare host key
+    assert to_restale_directives(diff_surface({"nodes": {"h": {"status": 200}}},
+                                              {"nodes": {"h": {"status": 403}}})) == []
+
     # build_snapshot from a host_discovery.json shape + empty-diff stability
     snap = build_snapshot({"live_hosts": [{"host": "x.acme.com", "url": "https://x.acme.com",
                                            "status": 200, "tech": ["Nginx"]}],
@@ -464,6 +549,10 @@ def main() -> int:
     ap.add_argument("--md", help="also write a Markdown summary here")
     ap.add_argument("--emit-inbox", help="write re-convergence inbox observation records (jsonl) for the new/"
                                          "newly-reachable surface, to fold back with reconverge.py")
+    ap.add_argument("--apply-restale", action="store_true",
+                    help="with --engagement: fold any tech-stack DRIFT into element-level restale directives "
+                         "and re-open the <engagement>/surface_ledger.json elements tested under the now-stale "
+                         "tech fingerprint (recall-positive; tested->discovered only).")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
 
@@ -488,6 +577,11 @@ def main() -> int:
     if args.emit_inbox:
         obs = to_observations(report)
         atomic_write(Path(args.emit_inbox), "".join(json.dumps(o) + "\n" for o in obs))
+    restale_res = None
+    if args.apply_restale:
+        if not args.engagement:
+            ap.error("--apply-restale needs --engagement (the surface_ledger.json to re-open)")
+        restale_res = apply_restale_directives(Path(args.engagement), to_restale_directives(report))
 
     if not args.out:
         print(json.dumps(report, indent=2))
@@ -499,6 +593,9 @@ def main() -> int:
               f"(net {s['net_surface_delta']:+d}, investigate {s['investigate']})")
         print(f"  JSON -> {args.out}" + (f" · MD -> {args.md}" if args.md else "")
               + (f" · inbox -> {args.emit_inbox}" if args.emit_inbox else ""))
+    if restale_res is not None:
+        print(f"  restale -> re-opened {restale_res['total_restaled']} element(s) tested under a now-stale "
+              f"tech fingerprint (tested->discovered)")
     return 0
 
 

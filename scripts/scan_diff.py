@@ -179,6 +179,52 @@ def build_report(baseline_data, current_data, *, baseline_source="", current_sou
     }
 
 
+# ------------------------------- one-finding retest adapter ------------------------------- #
+# The `redstrike retest <engagement> <finding-id>` flow re-confirms ONE accepted finding by re-running its
+# owning executor + `<class>-verify` reviewer against the recorded locus, and emits a per-finding retest
+# verdict (schema: skills/_contract/retest_verdict.schema.json). This adapter drives the SAME fixed/open
+# classification machinery off that single verdict, so the one-click retest feeds the existing reporting/
+# retest deliverable with no second completed engagement to diff against:
+#
+#   * BASELINE   = [the original finding]  (it was present last assessment)
+#   * CURRENT    = []                       when the verdict is `fixed`     -> scan_diff: fixed = 1
+#                = [the original locus,     when `still-open-fresh-evidence` -> scan_diff: unchanged = 1
+#                   same severity]
+#                = [the original locus,     when `changed`                   -> scan_diff: severity_changed = 1
+#                   fresh severity]
+#
+# A synthetic CURRENT finding keeps the original's canonical_key EXACTLY (same asset/class/method), so the
+# classification is identity-consistent with the cross-engagement diff — only the severity may move. A
+# `needs-engine` verdict (the leg could not run) is REFUSED: it asserts nothing, so it must never be read as
+# "fixed" (the hard no-false-fix rule).
+_RETEST_STATUSES = ("still-open-fresh-evidence", "fixed", "changed")
+
+
+def retest_report(verdict: dict, original_finding: dict, *, generated=None) -> dict:
+    """Build a scan_diff report (same shape/schema as a two-engagement diff) from ONE retest verdict +
+    the original finding. Pure: no I/O. Raises ValueError on a verdict that asserts no gated outcome
+    (`needs-engine` / unknown) so a non-result can never masquerade as a fix."""
+    status = str((verdict or {}).get("status", "")).strip()
+    if status not in _RETEST_STATUSES:
+        raise ValueError(
+            f"retest verdict status {status!r} is not a gated outcome "
+            f"({', '.join(_RETEST_STATUSES)}) — refusing to classify (a non-result is never a fix)")
+    baseline = [dict(original_finding)]
+    if status == "fixed":
+        current: list = []
+    else:
+        cur = dict(original_finding)
+        fresh_sev = str(((verdict.get("retest") or {}).get("fresh_severity") or "")).strip()
+        if fresh_sev:
+            cur["severity"] = fresh_sev
+        fresh_id = ((verdict.get("retest") or {}).get("fresh_finding_id") or "")
+        if fresh_id:
+            cur["id"] = str(fresh_id)
+        current = [cur]
+    return build_report(baseline, current, baseline_source="retest-baseline",
+                        current_source="retest-current", generated=generated)
+
+
 # ------------------------------- optional human renders ------------------------------- #
 def render_markdown(report: dict) -> str:
     """A simple Markdown summary + per-category table -- for the retest deliverable / exec-summary line."""
@@ -355,6 +401,22 @@ def selftest() -> None:
     base = [F("RS-2026-001", "https://app.acme.com/a?id=1")]
     curr = [F("RS-2026-010", "https://app.acme.com/b?id=1"), F("RS-2026-011", "https://app.acme.com/c?id=1")]
     assert diff_findings(base, curr)["summary"]["net_delta"] == 1
+
+    # one-finding retest adapter: a verdict drives the SAME fixed/open classification off one finding.
+    orig = F("RS-2026-200", "https://app.acme.com/o?id=1", sev="high")
+    r_fixed = retest_report({"status": "fixed"}, orig)
+    assert r_fixed["summary"]["fixed"] == 1 and r_fixed["summary"]["unchanged"] == 0, r_fixed["summary"]
+    r_open = retest_report({"status": "still-open-fresh-evidence",
+                            "retest": {"fresh_severity": "high"}}, orig)
+    assert r_open["summary"]["unchanged"] == 1 and r_open["summary"]["fixed"] == 0, r_open["summary"]
+    r_chg = retest_report({"status": "changed", "retest": {"fresh_severity": "medium"}}, orig)
+    assert r_chg["summary"]["severity_changed"] == 1, r_chg["summary"]
+    assert r_chg["severity_changed"][0]["direction"] == "lowered", r_chg["severity_changed"]
+    try:
+        retest_report({"status": "needs-engine"}, orig)
+        raise AssertionError("needs-engine verdict must be refused, not classified as fixed")
+    except ValueError:
+        pass
 
     print("scan_diff selftest: OK")
 

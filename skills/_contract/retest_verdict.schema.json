@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/retest_verdict.schema.json",
+  "title": "Redstrike One-Finding Retest Verdict",
+  "description": "The per-finding, one-click retest verdict written by `redstrike retest <engagement> <finding-id>` to <engagement>/retest/<finding-id>.verdict.json. Unlike scan_diff.py (which DIFFS two already-completed engagements), this re-CONFIRMS a single accepted finding by re-running its owning class's executor against the recorded locus/reproduction and gating the fresh result through the owning `<class>-verify` reviewer, then classifying the finding as still-open-fresh-evidence / fixed / changed from that gated evidence. A `fixed` verdict is emitted ONLY when the executor+reviewer gate actually RAN and accepted nothing at the locus (re-proved absence); when the engine leg could not run here the status is `needs-engine` (an honest marker, never a falsely-asserted fix). Feeds scan_diff.py (one-finding baseline adapter) and the engagement-docs retest document (render_report.py).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "finding_id", "class", "status"],
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this artifact (current = 1)." },
+    "generated": { "type": "string", "description": "ISO-8601 UTC timestamp the retest verdict was produced." },
+    "finding_id": { "type": "string", "pattern": "^RS-[0-9]{4}-[0-9]{3,}$", "description": "the retested finding's id (engagement-unique)." },
+    "class": { "type": "string", "description": "the owning executor class slug the retest re-ran (e.g. idor, xss-reflected, sqli-inband) — its `<class>-verify` reviewer gated the fresh evidence." },
+    "status": {
+      "enum": ["still-open-fresh-evidence", "fixed", "changed", "needs-engine"],
+      "description": "still-open-fresh-evidence = the executor+reviewer re-confirmed the bug at the SAME locus+class with the SAME severity (fresh gated evidence); fixed = the gate RAN and accepted nothing at the locus (re-proved absence); changed = re-confirmed at the same locus but at a DIFFERENT severity; needs-engine = the executor+reviewer leg could not run here (no `claude` engine / unavailable) so no fresh gated evidence exists — an honest partial, NEVER an asserted fix."
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the original accepted finding under retest (what was true last assessment).",
+      "properties": {
+        "severity": { "type": "string" },
+        "title": { "type": "string" },
+        "asset": { "type": "string" },
+        "key": { "$ref": "#/$defs/key" }
+      }
+    },
+    "retest": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the fresh gated retest evidence.",
+      "properties": {
+        "leg_ran": { "type": "boolean", "description": "true when the executor leg actually ran against the target." },
+        "gate_ran": { "type": "boolean", "description": "true when the owning `<class>-verify` reviewer produced a verdict for the fresh pass (or the executor wrote fresh findings) — the proof the gate re-ran. A `fixed` status REQUIRES this true." },
+        "reviewer_verdict": { "enum": ["accepted", "blocked", "rejected", "needs-evidence", null], "description": "the owning `<class>-verify` reviewer's verdict on the strongest fresh finding at the locus (accepted/blocked = still present); null when nothing was accepted." },
+        "fresh_severity": { "type": ["string", "null"], "description": "the DEMONSTRATED severity of the re-confirmed finding (null when fixed/needs-engine)." },
+        "fresh_finding_id": { "type": ["string", "null"], "description": "the id of the fresh finding the retest pass wrote at this locus (null when none)." },
+        "evidence_refs": { "type": "array", "items": { "type": "string" }, "description": "fresh evidence-vault refs captured this pass." },
+        "destructive": { "type": "boolean", "description": "true when the owning class is destructive/irreversible — the retest re-confirms to CAPABILITY LEVEL only (benign marker / version+behaviour differential), never re-detonating the original gadget." },
+        "capability_only": { "type": "boolean", "description": "true when confirmation stopped at capability level (destructive carve-out or operator-run final step)." }
+      }
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the auth-session refresh decision taken before the leg (login_replay.py liveness gate).",
+      "properties": {
+        "stale": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "refreshed": { "type": "array", "items": { "type": "string" }, "description": "identity ids whose session was refreshed into runtime/auth.env." }
+      }
+    },
+    "reproduction": { "type": "array", "items": { "type": "string" }, "description": "the recorded reproduction steps the retest replayed." },
+    "engine": { "type": "string", "description": "the engine id that ran (or would have run) the leg." },
+    "note": { "type": "string", "description": "a human one-liner about the outcome." }
+  },
+  "$defs": {
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the dedup canonical-key components (the finding identity the retest re-proved).",
+      "properties": {
+        "host": { "type": "string" },
+        "path": { "type": "string" },
+        "params": { "type": "array", "items": { "type": "string" } },
+        "class": { "type": "string" },
+        "method": { "type": "string" }
+      }
+    }
+  }
+}

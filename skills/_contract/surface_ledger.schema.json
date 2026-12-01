@@ -30,7 +30,18 @@
           "description": "discovered=enumerated, NOT yet fed to any executor (a gap if still so at close); tested=an executor consumed it; skipped=deliberately not tested (needs reason); n/a=routes to no in-scope category."
         },
         "consumed_by": { "type": "array", "items": { "type": "string" }, "description": "executor/skill ids that tested this element." },
-        "reason": { "type": "string", "description": "why — REQUIRED for skipped/n/a." }
+        "reason": { "type": "string", "description": "why — REQUIRED for skipped/n/a." },
+        "tested_under": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "OPTIONAL invalidation key: the PRECONDITIONS this element was last marked `tested` under (recorded via surface.py --mark --under). When one of these axes changes mid-engagement — a SECOND identity is captured (session goes multi-identity), or a component version drifts (surface_diff tech-drift) — a negative recorded under the OLD precondition is STALE and surface.restale re-opens EXACTLY that element (tested -> discovered). Purely additive: absent on legacy ledgers, and an invalidation key ONLY (never a reason to suppress a reconverge class re-open or mark anything covered).",
+          "properties": {
+            "identity": { "type": "string", "description": "the identity/identity-set context tested with (e.g. 'userA', or 'userA+userB' once multi-identity)." },
+            "tech_fingerprint": { "type": "string", "description": "the component/version stack signature tested against (e.g. 'nextjs@14.1')." },
+            "entry_point": { "type": "string", "description": "the entry point/route the element was reached through." },
+            "auth_state": { "type": "string", "description": "the auth state tested under (e.g. 'cookie', 'anon', 'bearer')." }
+          }
+        }
       }
     }
   }

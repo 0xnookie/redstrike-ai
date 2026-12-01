@@ -19,7 +19,20 @@
     },
     "in_scope": { "$ref": "#/$defs/scope_block" },
     "out_of_scope": { "$ref": "#/$defs/scope_block" },
-    "rules": { "type": "object" },
+    "rules": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "require_confinement": {
+          "type": "boolean",
+          "description": "Opt-in fail-closed containment preflight. When true, an AUTONOMOUS run REFUSES to launch on a host where OS-level network confinement is not live (missing bwrap/socat, or native Windows) unless the operator records an explicit --allow-no-sandbox override. Absent/false => warn-only (unchanged)."
+        }
+      }
+    },
+    "require_confinement": {
+      "type": "boolean",
+      "description": "Mirror of rules.require_confinement, surfaced at the projection top level (like mission) when the engagement opts into the fail-closed containment preflight. Present only when set."
+    },
     "notes": { "type": "string" },
     "status": { "type": "string" },
     "source": { "type": "string", "description": "where the projection came from, e.g. scope.yaml." },

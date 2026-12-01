@@ -178,6 +178,62 @@ def _sync_notebook(eng: Path, accounts: list) -> None:
     p.write_text(json.dumps(nb, indent=2) + "\n", encoding="utf-8")
 
 
+# --------------------------------------------------------------------------- surface restale (mid-engagement IR)
+def _load_surface_mod():
+    """Import scripts/surface.py by path (accounts.py isn't on scripts' sys.path). None if unavailable."""
+    try:
+        import importlib.util as ilu
+        root = Path(__file__).resolve().parents[2]  # cli/redstrike_cli/accounts.py -> repo root
+        sp = ilu.spec_from_file_location("surface", str(root / "scripts" / "surface.py"))
+        if not sp or not sp.loader:
+            return None
+        mod = ilu.module_from_spec(sp)
+        sp.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def identity_signature(eng: Path) -> str:
+    """A deterministic signature of the CURRENT identity SET: '+'.join(sorted account ids). This is the
+    canonical value an executor's `tested_under.identity` must equal to count as tested under the full
+    identity context — so a single-identity negative ('userA') no longer matches once a 2nd identity
+    ('userA+userB') is present and must be re-opened."""
+    ids = sorted(str(a.get("id")) for a in load_creds(eng).get("accounts", [])
+                 if isinstance(a, dict) and a.get("id"))
+    return "+".join(ids)
+
+
+def restale_on_identity_change(eng: Path) -> dict | None:
+    """Mid-engagement IR: when the identity SET changes (notably a 2nd identity captured), re-open the
+    surface elements that were tested under the OLD single-identity context so they are re-tested with the
+    new identity (the IDOR/BOLA second-account need). Delegates to surface.restale on the `identity` axis
+    with the current identity-set signature as the new value — recall-positive (only ever tested->discovered,
+    never marks anything covered). Best-effort: returns None when surface.py is unavailable, there is no
+    surface ledger, or no identities are stored; otherwise {axis,new_value,restaled,changed_ids}."""
+    sf = _load_surface_mod()
+    if sf is None:
+        return None
+    sig = identity_signature(eng)
+    if not sig:
+        return None
+    box = {"changed": []}
+
+    def _mut(led):
+        _led, changed = sf.restale(led, "identity", sig)
+        box["changed"] = changed
+        return _led
+
+    try:
+        out = sf.update_ledger(eng, _mut)
+    except Exception:
+        return None
+    if out is None:  # no surface ledger yet -> nothing to re-open
+        return None
+    return {"axis": "identity", "new_value": sig, "restaled": len(box["changed"]),
+            "changed_ids": box["changed"]}
+
+
 # --------------------------------------------------------------------------- mutations
 def upsert(eng: Path, acct: dict) -> None:
     data = load_creds(eng)
@@ -190,6 +246,10 @@ def upsert(eng: Path, acct: dict) -> None:
         accts.append(acct)
     save_creds(eng, data)
     _sync_notebook(eng, accts)
+    # mid-engagement IR: a newly-added identity makes any single-identity negative stale — re-open exactly
+    # those surface elements (best-effort; a no-op when no surface ledger exists). Additive to reconverge's
+    # whole-CLASS re-open of authz/idor/bola; recall-positive (tested -> discovered only).
+    restale_on_identity_change(eng)
 
 
 def remove(eng: Path, acct_id: str) -> bool:

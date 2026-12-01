@@ -13,10 +13,12 @@ import sys
 from pathlib import Path
 
 from . import __version__, accounts, curlparse, diagnostics, engagement, gate, launch, preflight, reasoning_trace, runloop, source_audit, ui
+from . import containment
 from . import approvals as approvalsmod
 from . import fleet as fleetmod
 from . import engines as enginesmod
 from . import login_replay as loginmod
+from . import retest as retestmod
 from . import nl_scope as nlscopemod
 from . import notifier as notifiermod
 from . import scope as scopemod
@@ -369,6 +371,39 @@ def _warn_no_sandbox() -> None:
         print()
 
 
+def _enforce_require_sandbox(args, eng_dir: Path, scope: dict) -> int | None:
+    """Fail-closed containment preflight for an AUTONOMOUS run (T1.5). `preflight.sandbox_status()` only
+    WARNS (`_warn_no_sandbox`); this makes sandbox-absence FAIL CLOSED when the engagement opts in
+    (`rules.require_confinement` / `REDSTRIKE_REQUIRE_SANDBOX=1`). Returns a non-zero exit code to REFUSE
+    the launch, or None to proceed. Only the autonomous path calls this, so INTERACTIVE runs and the
+    DEFAULT (no require flag) stay warn-only — byte-identical to before. The ONLY escape is an explicit
+    `--allow-no-sandbox`, which records a timestamped, audited override into runtime/ before proceeding."""
+    sandbox_ok, sandbox_detail = preflight.sandbox_status()
+    decision = containment.evaluate(
+        scope, autonomous=True, sandbox_ok=sandbox_ok, sandbox_detail=sandbox_detail,
+        allow_no_sandbox=getattr(args, "allow_no_sandbox", False),
+    )
+    if decision.action == "refuse":
+        print()
+        print(ui.rule("containment preflight (fail-closed)"))
+        print(ui.err(decision.message))
+        print(ui.err("launch REFUSED — run the engagement on a WSL2/Linux host with the OS sandbox "
+                     "(bwrap + socat) live, or record an explicit, audited override by re-running with "
+                     "--allow-no-sandbox."))
+        return 2
+    if decision.action == "override":
+        path = containment.record_override(
+            eng_dir / "runtime", operator=_operator(), sandbox_detail=sandbox_detail,
+            source=containment.require_source(scope))
+        print()
+        print(ui.rule("containment preflight (fail-closed)"))
+        print(ui.warn("OS network confinement is NOT live and this engagement REQUIRES it — proceeding "
+                      "under an explicit operator override (--allow-no-sandbox); the scope gate is the "
+                      "only boundary."))
+        print(ui.warn(f"override recorded on the engagement record: {path}"))
+    return None
+
+
 def _prelaunch_artifacts(eng_dir: Path, repo: Path) -> None:
     """At hunt start, produce the derived launch artifacts the executors depend on but that nothing
     else writes. Called ONCE from `cmd_run` before the interactive/autonomous split, so it covers
@@ -616,6 +651,13 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
     except FileNotFoundError as e:
         print(ui.err(str(e)))
         return 1
+
+    # T1.5 fail-closed containment preflight: when the engagement opts into require_confinement and the
+    # OS network boundary is NOT live, REFUSE this autonomous launch unless an explicit --allow-no-sandbox
+    # override is recorded. No-ops for a default (warn-only) run, so behavior is unchanged there.
+    refusal = _enforce_require_sandbox(args, eng_dir, prep.scope)
+    if refusal is not None:
+        return refusal
 
     for line in scopemod.summary_lines(prep.scope):
         print(f"  {line}")
@@ -1187,6 +1229,60 @@ def cmd_session(args, repo: Path) -> int:
     return _session_import(eng_dir, args)
 
 
+# --- proxy capture import (self-contained; union-merge friendly) -----------------------------------
+def _load_proxy_import(repo: Path):
+    """Load scripts/proxy_import.py by path (it is a repo script, not part of the installed CLI
+    package). Returns the module, or None when the repo doesn't carry it."""
+    import importlib.util
+    p = repo / "scripts" / "proxy_import.py"
+    if not p.is_file():
+        return None
+    scripts_dir = str(p.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)  # so its `from atomicio import atomic_write` resolves
+    spec = importlib.util.spec_from_file_location("redstrike_proxy_import", p)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_proxy(args, repo: Path) -> int:
+    """`proxy import <file> --engagement <dir>` — ingest a STATIC proxy capture (a Burp 'Save items'
+    XML, a DevTools HAR, or a 'Copy as cURL' paste) into the engagement's
+    proxy-context/http_history.json. Secrets are REDACTED through the SAME choke point as the live
+    proxy-context export; the merge is idempotent (a re-import adds no duplicates) and marks
+    source=import. It adds SURFACE only (captured loci become coverage-tracked) — never a finding."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    src = Path(args.file)
+    if not src.is_file():
+        print(ui.err(f"capture file not found: {src}"))
+        return 2
+    pim = _load_proxy_import(repo)
+    if pim is None:
+        print(ui.err(f"proxy_import.py not found at {repo / 'scripts' / 'proxy_import.py'}"))
+        return 2
+    if not args.no_banner:
+        ui.print_banner(f"proxy capture import · {eng_dir.name}")
+    try:
+        res = pim.import_capture(str(src), eng_dir, engagement_id=eng_dir.name)
+    except ValueError as e:
+        print(ui.err(f"could not import capture: {e}"))
+        return 2
+    except OSError as e:
+        print(ui.err(f"could not read/write capture: {e}"))
+        return 1
+    print(ui.ok(f"imported {res['format'].upper()} capture · {res['added']} new exchange(s) "
+                f"(parsed {res['parsed']}, {res['total']} in history)"))
+    print(ui.kv("http_history", str(Path(res['path'])) + "  (secrets redacted · source=import)"))
+    print(ui.info("captured loci are now coverage-tracked surface — run/resume the engagement to hunt them "
+                  "(imported requests flow through the normal gated executor + reviewer pipeline)"))
+    return 0
+
+
 def _load_program_intel(repo: Path):
     """Load scripts/program_intel.py by path (it is not part of the installed CLI package). Returns
     the module, or None when the repo doesn't carry it."""
@@ -1330,6 +1426,115 @@ def cmd_scope(args, repo) -> int:
     return 0
 
 
+# --- steer (mid-run operator steering inbox) -------------------------------
+# SELF-CONTAINED block (T1.4): subparser registered in build_parser(), handler here, dispatch entry below.
+def cmd_steer(args, repo: Path) -> int:
+    """Append an operator STEERING record to the engagement's mid-run inbox so the autonomous loop reshapes
+    its NEXT leg without a stop/relaunch. Writes {ts, kind, text, consumed:false} to
+    runtime/steering_inbox.jsonl; the loop folds it at the leg boundary into the continue-prompt (ORDER +
+    context for the strategist re-rank). It can NEVER skip a class, lower the recall floor, or pre-approve a
+    gated exploit — approvals stay the sole approval path."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    text = (args.text or "").strip()
+    if not text:
+        print(ui.err("steer needs the guidance text: "
+                     "redstrike steer <eng> \"api.* is the crown jewel — hunt it deepest\" --kind focus"))
+        return 2
+    rec = runloop.append_steering(eng_dir, args.kind, text)
+    if not args.no_banner:
+        ui.print_banner(f"operator steering · {eng_dir.name}")
+    print(ui.ok(f"steering recorded [{rec['kind']}] — folds into the NEXT leg of the autonomous loop "
+                "(no stop/relaunch needed)"))
+    print(ui.kv("text", rec["text"]))
+    print(ui.kv("inbox", str(eng_dir / runloop.STEERING_INBOX_REL)))
+    print(ui.info("ORDER + context only (a strategist re-rank input) — never a class skip, a lowered recall "
+                  "floor, or an exploit pre-approval; approvals stay operator-gated."))
+    return 0
+
+
+# --- retest (T1.6: true one-click retest — re-run the owning class) --------
+def cmd_retest(args, repo: Path) -> int:
+    """`redstrike retest <engagement> <finding-id>` — re-CONFIRM one accepted finding by re-running ONLY
+    its owning class's executor against the recorded locus and gating the fresh result through the owning
+    `<class>-verify` reviewer, then emit a per-finding retest verdict (+ feed scan_diff + the retest doc).
+
+    An ORCHESTRATION WRAPPER over the existing gated pipeline (retest.py) — it never asserts a fix without
+    the reviewer gate re-running. When no engine is available (this worktree), the leg degrades to
+    `needs-engine`: an honest partial, NEVER a false fix."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    if not args.no_banner:
+        ui.print_banner(f"retest · {eng_dir.name} · {args.finding_id}")
+
+    # Cheap pre-check (before spinning up the engine): the finding must exist and its owning class must be
+    # resolvable, else fail fast with a clear message — don't prepare runtime for a doomed retest.
+    _finding = retestmod.load_finding(eng_dir, args.finding_id)
+    if _finding is None:
+        print(ui.err(f"finding {args.finding_id} not found in {eng_dir.name}"))
+        return 2
+    if not (getattr(args, "retest_class", None) or retestmod.owning_class(_finding)):
+        print(ui.err("could not derive the owning class for this finding — re-run with --class <slug>"))
+        return 2
+
+    engine = None
+    if not args.dry_run:
+        # Prepare the engine (autonomous) so the retest leg runs the SAME headless path the runloop uses.
+        # Ungated engines are refused for live targets exactly like `run` (fail-closed).
+        try:
+            engine = enginesmod.get_engine(args.engine)
+        except (KeyError, RuntimeError) as e:
+            print(ui.err(str(e)))
+            return 2
+
+    prep = None
+    if engine is not None and engine.is_available():
+        try:
+            prep = engine.prepare(eng_dir, repo, sys.executable, mode="autonomous")
+        except FileNotFoundError as e:
+            print(ui.err(str(e)))
+            return 1
+        problems = engine.gate(prep)
+        if problems:
+            for p in problems:
+                print(ui.err(p))
+            print(ui.err("retest blocked (fail-closed). Fix scope.yaml / window and re-run."))
+            return 2
+
+    outcome = retestmod.run_retest(
+        repo, eng_dir, args.finding_id, engine=engine, prep=prep,
+        class_override=getattr(args, "retest_class", None),
+        max_turns=args.max_turns, max_budget=args.max_budget_usd,
+        dry_run=args.dry_run, emit=lambda line: print(ui.info(line)))
+
+    if outcome.status == "error":
+        print(ui.err(outcome.error))
+        return 2
+    if outcome.status == "dry-run":
+        print(ui.kv("finding", outcome.finding_id))
+        print(ui.kv("owning class", outcome.class_slug
+                    + ("  (destructive — capability-level only)" if outcome.destructive else "")))
+        print(ui.kv("session", (outcome.session or {}).get("reason", "")))
+        print(ui.rule("retest prompt (dry-run — nothing invoked)"))
+        print(outcome.prompt)
+        return 0
+
+    label = {
+        retestmod.STILL_OPEN: ui.warn, retestmod.CHANGED: ui.warn,
+        retestmod.FIXED: ui.ok, retestmod.NEEDS_ENGINE: ui.info,
+    }.get(outcome.status, ui.info)
+    print(label(f"retest verdict: {outcome.status}  ({outcome.class_slug})"))
+    print(ui.kv("verdict", outcome.verdict_path))
+    if outcome.status == retestmod.NEEDS_ENGINE:
+        print(ui.info("no engine available — the executor+reviewer leg did not run; NO fix asserted. "
+                      "Re-run where `claude` is on PATH for fresh gated evidence."))
+    return 0
+
+
 # --- parser ----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
@@ -1400,6 +1605,8 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     au.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     au.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
+    au.add_argument("--allow-no-sandbox", action="store_true",
+                    help="autonomous: record an explicit override when required OS network confinement is absent")
     au.add_argument("--model", metavar="MODEL",
                     help="engine model for this run (default: the global ANTHROPIC_MODEL). "
                          "Route reasoning-heavy work to opus; mechanical/reviewer/recon can run cheaper.")
@@ -1422,6 +1629,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     r.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     r.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
+    r.add_argument("--allow-no-sandbox", action="store_true",
+                   help="autonomous: record an explicit, audited override to proceed when OS network "
+                        "confinement is REQUIRED (require_confinement) but not live on this host")
     r.add_argument("--model", metavar="MODEL",
                    help="engine model for this run (default: the global ANTHROPIC_MODEL). "
                         "Route reasoning-heavy work to opus; mechanical/reviewer/recon can run cheaper.")
@@ -1524,6 +1734,28 @@ def build_parser() -> argparse.ArgumentParser:
                     help="bind the grant to this host instead of the scope-derived in-scope hosts (repeatable)")
     pa.add_argument("--authorized-by", help="grantor recorded on the grant (default: operator)")
 
+    px = sub.add_parser(
+        "proxy",
+        help="import a STATIC proxy capture (Burp items-XML / HAR / 'Copy as cURL') into "
+             "proxy-context/http_history.json as redacted, coverage-tracked surface")
+    px.add_argument("action", choices=["import"],
+                    help="import: ingest a Burp 'Save items' XML, a DevTools HAR, or a 'Copy as cURL' file")
+    px.add_argument("file", help="path to the capture file (format autodetected)")
+    px.add_argument("--engagement", required=True, metavar="ENG",
+                    help="engagement id or path to merge the capture into")
+
+    # steer (T1.4) — SELF-CONTAINED block; handler cmd_steer + the dispatch entry below.
+    st = sub.add_parser(
+        "steer",
+        help="append mid-run operator STEERING to an engagement's inbox so the autonomous loop reshapes its "
+             "NEXT leg without a stop/relaunch (ORDER + context only — never a skip / floor change / approval)")
+    st.add_argument("engagement", help="engagement id or path")
+    st.add_argument("text", help="the steering guidance, e.g. \"api.* is the crown jewel — hunt it deepest\"")
+    st.add_argument("--kind", choices=["focus", "deprioritize", "note", "enablement", "scope-fact"],
+                    default="note",
+                    help="focus/deprioritize = hunt ORDER · note/scope-fact = CONTEXT · enablement = a "
+                         "declared capability (default: note)")
+
     se = sub.add_parser("session",
                         help="session liveness (offline JWT-exp preflight) + browser 'Copy as cURL' import")
     se.add_argument("action", choices=["status", "import"],
@@ -1556,6 +1788,21 @@ def build_parser() -> argparse.ArgumentParser:
     acc.add_argument("--token", help="bearer token")
     acc.add_argument("--cookie", help="raw Cookie header value")
     acc.add_argument("--header", action="append", metavar="K: V", help="extra auth header (repeatable)")
+
+    # retest (T1.6): true one-click retest — re-run the owning class against ONE finding + its gate.
+    rt = sub.add_parser(
+        "retest",
+        help="re-confirm ONE accepted finding by re-running its owning class's executor + `<class>-verify` "
+             "reviewer against the recorded locus (fresh gated still-open/fixed/changed verdict)")
+    rt.add_argument("engagement", help="engagement id or path")
+    rt.add_argument("finding_id", metavar="finding-id", help="the finding to retest, e.g. RS-2026-001")
+    rt.add_argument("--class", dest="retest_class", metavar="SLUG",
+                    help="owning executor class slug override (e.g. idor, xss-reflected) when it can't be "
+                         "derived from the finding")
+    rt.add_argument("--max-turns", type=int, default=60, help="retest leg turn cap (default 60)")
+    rt.add_argument("--max-budget-usd", type=float, default=5.0, help="retest leg USD budget (default 5)")
+    rt.add_argument("--dry-run", action="store_true",
+                    help="derive the class + build the narrow retest prompt; invoke nothing")
     return ap
 
 
@@ -1574,8 +1821,11 @@ _DISPATCH = {
     "approve": cmd_approve,
     "accounts": cmd_accounts,
     "session": cmd_session,
+    "proxy": cmd_proxy,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
+    "steer": cmd_steer,
+    "retest": cmd_retest,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).
