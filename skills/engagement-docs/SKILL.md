@@ -36,7 +36,12 @@ retest at the end.
   - **Hard rule (enforced by `verify_completion.py --engagement`, R4):** a deliverable must NOT assert a clean/hardened/secure posture ("hardened", "held the line", "no vulnerabilities/findings", "secure posture", …) while the recall-audit verdict has UNADJUDICATED gaps OR the run outcome is `degraded-empty`/`failed`. An incomplete or degraded run is reported AS SUCH in this clause — it is not a clean bill of health. The deliverable-consistency gate HARD-fails that contradiction once a report exists.
 - **Retest** — a template to record remediation verification per finding, plus a **"changes since last
   assessment"** section machine-filled from `report/scan_diff.json` (`scripts/scan_diff.py` — new / fixed /
-  unchanged / severity-changed vs a prior baseline, net delta); omit that section on a first assessment
+  unchanged / severity-changed vs a prior baseline, net delta); omit that section on a first assessment.
+  For a TRUE one-click retest of a single finding, `redstrike retest <engagement> <finding-id>` re-runs that
+  finding's owning class executor + its `<class>-verify` reviewer against the recorded locus and writes a
+  per-finding verdict `retest/<finding-id>.verdict.json` (still-open-fresh-evidence / fixed / changed) + a
+  `retest/<finding-id>.scan_diff.json`; when present it also machine-fills `engagement-docs/retest.md` with
+  the retest verdict + the one-finding diff, which `scripts/render_report.py --doc-type retest` then packages
 
 ## Steps  (action · tool · output)
 1. Determine mode (pre-engagement = RoE; post = full suite) + gather metadata from `scope.yaml` · read · (context)

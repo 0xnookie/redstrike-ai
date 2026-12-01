@@ -122,6 +122,45 @@ class Renders(unittest.TestCase):
         self.assertNotIn("<script>x</script>", h)
 
 
+class RetestAdapter(unittest.TestCase):
+    """The one-finding retest adapter drives the SAME fixed/open classifier off a single retest verdict."""
+
+    def test_fixed_verdict_classifies_fixed(self):
+        orig = F("RS-2026-050", "https://app.acme.com/o?id=1", sev="high")
+        rep = sd.retest_report({"status": "fixed"}, orig, generated="t")
+        self.assertEqual(rep["summary"]["fixed"], 1)
+        self.assertEqual(rep["summary"]["unchanged"], 0)
+        self.assertEqual(rep["summary"]["new"], 0)
+        self.assertEqual(rep["baseline"]["count"], 1)
+        self.assertEqual(rep["current"]["count"], 0)
+
+    def test_still_open_same_severity_classifies_unchanged(self):
+        orig = F("RS-2026-051", "https://app.acme.com/o?id=1", sev="high")
+        rep = sd.retest_report(
+            {"status": "still-open-fresh-evidence", "retest": {"fresh_severity": "high"}}, orig, generated="t")
+        self.assertEqual(rep["summary"]["unchanged"], 1)
+        self.assertEqual(rep["summary"]["fixed"], 0)
+
+    def test_changed_severity_classifies_severity_changed(self):
+        orig = F("RS-2026-052", "https://app.acme.com/o?id=1", sev="high")
+        rep = sd.retest_report(
+            {"status": "changed", "retest": {"fresh_severity": "medium"}}, orig, generated="t")
+        self.assertEqual(rep["summary"]["severity_changed"], 1)
+        self.assertEqual(rep["severity_changed"][0]["direction"], "lowered")
+
+    def test_needs_engine_verdict_is_refused(self):
+        orig = F("RS-2026-053", "https://app.acme.com/o?id=1")
+        with self.assertRaises(ValueError):
+            sd.retest_report({"status": "needs-engine"}, orig)
+
+    def test_adapter_report_validates_against_schema(self):
+        schema = json.loads(
+            (REPO / "skills" / "_contract" / "scan_diff.schema.json").read_text(encoding="utf-8"))
+        orig = F("RS-2026-054", "https://app.acme.com/o?id=1", sev="high")
+        rep = sd.retest_report({"status": "fixed"}, orig, generated="t")
+        self.assertEqual(structvalidate.validate(rep, schema), [])
+
+
 class Cli(unittest.TestCase):
     def test_selftest(self):
         sd.selftest()

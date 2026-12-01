@@ -18,6 +18,7 @@ from . import approvals as approvalsmod
 from . import fleet as fleetmod
 from . import engines as enginesmod
 from . import login_replay as loginmod
+from . import retest as retestmod
 from . import nl_scope as nlscopemod
 from . import notifier as notifiermod
 from . import scope as scopemod
@@ -1454,6 +1455,86 @@ def cmd_steer(args, repo: Path) -> int:
     return 0
 
 
+# --- retest (T1.6: true one-click retest — re-run the owning class) --------
+def cmd_retest(args, repo: Path) -> int:
+    """`redstrike retest <engagement> <finding-id>` — re-CONFIRM one accepted finding by re-running ONLY
+    its owning class's executor against the recorded locus and gating the fresh result through the owning
+    `<class>-verify` reviewer, then emit a per-finding retest verdict (+ feed scan_diff + the retest doc).
+
+    An ORCHESTRATION WRAPPER over the existing gated pipeline (retest.py) — it never asserts a fix without
+    the reviewer gate re-running. When no engine is available (this worktree), the leg degrades to
+    `needs-engine`: an honest partial, NEVER a false fix."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    if not args.no_banner:
+        ui.print_banner(f"retest · {eng_dir.name} · {args.finding_id}")
+
+    # Cheap pre-check (before spinning up the engine): the finding must exist and its owning class must be
+    # resolvable, else fail fast with a clear message — don't prepare runtime for a doomed retest.
+    _finding = retestmod.load_finding(eng_dir, args.finding_id)
+    if _finding is None:
+        print(ui.err(f"finding {args.finding_id} not found in {eng_dir.name}"))
+        return 2
+    if not (getattr(args, "retest_class", None) or retestmod.owning_class(_finding)):
+        print(ui.err("could not derive the owning class for this finding — re-run with --class <slug>"))
+        return 2
+
+    engine = None
+    if not args.dry_run:
+        # Prepare the engine (autonomous) so the retest leg runs the SAME headless path the runloop uses.
+        # Ungated engines are refused for live targets exactly like `run` (fail-closed).
+        try:
+            engine = enginesmod.get_engine(args.engine)
+        except (KeyError, RuntimeError) as e:
+            print(ui.err(str(e)))
+            return 2
+
+    prep = None
+    if engine is not None and engine.is_available():
+        try:
+            prep = engine.prepare(eng_dir, repo, sys.executable, mode="autonomous")
+        except FileNotFoundError as e:
+            print(ui.err(str(e)))
+            return 1
+        problems = engine.gate(prep)
+        if problems:
+            for p in problems:
+                print(ui.err(p))
+            print(ui.err("retest blocked (fail-closed). Fix scope.yaml / window and re-run."))
+            return 2
+
+    outcome = retestmod.run_retest(
+        repo, eng_dir, args.finding_id, engine=engine, prep=prep,
+        class_override=getattr(args, "retest_class", None),
+        max_turns=args.max_turns, max_budget=args.max_budget_usd,
+        dry_run=args.dry_run, emit=lambda line: print(ui.info(line)))
+
+    if outcome.status == "error":
+        print(ui.err(outcome.error))
+        return 2
+    if outcome.status == "dry-run":
+        print(ui.kv("finding", outcome.finding_id))
+        print(ui.kv("owning class", outcome.class_slug
+                    + ("  (destructive — capability-level only)" if outcome.destructive else "")))
+        print(ui.kv("session", (outcome.session or {}).get("reason", "")))
+        print(ui.rule("retest prompt (dry-run — nothing invoked)"))
+        print(outcome.prompt)
+        return 0
+
+    label = {
+        retestmod.STILL_OPEN: ui.warn, retestmod.CHANGED: ui.warn,
+        retestmod.FIXED: ui.ok, retestmod.NEEDS_ENGINE: ui.info,
+    }.get(outcome.status, ui.info)
+    print(label(f"retest verdict: {outcome.status}  ({outcome.class_slug})"))
+    print(ui.kv("verdict", outcome.verdict_path))
+    if outcome.status == retestmod.NEEDS_ENGINE:
+        print(ui.info("no engine available — the executor+reviewer leg did not run; NO fix asserted. "
+                      "Re-run where `claude` is on PATH for fresh gated evidence."))
+    return 0
+
+
 # --- parser ----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
@@ -1707,6 +1788,21 @@ def build_parser() -> argparse.ArgumentParser:
     acc.add_argument("--token", help="bearer token")
     acc.add_argument("--cookie", help="raw Cookie header value")
     acc.add_argument("--header", action="append", metavar="K: V", help="extra auth header (repeatable)")
+
+    # retest (T1.6): true one-click retest — re-run the owning class against ONE finding + its gate.
+    rt = sub.add_parser(
+        "retest",
+        help="re-confirm ONE accepted finding by re-running its owning class's executor + `<class>-verify` "
+             "reviewer against the recorded locus (fresh gated still-open/fixed/changed verdict)")
+    rt.add_argument("engagement", help="engagement id or path")
+    rt.add_argument("finding_id", metavar="finding-id", help="the finding to retest, e.g. RS-2026-001")
+    rt.add_argument("--class", dest="retest_class", metavar="SLUG",
+                    help="owning executor class slug override (e.g. idor, xss-reflected) when it can't be "
+                         "derived from the finding")
+    rt.add_argument("--max-turns", type=int, default=60, help="retest leg turn cap (default 60)")
+    rt.add_argument("--max-budget-usd", type=float, default=5.0, help="retest leg USD budget (default 5)")
+    rt.add_argument("--dry-run", action="store_true",
+                    help="derive the class + build the narrow retest prompt; invoke nothing")
     return ap
 
 
@@ -1729,6 +1825,7 @@ _DISPATCH = {
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
     "steer": cmd_steer,
+    "retest": cmd_retest,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).
