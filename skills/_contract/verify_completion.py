@@ -1950,9 +1950,20 @@ def _execution_provenance_check(eng: Path, findings: list) -> tuple:
                f"human captured it by hand with no automated execution — mark the item operator-captured "
                f"(receipt_id='operator-captured'). Route the finding to NEEDS-EVIDENCE / open-proof-gap "
                f"(never reject-FP).")
-        if armed:
+        # STAGED enforcement. A CONTRADICTION — a receipt_id IS claimed but does not resolve to a `success`
+        # receipt — is a tampering signal and HARD-fails once a report exists. Mere ABSENCE (no receipt_id at
+        # all) is a not-yet-migrated finding: always a loud WARNING routed to open-proof-gap, never a blocker,
+        # until executors mint dynamic proof through evidence_capture.py by default and this flips to hard.
+        # This closes the receipt-tampering vector now while keeping legacy/not-yet-migrated engagements
+        # reportable (no executor stamps receipts yet, so absence must not block a real report).
+        claimed = any(rids)
+        if armed and claimed:
             hard.append("execution-provenance gate (report present → a confirmed/Medium+ dynamic-evidence "
-                        f"finding needs a real wire-execution receipt): {msg}")
+                        "finding that CLAIMS a receipt must resolve it to a real successful wire execution): "
+                        f"{msg}")
+        elif armed:
+            warns.append(msg + " [no receipt claimed — surfaced as an open-proof-gap, not a blocker; becomes "
+                         "a hard gate once executors mint dynamic proof through evidence_capture.py by default]")
         else:
             warns.append(msg + " [becomes a hard gate once a report exists]")
     return hard, warns

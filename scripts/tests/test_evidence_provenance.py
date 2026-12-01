@@ -134,11 +134,16 @@ class GateNoReceipt(unittest.TestCase):
         self.assertTrue(warns)
         self.assertIn("receipt", warns[0].lower())
 
-    def test_dynamic_finding_no_receipt_hard_fails_at_report(self):
+    def test_dynamic_finding_no_receipt_warns_at_report_not_hard(self):
+        # STAGED enforcement: mere ABSENCE of a receipt (no executor stamps them yet) is surfaced as a loud
+        # open-proof-gap WARNING even once a report exists — never a blocker — so a not-yet-migrated real
+        # engagement stays reportable. (A CLAIMED-but-unresolved receipt is the contradiction that hard-fails
+        # — covered by test_fail_receipt_does_not_satisfy_the_gate.)
         hard, warns = gate(finding([{"type": "request_response", "ref": "e.txt"}]), report=True)
-        self.assertTrue(hard)               # HARD once a report exists
-        self.assertIn("RS-2026-001", hard[0])
-        self.assertIn("needs-evidence", hard[0].lower())  # routes to needs-evidence, never reject-FP
+        self.assertEqual(hard, [])          # absence is NOT a hard blocker (no receipt was claimed)
+        self.assertTrue(warns)
+        self.assertIn("open-proof-gap", warns[0].lower())
+        self.assertIn("needs-evidence", warns[0].lower())  # routes to needs-evidence, never reject-FP
 
     def test_low_tentative_finding_is_out_of_scope(self):
         # the gate only bites a confirmed OR Medium+ finding; a low/tentative one is untouched.
@@ -212,7 +217,12 @@ class EndToEnd(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         with tempfile.TemporaryDirectory() as d:
-            eng = build_eng(d, finding([{"type": "request_response", "ref": "e.txt"}]), report=True)
+            # Staged enforcement: the HARD path is the CONTRADICTION — a finding that CLAIMS a receipt_id
+            # which does not resolve to a success receipt in runtime/audit.jsonl. (Pure absence is a surfaced
+            # warning, not a blocker — asserted in GateNoReceipt.) This exercises the hard error end-to-end
+            # and its binding into the overall verdict.
+            dyn = {"type": "request_response", "ref": "e.txt", "receipt_id": "rcpt-unresolved"}
+            eng = build_eng(d, finding([dyn]), report=True)
             buf = io.StringIO()
             with redirect_stdout(buf):
                 vc.validate_engagement(eng, as_json=True)
