@@ -1,0 +1,4 @@
+grpcurl invoked `admin.AdminService/GetAllUsers` WITHOUT admin metadata and it RETURNED other users' records (an authorization differential over the RPC) -- an internal service both disclosed via reflection AND reached
+
+--- TP SHAPE ---
+a real gRPC break was proven benignly -- an internal service disclosed via reflection AND reached (or a metadata edge-trust / authz-over-RPC differential) -- not a bare reflection response; a downstream-detonating field routes to its owning class.

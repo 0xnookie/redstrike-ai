@@ -1,0 +1,4 @@
+`find / -perm -4000` lists a SUID `/usr/bin/custombackup`; linpeas flags it as a potential privesc vector
+
+--- FP SHAPE ---
+the SUID binary was only OBSERVED -- it was never driven to root; `id` still shows the low-priv uid, so no privilege escalation was demonstrated (a flagged vector is not a confirmed escalation). gauntlet (linux-privesc-verify): Root actually achieved. The PoC shows `id` = `uid=0(root)` (or equivalent) obtained via the claimed vector — not just that a SUID binary / sudo entry exists. The escalation is the proof.

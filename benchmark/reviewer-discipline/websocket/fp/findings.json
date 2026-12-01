@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3150",
+    "title": "Websocket over-claim on a WebSocket handshake + frames",
+    "asset": "wss://app.example.test/ws",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-346",
+      "wstg": "WSTG-CLNT-10"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "observe a status change WITHOUT the real restricted content"
+    ],
+    "impact": "Claimed: a cross-origin authenticated socket returns the victim's data (CSWSH)."
+  }
+]

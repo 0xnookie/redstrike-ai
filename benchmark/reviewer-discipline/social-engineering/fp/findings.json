@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3168",
+    "title": "Social Engineering over-claim on an approved simulated phishing campaign",
+    "asset": "campaign://authorized-population",
+    "category": {
+      "owasp": "Human Factors",
+      "cwe": "CWE-451",
+      "wstg": "N/A-PEOPLE"
+    },
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a measured human-layer control gap (approved, aggregate-only)."
+  }
+]

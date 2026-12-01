@@ -1,0 +1,4 @@
+the firmware image was downloaded; the finding asserts it probably contains hardcoded credentials
+
+--- FP SHAPE ---
+nothing was actually extracted or recovered -- the claim is 'the firmware probably contains a key' from the image's existence alone, with no filesystem extraction, no recovered credential, and no reachable service demonstrated. gauntlet (iot-verify): The weakness is demonstrated, not inferred. The PoC shows the extracted filesystem and the actual recovered secret (a `passwd`/`shadow` hash cracked, a hardcoded key in a config/binary, a client cert), a console banner/prompt reached over UART/JTAG, or the update signature check shown to be absent — not "the firmware probably contains a key".

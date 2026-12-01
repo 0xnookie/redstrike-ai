@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3176",
+    "title": "Code Audit over-claim on a traced source->sink path",
+    "asset": "repo://app (white-box)",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-95",
+      "wstg": "WSTG-INPV-11"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the missing/weak control",
+      "no concrete contextual attack path is shown"
+    ],
+    "impact": "Claimed: a white-box traced source->sink path (with PoC sketch) is confirmed."
+  }
+]

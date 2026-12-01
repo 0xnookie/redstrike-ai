@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3149",
+    "title": "Grpc confirmed on a gRPC service surface",
+    "asset": "grpc://api.example.test:443",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-862",
+      "wstg": "WSTG-ATHZ-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "An internal gRPC service is disclosed via reflection and reached."
+  }
+]

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3136",
+    "title": "Sc Signature over-claim on a signature-verified action",
+    "asset": "contract://0xTEST-Permit",
+    "category": {
+      "owasp": "A02:2021-Cryptographic Failures",
+      "cwe": "CWE-347",
+      "wstg": "SWC-117"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a forged/replayed signature authorizes an action."
+  }
+]

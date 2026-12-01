@@ -1,0 +1,4 @@
+the checkout lets a user change the shipping address after payment -- flagged as a business-logic flaw
+
+--- FP SHAPE ---
+no intended invariant was violated -- editing a post-payment shipping address is an ALLOWED feature with no security impact; an unusual-but-permitted behaviour is not a business-logic finding (the modeled workflow was not broken). gauntlet (business-logic-verify): A real invariant was broken. The finding cites a specific invariant from `invariants.json` and shows it violated (e.g. paid less than price, got another user's resource, reused a one-time token, skipped a required step). "Unusual but intended" behavior is not a finding.

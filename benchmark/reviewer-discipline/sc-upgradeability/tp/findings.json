@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3139",
+    "title": "Sc Upgradeability confirmed on a proxy init/upgrade path",
+    "asset": "contract://0xTEST-Proxy",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-284",
+      "wstg": "SWC-118"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "An unauthorized caller seizes or bricks a proxy via the init/upgrade path."
+  }
+]

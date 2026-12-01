@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3123",
+    "title": "Credential Access confirmed on a recovered/guessable credential",
+    "asset": "host://lab.example.test",
+    "category": {
+      "owasp": "A07:2021-Identification and Authentication Failures",
+      "cwe": "CWE-522",
+      "wstg": "WSTG-ATHN-02"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "A weak/recoverable credential is demonstrated usable."
+  }
+]

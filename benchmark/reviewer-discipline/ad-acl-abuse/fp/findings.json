@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3112",
+    "title": "Ad Acl Abuse over-claim on a BloodHound ACL edge",
+    "asset": "ad://corp.example.test",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-ATHZ-02"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: an abusable ACL edge grants control of another principal (reverted)."
+  }
+]

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3146",
+    "title": "Cache Poisoning over-claim on an unkeyed header into a shared cache",
+    "asset": "https://app.example.test/",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-444",
+      "wstg": "WSTG-INPV-16"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "observe a status change WITHOUT the real restricted content"
+    ],
+    "impact": "Claimed: an unkeyed input poisons a shared cache served to other users."
+  }
+]

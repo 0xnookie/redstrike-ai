@@ -1,0 +1,4 @@
+the cross-origin socket (ambient cookie auth, no origin check) accepted a benign READ frame and RETURNED the victim user's account data to the attacker origin -- a confirmed CSWSH
+
+--- TP SHAPE ---
+a real WebSocket break was proven benignly -- an authenticated socket opened cross-origin whose benign read frame returned the victim's data (CSWSH), or a message-layer authz/state differential -- not a bare 101 upgrade; a downstream-detonating payload routes to its owning class (de-duped from csrf).

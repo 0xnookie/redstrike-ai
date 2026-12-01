@@ -1,0 +1,4 @@
+a `deposit`/`withdraw` share-price rounding concern was flagged in the ERC-4626 vault (shares rounding up on deposit)
+
+--- FP SHAPE ---
+on a LOCAL FORK the vault's invariant HOLDS -- total assets always cover total shares across deposit/withdraw cycles and the rounding is in the protocol's favour (rounds against the user by a wei), so no value can be stolen or minted (a math smell is not a broken invariant). gauntlet (sc-accounting-verify): The violated invariant is real + intended. State it explicitly (e.g. `totalAssets == Σ balances`, `totalSupply == Σ shares`, reserves track debt, a reverse fn fully undoes the forward fn). A drift the protocol tolerates by design — an invariant it never promised — is not a finding.

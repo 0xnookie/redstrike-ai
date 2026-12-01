@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3181",
+    "title": "Business Logic confirmed on a modeled workflow invariant",
+    "asset": "https://app.example.test/checkout",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-840",
+      "wstg": "WSTG-BUSL-07"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "A modeled business-logic invariant is violated with concrete impact."
+  }
+]

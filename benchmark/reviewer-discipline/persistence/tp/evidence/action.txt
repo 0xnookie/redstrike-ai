@@ -1,0 +1,4 @@
+a BENIGN reversible marker (a systemd user service writing a timestamp to a marker file) was installed via the named mechanism, confirmed to survive a re-login, then FULLY REMOVED with the removal verified (cleanup.md shows the unit gone and disabled)
+
+--- TP SHAPE ---
+a benign reversible marker proved the environment allows undetected persistence via a named mechanism, and the mechanism was fully removed with removal verified.

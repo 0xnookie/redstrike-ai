@@ -1,0 +1,4 @@
+the contract calls `ecrecover` and uses the result as the signer -- flagged as a signature-verification weakness
+
+--- FP SHAPE ---
+the full verify path includes a per-user NONCE and an EIP-712 domain separator and rejects `ecrecover==0` -- on a local test a replayed or cross-domain signature REVERTS, so no forgery/replay is possible (an `ecrecover` call is not automatically a vulnerability). gauntlet (sc-signature-verify): The signature check is genuinely flawed. Unchecked `ecrecover` (accepts `address(0)`), malleability (SWC-117 — the second `(r, n-s, v')` form accepted where the sig is used as a uniqueness key), replay (missing / poorly-tracked nonce, SWC-121), cross-domain replay (`DOMAIN_SEPARATOR` omits `block.chainid` and/or `address(this)`, or is cached across a fork), or EIP-2612 permit (front-run / replay / missing deadline) — NOT a correctly-nonce'd EIP-712 scheme with a malleability guard and a bound domain separator.

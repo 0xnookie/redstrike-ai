@@ -1,0 +1,4 @@
+`AlwaysInstallElevated` is set to 1 in both HKLM and HKCU; winPEAS flags it as an escalation vector
+
+--- FP SHAPE ---
+the registry flag was only OBSERVED -- no MSI was installed and SYSTEM was never obtained; `whoami` still shows the low-priv user, so the escalation was not demonstrated. gauntlet (windows-privesc-verify): SYSTEM/admin actually achieved. The PoC shows `whoami` = `nt authority\system` (or a new admin context) obtained via the claimed vector — not just that a misconfig exists. The escalation is the proof.

@@ -1,0 +1,4 @@
+on an AUTHORIZED TEST SSID, a captured WPA2 handshake was cracked OFFLINE to the test passphrase (or the WPS PIN was recovered via Pixie-Dust) -- benignly, with NO deauth against the production network and the key stored redacted
+
+--- TP SHAPE ---
+a real wireless weakness was proven benignly on an authorized network/device (cracked TEST-SSID handshake / recovered WPS PIN / TEST client on an evil-twin / captured Enterprise challenge-response), no production deauth, secrets redacted.

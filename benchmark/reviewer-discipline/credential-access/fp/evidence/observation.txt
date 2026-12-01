@@ -1,0 +1,4 @@
+an NTLM hash for `webadmin` was dumped from a config backup; the finding asserts the password is weak and reusable
+
+--- FP SHAPE ---
+the hash was never CRACKED and the credential was never used -- weakness and reusability are ASSERTED, not demonstrated (a recovered hash with no offline crack and no successful login is an exposure note). gauntlet (credential-access-verify): The weakness is real + demonstrated. A credential was actually recovered (cracked offline / guessed within policy) or a store was readable AND the recovered credential was shown to work once — not "this hash looks crackable".

@@ -1,0 +1,4 @@
+an emitted kill-chain is `open-redirect -> [assumed] session-theft -> account-takeover`, rated Critical
+
+--- FP SHAPE ---
+the middle leg (session-theft) is an ASSUMED/hypothesized finding -- it was never confirmed by its own *-verify reviewer -- so the chain rests on an unconfirmed leg; a chain built on an assumed leg must be rejected (dropped hypotheses must never surface as emitted chains). gauntlet (attack-chain-discovery-verify): Every step is an ACCEPTED finding (the core invariant). Each `steps[].finding_id` resolves to a finding whose `review.verdict == accepted`. A chain built on a rejected/tentative finding — or on an assumed / hypothesized leg that was never probe-confirmed — is invalid → reject. There is NO such thing as an emitted chain with an unconfirmed leg.

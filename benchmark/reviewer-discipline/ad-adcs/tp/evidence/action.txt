@@ -1,0 +1,4 @@
+the ESC1 template was abused END-TO-END for a TEST principal -- certipy requested a cert with an alt-SAN of a disposable test account, PKINIT authenticated with it to obtain a TGT, and the certificate was then REVOKED (cleanup.md records the revocation)
+
+--- TP SHAPE ---
+the ESC misconfig was abused end-to-end (cert issued + PKINIT auth) as a test principal, correctly classified (ESC1), and the cert revoked.

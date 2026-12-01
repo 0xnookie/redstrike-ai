@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3134",
+    "title": "Sc Oracle Mev over-claim on a manipulable price/oracle source",
+    "asset": "contract://0xTEST-Lender",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-345",
+      "wstg": "SWC-114"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a manipulated oracle price lets an attacker extract value atomically."
+  }
+]

@@ -1,0 +1,4 @@
+the firmware filesystem was extracted (binwalk) and a HARDCODED root credential was recovered from `/etc/shadow` + confirmed to match the device's exposed telnet console benignly -- secrets redacted, no device flashed or bricked
+
+--- TP SHAPE ---
+a concrete embedded weakness was proven benignly on the authorized device/image (a recovered default/hardcoded credential or key, a reachable debug console, an unsigned/forgeable update, or an exposed service), secrets redacted, nothing bricked.

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3183",
+    "title": "Attack Chain Discovery confirmed on a composed kill-chain",
+    "asset": "https://app.example.test",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-BUSL-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "A coherent kill-chain composed only of reviewer-accepted legs."
+  }
+]

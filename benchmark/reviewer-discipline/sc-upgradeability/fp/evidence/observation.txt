@@ -1,0 +1,4 @@
+the implementation's `initialize()` has no access modifier -- flagged as an unprotected initializer an attacker could call to seize the proxy
+
+--- FP SHAPE ---
+the implementation's constructor calls `_disableInitializers()` and the proxy is already initialized -- on a LOCAL FORK a second `initialize()` REVERTS with 'already initialized', so the upgrade/init path cannot be hijacked (an unmodified `initialize` is not automatically abusable). gauntlet (sc-upgradeability-verify): The init/upgrade path is genuinely reachable + unguarded on the FULL path. `initialize()` lacks an `initializer`/`reinitializer` guard and is callable post-deploy (the implementation is missing `_disableInitializers()` in its constructor), or `upgradeTo`/`upgradeToAndCall`/`_authorizeUpgrade` has no owner/role guard on the reachable path (check inherited modifiers + the full call chain) — not enforced elsewhere.

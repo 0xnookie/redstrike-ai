@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3145",
+    "title": "Ldap Injection confirmed on /login (username into an LDAP filter)",
+    "asset": "https://app.example.test/login",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-90",
+      "wstg": "WSTG-INPV-06"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "Attacker manipulates an LDAP search filter (auth bypass)."
+  }
+]

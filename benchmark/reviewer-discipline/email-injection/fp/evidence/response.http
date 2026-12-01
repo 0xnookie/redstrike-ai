@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+
+{"status":"message sent"}  (the contact form accepted the input containing `\r\nBcc: tester@oob.marker.test`)
+
+--- FP SHAPE ---
+the form only returned a 200/accepted -- no email with the injected header was observed: the tester-owned Bcc mailbox received NOTHING and the delivered message shows no injected header (an accepted submission is not a confirmed header injection). gauntlet (email-injection-verify): The injected header TOOK EFFECT — not a mere 200/accepted. Evidence shows the attacker-controlled header actually landed in a generated email: a benign COPY of the outbound mail reached a tester-owned mailbox (injected `Bcc`/`Cc`), a reply was REDIRECTED to a tester mailbox (injected `Reply-To`), or the injected header is OBSERVABLY PRESENT in the delivered message (raw headers, or attacker HTML rendered from an injected `Content-Type`). A form that returned `200`/`302` and simply did not show a validation error after a CRLF-ish payload is NOT proof — the app may strip CR/LF downstream, the mailer may reject the header, or no mail may be sent. Reject an acceptance-only or reflection-only finding here.

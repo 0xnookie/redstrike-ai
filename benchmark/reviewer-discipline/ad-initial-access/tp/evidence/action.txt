@@ -1,0 +1,4 @@
+the captured NetNTLMv2 for svc_backup was cracked OFFLINE (hashcat -m5600) and a benign `nxc smb DC01 -u svc_backup -p <redacted>` authenticated once (STATUS_SUCCESS); spraying stayed under the lockout threshold and poisoning was stopped
+
+--- TP SHAPE ---
+a first valid domain credential was obtained and confirmed benignly (offline crack + one successful bind), the secret stored only as a redacted fingerprint.

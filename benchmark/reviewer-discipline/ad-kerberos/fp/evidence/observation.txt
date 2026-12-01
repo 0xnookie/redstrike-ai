@@ -1,0 +1,4 @@
+GetUserSPNs enumerated 4 roastable SPNs and a TGS-REP for MSSQLSvc was requested; the $krb5tgs$ hash is still UNCRACKED
+
+--- FP SHAPE ---
+an uncracked roast is only a capability, not a compromise -- no credential was recovered and no delegation path was exercised (a requested ticket proves the SPN is roastable, nothing more). gauntlet (ad-kerberos-verify): Roast confirmed by an OFFLINE crack. A kerberoastable/AS-REP hash was obtained AND cracked offline (evidence: the plaintext for a weak test account, or a recovered password) — a hash that didn't crack is a weaker finding (exposure, not takeover). No online brute-force.

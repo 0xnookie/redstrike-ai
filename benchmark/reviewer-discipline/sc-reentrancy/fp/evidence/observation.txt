@@ -1,0 +1,4 @@
+`withdraw()` makes an external `call` before zeroing the balance -- a classic checks-effects-interactions ordering smell
+
+--- FP SHAPE ---
+the function carries a `nonReentrant` modifier (or the re-entrant call REVERTS on a local fork), so re-entry is blocked -- the ordering smell has no exploitable path and no funds can be drained. gauntlet (sc-reentrancy-verify): A genuine reentrant path exists. An external call (`.call{value:}`, token transfer) or a controllable hook (ERC-777 `tokensReceived`/`tokensToSend`, ERC-721 `onERC721Received`, ERC-1155) hands control to the attacker BEFORE the relevant state update — or a `view` returns stale state mid-call.

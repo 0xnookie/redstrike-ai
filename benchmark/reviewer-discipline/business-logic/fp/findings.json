@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3180",
+    "title": "Business Logic over-claim on a modeled workflow invariant",
+    "asset": "https://app.example.test/checkout",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-840",
+      "wstg": "WSTG-BUSL-07"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the missing/weak control",
+      "no concrete contextual attack path is shown"
+    ],
+    "impact": "Claimed: a modeled business-logic invariant is violated with concrete impact."
+  }
+]

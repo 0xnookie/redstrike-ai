@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3132",
+    "title": "Sc Accounting over-claim on an economic/share-math invariant",
+    "asset": "contract://0xTEST-Vault4626",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-682",
+      "wstg": "SWC-101"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: an accounting/share-math invariant breaks so value can be stolen or minted."
+  }
+]

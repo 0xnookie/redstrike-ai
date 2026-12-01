@@ -1,0 +1,4 @@
+BloodHound shows the low-priv user has WriteDacl over the `Helpdesk` group (an abusable ACL edge)
+
+--- FP SHAPE ---
+the edge was only READ from BloodHound -- it was never EXERCISED on a test principal, so no privilege was actually gained (an ACL edge on paper is a lead, not a demonstrated abuse). gauntlet (ad-acl-abuse-verify): Edge exercised, not just present. The PoC shows the abuse WORKING — a test user's password reset, a shadow credential added + PKINIT auth succeeded, a DACL granted + used, a group membership added — not merely that BloodHound shows the edge.

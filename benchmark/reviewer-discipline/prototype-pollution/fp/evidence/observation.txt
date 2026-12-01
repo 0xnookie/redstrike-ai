@@ -1,0 +1,4 @@
+a `POST /api/merge` with `{"__proto__":{"polluted":"x"}}` returns 200 and the server echoes the merged object including `polluted`
+
+--- FP SHAPE ---
+the echoed object only shows `polluted` as its OWN property -- a FRESH, unrelated object `({}).polluted` is still `undefined`, so Object.prototype was NOT polluted (the key was absorbed as own-data, not promoted to the prototype); a 200 and an echo are not pollution. gauntlet (prototype-pollution-verify): Pollution actually reached Object.prototype. The PoC shows a FRESH, unrelated object (`{}` / `Object.prototype.<marker>` / a new server response) carrying the injected marker property AFTER the payload — not just the payload object having its own property. A reflected `__proto__` string in a response is NOT pollution.

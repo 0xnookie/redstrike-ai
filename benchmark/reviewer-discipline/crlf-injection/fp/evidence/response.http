@@ -1,0 +1,7 @@
+HTTP/1.1 200 OK
+Content-Type: text/html
+
+...<p>lang=en%0d%0aSet-Cookie:x=1</p>... (the CRLF payload is URL-reflected in the BODY; the response header block is normal -- no injected Set-Cookie)
+
+--- FP SHAPE ---
+the payload is only reflected in the response BODY (a body landing is xss-*, not response splitting) -- the injected `Set-Cookie` does NOT appear in the response HEADER block and removing the CR/LF changes nothing, so no header injection occurred (a bare 200/302 with a body reflection is not CRLF injection). gauntlet (crlf-injection-verify): The injected header/marker is in the RESPONSE HEADER block (or a real split started) — not a body reflection, not a 200/302. Evidence shows the attacker header actually landed in the response-header set (the raw `curl -sD-` / interceptor header block contains the injected `X-`/`Set-Cookie` marker), OR the raw response contains a second `HTTP/1.x NNN` start-line (a genuine response split). A payload that is only reflected in the response BODY is NOT this class (→ `xss-*`), and a request that merely returned `200`/`302` without a validation error is NOT proof — reject a body-only or acceptance-only finding here.

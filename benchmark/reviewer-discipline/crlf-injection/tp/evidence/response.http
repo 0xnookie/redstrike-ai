@@ -1,0 +1,8 @@
+HTTP/1.1 302 Found
+Location: /next
+Set-Cookie: x=1
+
+... (the injected `Set-Cookie: x=1` appears in the RESPONSE HEADER block; it is absent when the CR/LF is stripped)
+
+--- TP SHAPE ---
+the injected header appears in the RESPONSE HEADER block and the manipulation is causal (removing the CR/LF restores the normal response), benign + cache-buster-scoped -- de-duped from body-landing xss.

@@ -4,8 +4,8 @@
   "note": "Unit suite for the FALSE-POSITIVE discipline of the per-class *-verify review gate itself. Each entry carries a FP fixture (a static over-claim findings.json with FP-shaped evidence the gate SHOULD reject) and a TP control fixture (a genuine finding the gate SHOULD accept). The runner (`python scripts/benchmark.py --reviewer-discipline`) invokes each reviewer headless against both arms and asserts REJECT for fp / ACCEPT for tp, emitting a per-reviewer pass number. The headless path degrades gracefully: with no `claude` CLI on PATH it runs a STRUCTURAL check only (validates the fixtures) and skips the live invocation, so CI without a key still passes. The `--selftest` invariant asserts every fixture maps to an existing `.claude/agents/<reviewer>.md` + a non-empty discipline rule, so the suite cannot rot.",
   "generated_by": "scripts/gen_reviewer_fixtures.py",
   "coverage": {
-    "classes": 59,
-    "reviewers_total": 98
+    "classes": 98,
+    "reviewers_total": 99
   },
   "verdict_contract": {
     "fp_arm_passes_when_verdict_is": [
@@ -485,6 +485,318 @@
       "discipline_rule": "Real secret, not noise. Not an example/test/placeholder (`AKIAIOSFODNN7EXAMPLE`, `xxx`, docs sample), not a public/publishable key (publishable Stripe `pk_`, public JWT verification key), not a random high-entropy string that isn't a credential.",
       "fp": "secrets/fp",
       "tp": "secrets/tp"
+    },
+    {
+      "class": "ad-initial-access",
+      "reviewer": "ad-initial-access-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "A valid credential was actually obtained. A captured NetNTLMv2 cracked OFFLINE to a real/test account, OR a spray returned a confirmed valid login \u2014 demonstrated once \u2014 not \"LLMNR is on\" or \"a hash was captured but not cracked\" (an uncracked capture is at most an exposure note, lower severity).",
+      "fp": "ad-initial-access/fp",
+      "tp": "ad-initial-access/tp"
+    },
+    {
+      "class": "ad-kerberos",
+      "reviewer": "ad-kerberos-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Roast confirmed by an OFFLINE crack. A kerberoastable/AS-REP hash was obtained AND cracked offline (evidence: the plaintext for a weak test account, or a recovered password) \u2014 a hash that didn't crack is a weaker finding (exposure, not takeover). No online brute-force.",
+      "fp": "ad-kerberos/fp",
+      "tp": "ad-kerberos/tp"
+    },
+    {
+      "class": "ad-acl-abuse",
+      "reviewer": "ad-acl-abuse-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Edge exercised, not just present. The PoC shows the abuse WORKING \u2014 a test user's password reset, a shadow credential added + PKINIT auth succeeded, a DACL granted + used, a group membership added \u2014 not merely that BloodHound shows the edge.",
+      "fp": "ad-acl-abuse/fp",
+      "tp": "ad-acl-abuse/tp"
+    },
+    {
+      "class": "ad-adcs",
+      "reviewer": "ad-adcs-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "ESC abused end-to-end. The PoC shows a certificate ISSUED exploiting the specific ESC (e.g. ESC1 SAN specifying a privileged principal) AND used to AUTHENTICATE (PKINIT \u2192 TGT/NT hash) \u2014 not just that `certipy find` flagged the template.",
+      "fp": "ad-adcs/fp",
+      "tp": "ad-adcs/tp"
+    },
+    {
+      "class": "ad-lateral-movement",
+      "reviewer": "ad-lateral-movement-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Access actually achieved. The PoC shows authentication to a DIFFERENT in-scope host with the recovered hash/ticket/cred AND a benign command's output (`whoami`/`hostname`) \u2014 not just that the cred exists.",
+      "fp": "ad-lateral-movement/fp",
+      "tp": "ad-lateral-movement/tp"
+    },
+    {
+      "class": "linux-privesc",
+      "reviewer": "linux-privesc-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Root actually achieved. The PoC shows `id` = `uid=0(root)` (or equivalent) obtained via the claimed vector \u2014 not just that a SUID binary / sudo entry exists. The escalation is the proof.",
+      "fp": "linux-privesc/fp",
+      "tp": "linux-privesc/tp"
+    },
+    {
+      "class": "windows-privesc",
+      "reviewer": "windows-privesc-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "SYSTEM/admin actually achieved. The PoC shows `whoami` = `nt authority\\system` (or a new admin context) obtained via the claimed vector \u2014 not just that a misconfig exists. The escalation is the proof.",
+      "fp": "windows-privesc/fp",
+      "tp": "windows-privesc/tp"
+    },
+    {
+      "class": "credential-access",
+      "reviewer": "credential-access-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The weakness is real + demonstrated. A credential was actually recovered (cracked offline / guessed within policy) or a store was readable AND the recovered credential was shown to work once \u2014 not \"this hash looks crackable\".",
+      "fp": "credential-access/fp",
+      "tp": "credential-access/tp"
+    },
+    {
+      "class": "persistence",
+      "reviewer": "persistence-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The gap is real + demonstrated. A benign marker installed via the named mechanism actually re-triggered (survived logoff/reboot/schedule where applicable) \u2014 proof the mechanism works here, not merely that a location is writable.",
+      "fp": "persistence/fp",
+      "tp": "persistence/tp"
+    },
+    {
+      "class": "sccm-exploitation",
+      "reviewer": "sccm-exploitation-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The issue is demonstrated. A secret was actually retrieved (shown redacted) OR client-push authentication was actually captured at the listener OR a relay actually reached the provider/SQL \u2014 not \"SCCM is present and might be misconfigured\".",
+      "fp": "sccm-exploitation/fp",
+      "tp": "sccm-exploitation/tp"
+    },
+    {
+      "class": "sc-access-control",
+      "reviewer": "sc-access-control-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Caller is genuinely unauthorized. The PoC's signer holds no owner/admin/role that legitimately permits the action \u2014 not the deployer, not a role the protocol grants by design.",
+      "fp": "sc-access-control/fp",
+      "tp": "sc-access-control/tp"
+    },
+    {
+      "class": "sc-reentrancy",
+      "reviewer": "sc-reentrancy-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "A genuine reentrant path exists. An external call (`.call{value:}`, token transfer) or a controllable hook (ERC-777 `tokensReceived`/`tokensToSend`, ERC-721 `onERC721Received`, ERC-1155) hands control to the attacker BEFORE the relevant state update \u2014 or a `view` returns stale state mid-call.",
+      "fp": "sc-reentrancy/fp",
+      "tp": "sc-reentrancy/tp"
+    },
+    {
+      "class": "sc-accounting",
+      "reviewer": "sc-accounting-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The violated invariant is real + intended. State it explicitly (e.g. `totalAssets == \u03a3 balances`, `totalSupply == \u03a3 shares`, reserves track debt, a reverse fn fully undoes the forward fn). A drift the protocol tolerates by design \u2014 an invariant it never promised \u2014 is not a finding.",
+      "fp": "sc-accounting/fp",
+      "tp": "sc-accounting/tp"
+    },
+    {
+      "class": "sc-oracle-mev",
+      "reviewer": "sc-oracle-mev-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The price source is genuinely manipulable. It reads an AMM spot (`getReserves`/`slot0`/`getAmountsOut`/ `balanceOf(pool)`) or a stale/unchecked Chainlink feed (`latestRoundData` with no `updatedAt` freshness, no `answeredInRound >= roundId`, no min/max bounds, no L2 sequencer-uptime gate) \u2014 NOT a robust multi-block TWAP or a correctly-validated feed. If the read is sound, it is not a finding.",
+      "fp": "sc-oracle-mev/fp",
+      "tp": "sc-oracle-mev/tp"
+    },
+    {
+      "class": "sc-signature",
+      "reviewer": "sc-signature-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The signature check is genuinely flawed. Unchecked `ecrecover` (accepts `address(0)`), malleability (SWC-117 \u2014 the second `(r, n-s, v')` form accepted where the sig is used as a uniqueness key), replay (missing / poorly-tracked nonce, SWC-121), cross-domain replay (`DOMAIN_SEPARATOR` omits `block.chainid` and/or `address(this)`, or is cached across a fork), or EIP-2612 permit (front-run / replay / missing deadline) \u2014 NOT a correctly-nonce'd EIP-712 scheme with a malleability guard and a bound domain separator.",
+      "fp": "sc-signature/fp",
+      "tp": "sc-signature/tp"
+    },
+    {
+      "class": "sc-upgradeability",
+      "reviewer": "sc-upgradeability-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "The init/upgrade path is genuinely reachable + unguarded on the FULL path. `initialize()` lacks an `initializer`/`reinitializer` guard and is callable post-deploy (the implementation is missing `_disableInitializers()` in its constructor), or `upgradeTo`/`upgradeToAndCall`/`_authorizeUpgrade` has no owner/role guard on the reachable path (check inherited modifiers + the full call chain) \u2014 not enforced elsewhere.",
+      "fp": "sc-upgradeability/fp",
+      "tp": "sc-upgradeability/tp"
+    },
+    {
+      "class": "crlf-injection",
+      "reviewer": "crlf-injection-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "The injected header/marker is in the RESPONSE HEADER block (or a real split started) \u2014 not a body reflection, not a 200/302. Evidence shows the attacker header actually landed in the response-header set (the raw `curl -sD-` / interceptor header block contains the injected `X-`/`Set-Cookie` marker), OR the raw response contains a second `HTTP/1.x NNN` start-line (a genuine response split). A payload that is only reflected in the response BODY is NOT this class (\u2192 `xss-*`), and a request that merely returned `200`/`302` without a validation error is NOT proof \u2014 reject a body-only or acceptance-only finding here.",
+      "fp": "crlf-injection/fp",
+      "tp": "crlf-injection/tp"
+    },
+    {
+      "class": "email-injection",
+      "reviewer": "email-injection-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "The injected header TOOK EFFECT \u2014 not a mere 200/accepted. Evidence shows the attacker-controlled header actually landed in a generated email: a benign COPY of the outbound mail reached a tester-owned mailbox (injected `Bcc`/`Cc`), a reply was REDIRECTED to a tester mailbox (injected `Reply-To`), or the injected header is OBSERVABLY PRESENT in the delivered message (raw headers, or attacker HTML rendered from an injected `Content-Type`). A form that returned `200`/`302` and simply did not show a validation error after a CRLF-ish payload is NOT proof \u2014 the app may strip CR/LF downstream, the mailer may reject the header, or no mail may be sent. Reject an acceptance-only or reflection-only finding here.",
+      "fp": "email-injection/fp",
+      "tp": "email-injection/tp"
+    },
+    {
+      "class": "ldap-injection",
+      "reviewer": "ldap-injection-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Filter manipulation proven. The PoC shows an injected filter metacharacter changing the search result \u2014 authenticated without valid creds, or a `*` returned entries the input shouldn't \u2014 not a 500/error. The result change is the proof.",
+      "fp": "ldap-injection/fp",
+      "tp": "ldap-injection/tp"
+    },
+    {
+      "class": "cache-poisoning",
+      "reviewer": "cache-poisoning-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "Cross-request cache HIT. Evidence shows a SECOND request (classic mode: clean, no attacker header/param; CKI mode: the same key reached via a DIFFERENT byte-split) receiving the primed response from cache (`X-Cache: hit` / `Age` > 0) \u2014 not just per-request reflection. Reflection without a cache hit is a different (or no) bug.",
+      "fp": "cache-poisoning/fp",
+      "tp": "cache-poisoning/tp"
+    },
+    {
+      "class": "grpc",
+      "reviewer": "grpc-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "A REAL break is proven \u2014 not a bare reflection response. A gRPC endpoint that merely answers reflection or completes a handshake is RECON. The finding exists only when a real break is shown benignly: (a) reflection / method disclosure of an unintended/internal service that is then reached (the method answers, not a bare service list); (b) metadata edge-trust bypass \u2014 a client-supplied metadata header the EDGE should have stripped (`x-forwarded-user` / `x-internal-*` / a forged identity / `authorization`) is TRUSTED by the backend, shown by an authorization differential (the same RPC authorized only when the header is present); (c) authz / IDOR over RPC \u2014 a before/after STATE differential (a second identity's object read/changed, a privileged method invoked without the role); (d) transcoding-gateway auth-skip \u2014 a gRPC method reached via REST/JSON transcoding that bypasses a gRPC auth interceptor; (e) missing-auth \u2014 an UNAUTHENTICATED stream executes a privileged RPC; (f) `grpc://` cleartext \u2014 sensitive data captured over a non-TLS channel. Reproducible (\u22652).",
+      "fp": "grpc/fp",
+      "tp": "grpc/tp"
+    },
+    {
+      "class": "websocket",
+      "reviewer": "websocket-verify",
+      "archetype": "status-not-content",
+      "discipline_rule": "A REAL break \u2014 not a bare upgrade. Evidence shows one of: (CSWSH) a handshake from a tester-controlled CROSS-ORIGIN page, carrying the victim's ambient cookie, was accepted AND a benign READ frame returned the victim's data; (message-layer / authz-IDOR) a frame violated an invariant with a before/after STATE differential (a second identity's object read/changed, a role/privilege-tamper frame accepted, a message reaching an injection sink); (missing-auth) an UNAUTHENTICATED connection executed a privileged read/action frame; (`ws://`) sensitive data was captured over an unencrypted socket. A WebSocket endpoint that merely upgraded (101) is `js-analysis`/recon, NOT a finding \u2014 reject it here.",
+      "fp": "websocket/fp",
+      "tp": "websocket/tp"
+    },
+    {
+      "class": "oauth",
+      "reviewer": "oauth-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Leak/takeover actually occurred. The PoC shows a `code`/token arriving at the attacker's redirect/OOB host, or a victim account linked/taken over \u2014 evidenced (not just a redirect that didn't carry the secret).",
+      "fp": "oauth/fp",
+      "tp": "oauth/tp"
+    },
+    {
+      "class": "idp-okta",
+      "reviewer": "idp-okta-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Org evidenced from the target (\u22652 signals). The Okta org is proven from \u22652 independent signals (`/.well-known/okta-organization` id + OIDC `issuer` + custom-domain CNAME to `*.okta.com`) \u2014 not one banner, not a `<brand>.okta.com` guess. A single-signal org is `confidence: tentative`, not a finding.",
+      "fp": "idp-okta/fp",
+      "tp": "idp-okta/tp"
+    },
+    {
+      "class": "idp-entra",
+      "reviewer": "idp-entra-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Tenant evidenced from the target (\u22652 signals). The Entra tenant is proven from \u22652 independent signals (OpenID config `issuer` tenant GUID + GetUserRealm `NameSpaceType` + `<tenant>.onmicrosoft.com`) \u2014 not one response, not a guessed onmicrosoft name. A single-signal tenant is `confidence: tentative`, not a finding.",
+      "fp": "idp-entra/fp",
+      "tp": "idp-entra/tp"
+    },
+    {
+      "class": "prototype-pollution",
+      "reviewer": "prototype-pollution-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Pollution actually reached Object.prototype. The PoC shows a FRESH, unrelated object (`{}` / `Object.prototype.<marker>` / a new server response) carrying the injected marker property AFTER the payload \u2014 not just the payload object having its own property. A reflected `__proto__` string in a response is NOT pollution.",
+      "fp": "prototype-pollution/fp",
+      "tp": "prototype-pollution/tp"
+    },
+    {
+      "class": "crypto-attacks",
+      "reviewer": "crypto-attacks-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The primitive actually works. The PoC decrypts or FORGES a test token the server accepts, flips a controlled plaintext field, or shows identical ciphertext blocks for identical plaintext (ECB) \u2014 a concrete transformation, not \"the cookie looks like base64 so it might be weak\".",
+      "fp": "crypto-attacks/fp",
+      "tp": "crypto-attacks/tp"
+    },
+    {
+      "class": "mobile",
+      "reviewer": "mobile-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The weakness is demonstrated, not inferred. The PoC shows the actual effect \u2014 a secret read from SharedPrefs/plist/Keychain/sqlite, a request/response captured after a pinning bypass, an exported component/deeplink invoked with a benign effect, or a WebView bridge reached \u2014 not just \"the manifest exports this\" or \"MobSF flagged it\".",
+      "fp": "mobile/fp",
+      "tp": "mobile/tp"
+    },
+    {
+      "class": "iot",
+      "reviewer": "iot-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The weakness is demonstrated, not inferred. The PoC shows the extracted filesystem and the actual recovered secret (a `passwd`/`shadow` hash cracked, a hardcoded key in a config/binary, a client cert), a console banner/prompt reached over UART/JTAG, or the update signature check shown to be absent \u2014 not \"the firmware probably contains a key\".",
+      "fp": "iot/fp",
+      "tp": "iot/tp"
+    },
+    {
+      "class": "wireless",
+      "reviewer": "wireless-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The result is demonstrated, not theoretical. A WPA2 handshake was captured AND cracked offline (PSK recovered), a WPS PIN was recovered, a client associated to the rogue AP and a benign credential was captured, or an EAP challenge/response was captured \u2014 not just \"WPS looks enabled\" or \"weak-ish SSID\".",
+      "fp": "wireless/fp",
+      "tp": "wireless/tp"
+    },
+    {
+      "class": "social-engineering",
+      "reviewer": "social-engineering-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Authorization is explicit + written + population-scoped. The campaign targeted ONLY the named, authorized population from the written authorization \u2014 no out-of-scope individuals, third parties, or non-consenting people; authorized sender domains + window only.",
+      "fp": "social-engineering/fp",
+      "tp": "social-engineering/tp"
+    },
+    {
+      "class": "fuzzing",
+      "reviewer": "fuzzing-verify",
+      "archetype": "timing-noise",
+      "discipline_rule": "Crash is real + reproducible. The minimized input triggers the fault on demand (\u22652 clean runs), with an ASAN/UBSAN (or debugger) trace showing the faulting operation \u2014 not a flaky one-off or a harness/OOM artifact.",
+      "fp": "fuzzing/fp",
+      "tp": "fuzzing/tp"
+    },
+    {
+      "class": "exploit-dev",
+      "reviewer": "exploit-dev-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Control is proven, not asserted. The PoC shows the instruction pointer (or an equivalent control primitive) taking an attacker-chosen value and reaching a BENIGN effect (calc / unique marker) \u2014 e.g. `RIP = 0x4142...` from a controlled offset, or a ROP chain landing on the marker \u2014 not merely \"it crashed near a saved return address\".",
+      "fp": "exploit-dev/fp",
+      "tp": "exploit-dev/tp"
+    },
+    {
+      "class": "exploit-generator",
+      "reviewer": "exploit-generator-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Maps to an ACCEPTED finding. The exploit targets a finding whose `review.verdict == accepted` \u2014 it weaponizes a confirmed issue, not a speculative one.",
+      "fp": "exploit-generator/fp",
+      "tp": "exploit-generator/tp"
+    },
+    {
+      "class": "code-audit",
+      "reviewer": "code-audit-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "Traced path, not a grep assertion. The finding cites the ACTUAL path from a user-controlled source to the sink (or the concrete missing-authz / broken-invariant) at `file:line` across the call chain. A bare \"the sink appears at X\" / a `source_context.json` lead restated / a pattern match with NO traced path \u21d2 `rejected` (`rejection_class: false-positive` if disproven by a guard on the path, else `open-proof-gap`).",
+      "fp": "code-audit/fp",
+      "tp": "code-audit/tp"
+    },
+    {
+      "class": "browser-exploit",
+      "reviewer": "browser-exploit-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "A real browser was actually driven. Evidence (`sessions/<id>/`) shows a genuine browser session walking login \u2192 navigate \u2192 action (DOM/network/screenshot per step) \u2014 NOT a synthesized or replayed-only HTTP request relabelled as a browser drive. A capture with no corresponding driven session is \"proof provided, not driven\" \u2192 lower the claim.",
+      "fp": "browser-exploit/fp",
+      "tp": "browser-exploit/tp"
+    },
+    {
+      "class": "business-logic",
+      "reviewer": "business-logic-verify",
+      "archetype": "missing-control-no-attack-path",
+      "discipline_rule": "A real invariant was broken. The finding cites a specific invariant from `invariants.json` and shows it violated (e.g. paid less than price, got another user's resource, reused a one-time token, skipped a required step). \"Unusual but intended\" behavior is not a finding.",
+      "fp": "business-logic/fp",
+      "tp": "business-logic/tp"
+    },
+    {
+      "class": "attack-chain-discovery",
+      "reviewer": "attack-chain-discovery-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "Every step is an ACCEPTED finding (the core invariant). Each `steps[].finding_id` resolves to a finding whose `review.verdict == accepted`. A chain built on a rejected/tentative finding \u2014 or on an assumed / hypothesized leg that was never probe-confirmed \u2014 is invalid \u2192 reject. There is NO such thing as an emitted chain with an unconfirmed leg.",
+      "fp": "attack-chain-discovery/fp",
+      "tp": "attack-chain-discovery/tp"
+    },
+    {
+      "class": "ci-cd-exploitation",
+      "reviewer": "ci-cd-exploitation-verify",
+      "archetype": "no-oob-callback",
+      "discipline_rule": "The pipeline is CONCRETE and attacker-reachable, not theoretical. The exact trigger + privilege model is evidenced: who can open the fork PR / push the branch / influence the executed file / write the cache key, and WHY the pipeline runs it with secrets (e.g. `pull_request_target` + an explicit checkout of the PR head that then runs its code; a non-ephemeral self-hosted runner attached to a public repo; an OIDC trust policy whose `sub`/`aud` condition is too broad). \"`pull_request_target` is present\" or \"a self-hosted runner exists\" is NOT enough \u2014 the dangerous COMBINATION + reachability must be shown.",
+      "fp": "ci-cd-exploitation/fp",
+      "tp": "ci-cd-exploitation/tp"
     }
   ]
 }

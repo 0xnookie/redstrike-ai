@@ -1,0 +1,4 @@
+the recovered credential (traced to a confirmed credential-access finding) authenticated to in-scope HOST-B via a benign `nxc smb HOST-B -x whoami`, returning `nt authority\system` output; the session artifacts were cleaned up
+
+--- TP SHAPE ---
+authentication to another in-scope host succeeded with a recovered credential (benign command output shown), the credential traced to a confirmed finding, and artifacts cleaned up.
