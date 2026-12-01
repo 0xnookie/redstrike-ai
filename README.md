@@ -283,6 +283,12 @@ redstrike approve acme-corp-<date>           # review/approve deferred commands,
 redstrike status acme-corp-<date>            # findings by severity/status + scope
 redstrike session status acme-corp-<date>    # offline JWT-exp liveness of the stored auth session(s)
 redstrike session import acme-corp-<date> '<paste>'   # ingest a browser 'Copy as cURL' auth session
+redstrike proxy import acme-corp-<date> capture.har   # import a Burp items-XML / HAR / cURL capture as
+                                             #   redacted, coverage-tracked surface (authed/SPA the crawler missed)
+redstrike steer acme-corp-<date> "api.* is the crown jewel — hunt it deepest" --kind focus
+                                             # mid-run operator steering — reshapes the NEXT leg (ORDER/context only)
+redstrike retest acme-corp-<date> RS-2026-001         # re-run ONE finding's owning executor + reviewer for
+                                             #   fresh fixed / still-open evidence (not just a diff + template)
 redstrike verify acme-corp-<date>            # the deterministic completion gate
 redstrike console                            # open the web console over ALL engagements (idempotent)
 ```
@@ -298,7 +304,9 @@ observer reads each response's status so a run of `429/403/503`/challenge respon
 **circuit breaker** with exponential backoff + jitter — so "being throttled" makes the engagement slow
 down instead of drilling payloads through a WAF (`--max-rps` clamps below scope for bug-bounty pacing).
 The scope gate fails **closed** (it is the boundary); the rate gate fails **open** (pacing must never
-wedge a legitimate request). Autonomous mode
+wedge a legitimate request). When `scope.yaml` sets `rules.require_confinement` (or `REDSTRIKE_REQUIRE_SANDBOX=1`),
+an **autonomous** launch also fails **closed** if the OS sandbox isn't live — refusing unless an audited
+`--allow-no-sandbox` override is recorded. Autonomous mode
 runs `dontAsk` + an allowlist (deny-by-default), budget/turn-capped, MCP-isolated; shell the operator
 didn't pre-allow is **deferred for approval** (`redstrike approve` → `--resume`) rather than run. A
 concurrent, model-diverse **worker-pool** (`--shard-models a,b,…`) can fan the autonomous hunt across
