@@ -2427,6 +2427,116 @@ def _objectives_check(eng: Path, findings: list) -> tuple:
     return hard, warns
 
 
+# --- FP-REJECTION must cite a NEGATIVE CONTROL HARD gate (T2.2) ---------------------------------- #
+# counterevidence.md already says "ruled out = disproven WITH evidence (a negative control, or a verified
+# in-path control)" and biases to open-proof-gap when unsure — but NOTHING mechanically required a cited
+# control for a `false-positive` rejection, so a reviewer could stamp `rejection_class: false-positive` with
+# NO negative control at all: a false NEGATIVE hiding a real bug (the recall failure the TRUST brand exists to
+# stop). This gate makes the rule mechanical. A finding whose EFFECTIVE verdict is `rejected` AND whose
+# `rejection_class` is `false-positive` must carry BOTH a non-empty `false_positive_checks[]` AND >=1 CITED
+# CONTROL — a negative-control artifact ref, or a `decisive`/control note. Absent either, the false-positive
+# does NOT stand: it is DOWNGRADED to `open-proof-gap` (recall-safe — surfaced, never a silent reject).
+# SACRED / recall-first: it NEVER forces a reject and NEVER touches the recall floor; it only turns an
+# UNSUPPORTED false-positive into a surfaced gap. Same escalation shape as the sibling gates: a WARNING while
+# hunting, a HARD fail once the gates arm. A non-false-positive rejection (duplicate / out-of-scope /
+# open-proof-gap) and an accepted finding are untouched. This is a CITATION check (a negative-control / in-path
+# control must be referenced), NOT an arbitrary fixed-dimension count.
+_FP_CONTROL_KEYWORDS = (
+    "control", "baseline", "in-path", "in path", "inpath", "differential", "negative control",
+    "benign variant", "benign-variant", "well-formed", "well formed", "layer ordering", "sanitiz",
+    "counterevidence",
+)
+_FP_CONTROL_REF_MARKERS = ("control", "negative", "baseline", "differential")
+
+
+def _rejection_review(f: dict, eng: Path) -> dict:
+    """The effective reviewer record for a rejected finding's `rejection_class` + control citation, merging
+    the inline `review{}` block with the authoritative id-keyed verdict FILE (reviews/<id>.verdict.json —
+    root vault, else per-skill). File scalar fields WIN (the canonical reviewer record), inline fills gaps,
+    and `false_positive_checks[]` is UNIONed so a control recorded in EITHER place still supports the
+    rejection — recall-safe: a legitimately-controlled rejection is never falsely downgraded because the
+    detail lived in only one of the two records."""
+    inline = f.get("review") if isinstance(f.get("review"), dict) else {}
+    merged = dict(inline)
+    fid = f.get("id")
+    if fid:
+        for vp in [eng / "reviews" / f"{fid}.verdict.json"] + sorted(eng.glob(f"*/reviews/{fid}.verdict.json")):
+            if not vp.is_file():
+                continue
+            try:
+                vd = json.loads(vp.read_text(encoding="utf-8")) or {}
+            except Exception:  # noqa: BLE001 — a half-written verdict must never crash the gate
+                continue
+            if not isinstance(vd, dict):
+                continue
+            for k, v in vd.items():
+                if k == "false_positive_checks":
+                    if isinstance(v, list):
+                        merged[k] = list(inline.get(k) or []) + list(v)
+                elif v not in (None, ""):
+                    merged[k] = v
+            break  # the first matching verdict file wins (root vault before per-skill)
+    return merged
+
+
+def _fp_rejection_cites_control(f: dict, review: dict) -> bool:
+    """True iff a false-positive rejection cites a CONTROL — the mechanical proxy for counterevidence.md's
+    'disproven WITH evidence (a negative control, or a verified in-path control)':
+      (a) a non-empty `decisive` note (the single reason the candidate was ruled out), OR
+      (b) a control keyword in `method` / `notes` / the `false_positive_checks[]` entries, OR
+      (c) a negative-control artifact ref in the finding's evidence vault."""
+    if str(review.get("decisive") or "").strip():
+        return True  # (a) a decisive/control note
+    blob = " ".join(str(review.get(k) or "") for k in ("method", "notes")).lower()
+    blob += " " + " ".join(str(c) for c in (review.get("false_positive_checks") or [])).lower()
+    if any(kw in blob for kw in _FP_CONTROL_KEYWORDS):  # (b) a control note
+        return True
+    for it in (f.get("evidence") or []):  # (c) a negative-control artifact ref
+        if isinstance(it, dict) and any(m in str(it.get("ref") or "").lower() for m in _FP_CONTROL_REF_MARKERS):
+            return True
+    return False
+
+
+def _fp_rejection_control_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the FP-rejection-control gate (T2.2). A finding whose effective verdict is
+    `rejected` AND `rejection_class` is `false-positive` must carry a non-empty `false_positive_checks[]` AND a
+    cited control; otherwise the unsupported false-positive is DOWNGRADED to `open-proof-gap` (surfaced — WARN
+    while hunting, HARD once the gates arm). Non-false-positive rejections and accepts are untouched. SACRED:
+    it never forces a reject and never touches the recall floor — it only surfaces an UNSUPPORTED reject."""
+    armed = _gates_armed(eng, findings)
+    hard, warns = [], []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        verdict, _ = _review_of(f, eng)  # the verdict FILE is authoritative over the inline block
+        if verdict != "rejected":
+            continue  # only a rejection is in scope
+        review = _rejection_review(f, eng)
+        if str(review.get("rejection_class") or "").strip().lower() != "false-positive":
+            continue  # duplicate / out-of-scope / open-proof-gap are untouched
+        checks = review.get("false_positive_checks")
+        has_checks = isinstance(checks, list) and any(str(c).strip() for c in checks)
+        has_control = _fp_rejection_cites_control(f, review)
+        if has_checks and has_control:
+            continue  # a supported false-positive — it stands
+        fid = f.get("id", "<no-id>")
+        missing = []
+        if not has_checks:
+            missing.append("non-empty false_positive_checks[]")
+        if not has_control:
+            missing.append("cited control (a negative-control artifact ref or a decisive/control note)")
+        msg = (f"{fid} is rejected as `false-positive` but carries no {' and no '.join(missing)} — an "
+               "unsupported false-positive is a false NEGATIVE that can hide a real bug. DOWNGRADE it to "
+               "rejection_class `open-proof-gap` (recall-safe — surfaced, never a silent reject), or cite the "
+               "negative / in-path control that disproves it (counterevidence.md).")
+        if armed:
+            hard.append("fp-rejection-control gate (report present → a false-positive rejection must cite a "
+                        f"negative control, else it DOWNGRADES to open-proof-gap): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
 def validate_engagement(eng: Path, as_json: bool) -> bool:
     cvss_mod = _try_import_cvss()
     vrt_mod = _try_import_vrt()
@@ -2560,6 +2670,13 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     objective_errors, objective_warns = _objectives_check(eng, findings)
     top_warnings.extend(objective_warns)
 
+    # FP-rejection-control gate (T2.2): a `rejected` + rejection_class `false-positive` finding must carry a
+    # non-empty false_positive_checks[] AND a cited control (a negative-control artifact ref / decisive note)
+    # — else the UNSUPPORTED false-positive is DOWNGRADED to open-proof-gap (recall-safe; surfaced, never a
+    # silent reject). Warn while hunting, HARD once a report exists. Non-FP rejections + accepts untouched.
+    fp_control_errors, fp_control_warns = _fp_rejection_control_check(eng, findings)
+    top_warnings.extend(fp_control_warns)
+
     results = []
     for f in findings:
         ok, detail, warns = check_finding(f, eng, scope_text, cvss_mod, verdict_ids)
@@ -2610,7 +2727,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not exec_prov_errors)
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
-               and (not recon_depth_errors) and (not objective_errors))
+               and (not recon_depth_errors) and (not objective_errors)
+               and (not fp_control_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -2634,6 +2752,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "coverage_floor_errors": coverage_floor_errors,
                           "recon_depth_errors": recon_depth_errors,
                           "objective_errors": objective_errors,
+                          "fp_rejection_control_errors": fp_control_errors,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -2733,6 +2852,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "— was never answered by a mapped accepted finding or a receipt-backed negative):")
             for oe in objective_errors:
                 print(f"  - {oe}")
+        if fp_control_errors:
+            print("\n✗ fp-rejection-control gate FAILED (a false-positive rejection cites no negative "
+                  "control — an unsupported reject that can hide a real bug; downgrade it to open-proof-gap):")
+            for fpe in fp_control_errors:
+                print(f"  - {fpe}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -2762,6 +2886,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(coverage_floor_errors)} coverage-floor error(s), "
               f"{len(recon_depth_errors)} recon-depth error(s), "
               f"{len(objective_errors)} objectives error(s), "
+              f"{len(fp_control_errors)} fp-rejection-control error(s), "
               f"{len(all_warnings)} warning(s).")
         if failed:
             print("A failed finding is missing a required field or cites missing/empty evidence => fix before reporting.")
@@ -2842,6 +2967,10 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "accepted finding to it (finding.objective_ref / objective.maps_to), or record a "
                   "receipt-backed answer in reviews/objective_answers.json (the honest negative close), before "
                   "reporting — objectives only ADD a proof-gap, they never narrow the hunt.")
+        if fp_control_errors:
+            print("A false-positive rejection cites no negative/in-path control => DOWNGRADE it to "
+                  "rejection_class open-proof-gap (recall-safe, surfaced), or cite the negative-control "
+                  "artifact / decisive control note that disproves it, before reporting.")
     return gate_ok
 
 
