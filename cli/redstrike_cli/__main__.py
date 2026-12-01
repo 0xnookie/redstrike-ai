@@ -1187,6 +1187,60 @@ def cmd_session(args, repo: Path) -> int:
     return _session_import(eng_dir, args)
 
 
+# --- proxy capture import (self-contained; union-merge friendly) -----------------------------------
+def _load_proxy_import(repo: Path):
+    """Load scripts/proxy_import.py by path (it is a repo script, not part of the installed CLI
+    package). Returns the module, or None when the repo doesn't carry it."""
+    import importlib.util
+    p = repo / "scripts" / "proxy_import.py"
+    if not p.is_file():
+        return None
+    scripts_dir = str(p.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)  # so its `from atomicio import atomic_write` resolves
+    spec = importlib.util.spec_from_file_location("redstrike_proxy_import", p)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_proxy(args, repo: Path) -> int:
+    """`proxy import <file> --engagement <dir>` — ingest a STATIC proxy capture (a Burp 'Save items'
+    XML, a DevTools HAR, or a 'Copy as cURL' paste) into the engagement's
+    proxy-context/http_history.json. Secrets are REDACTED through the SAME choke point as the live
+    proxy-context export; the merge is idempotent (a re-import adds no duplicates) and marks
+    source=import. It adds SURFACE only (captured loci become coverage-tracked) — never a finding."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    src = Path(args.file)
+    if not src.is_file():
+        print(ui.err(f"capture file not found: {src}"))
+        return 2
+    pim = _load_proxy_import(repo)
+    if pim is None:
+        print(ui.err(f"proxy_import.py not found at {repo / 'scripts' / 'proxy_import.py'}"))
+        return 2
+    if not args.no_banner:
+        ui.print_banner(f"proxy capture import · {eng_dir.name}")
+    try:
+        res = pim.import_capture(str(src), eng_dir, engagement_id=eng_dir.name)
+    except ValueError as e:
+        print(ui.err(f"could not import capture: {e}"))
+        return 2
+    except OSError as e:
+        print(ui.err(f"could not read/write capture: {e}"))
+        return 1
+    print(ui.ok(f"imported {res['format'].upper()} capture · {res['added']} new exchange(s) "
+                f"(parsed {res['parsed']}, {res['total']} in history)"))
+    print(ui.kv("http_history", str(Path(res['path'])) + "  (secrets redacted · source=import)"))
+    print(ui.info("captured loci are now coverage-tracked surface — run/resume the engagement to hunt them "
+                  "(imported requests flow through the normal gated executor + reviewer pipeline)"))
+    return 0
+
+
 def _load_program_intel(repo: Path):
     """Load scripts/program_intel.py by path (it is not part of the installed CLI package). Returns
     the module, or None when the repo doesn't carry it."""
@@ -1524,6 +1578,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="bind the grant to this host instead of the scope-derived in-scope hosts (repeatable)")
     pa.add_argument("--authorized-by", help="grantor recorded on the grant (default: operator)")
 
+    px = sub.add_parser(
+        "proxy",
+        help="import a STATIC proxy capture (Burp items-XML / HAR / 'Copy as cURL') into "
+             "proxy-context/http_history.json as redacted, coverage-tracked surface")
+    px.add_argument("action", choices=["import"],
+                    help="import: ingest a Burp 'Save items' XML, a DevTools HAR, or a 'Copy as cURL' file")
+    px.add_argument("file", help="path to the capture file (format autodetected)")
+    px.add_argument("--engagement", required=True, metavar="ENG",
+                    help="engagement id or path to merge the capture into")
+
     se = sub.add_parser("session",
                         help="session liveness (offline JWT-exp preflight) + browser 'Copy as cURL' import")
     se.add_argument("action", choices=["status", "import"],
@@ -1574,6 +1638,7 @@ _DISPATCH = {
     "approve": cmd_approve,
     "accounts": cmd_accounts,
     "session": cmd_session,
+    "proxy": cmd_proxy,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
 }

@@ -10,7 +10,7 @@
       "properties": {
         "engagement": { "type": "string" },
         "generated_at": { "type": "string" },
-        "source": { "type": "string", "description": "caido | burp | mitmproxy | zap | manual." },
+        "source": { "type": "string", "description": "caido | burp | mitmproxy | zap | manual | import (a static Burp-XML / HAR / Copy-as-cURL capture imported via scripts/proxy_import.py)." },
         "exchanges": { "type": "array", "items": { "$ref": "#/$defs/exchange" } }
       }
     },

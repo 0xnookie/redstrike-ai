@@ -49,7 +49,7 @@ merges on; `status`/`mime`/`params` drive its facets; `req`/`res` carry the raw 
 ```jsonc
 {
   "engagement": "<id>", "generated_at": "<ISO-8601>",
-  "source": "caido",                   // caido | burp | mitmproxy | zap | manual
+  "source": "caido",                   // caido | burp | mitmproxy | zap | manual | import
   "exchanges": [
     { "id": "h1",
       "host": "app.acme.io",            // hostname (port optional)
@@ -68,6 +68,17 @@ merges on; `status`/`mime`/`params` drive its facets; `req`/`res` carry the raw 
 ```
 **Redact** every secret/cookie/token/PII to `‹redacted›` before writing. A legacy flat array of exchanges is
 parsed tolerantly, but prefer the `{ "exchanges": [ … ] }` object above.
+
+**`source: "import"` — static-capture import (no live proxy needed).** When the operator already holds the
+capture as a STATIC artifact — a Burp **"Save items"** XML, a DevTools **"Save all as HAR"**, or a single pasted
+**"Copy as cURL"** — `scripts/proxy_import.py` (CLI: `redstrike proxy import <file> --engagement <dir>`)
+autodetects the format, normalizes each exchange to the `exchanges[]` shape above, runs it through the **same
+`redact_text` choke point** this export uses, and atomically **merges** it into `http_history.json` (idempotent —
+a re-import adds no duplicates), marking the top-level `source` and each imported exchange `"import"`. It adds
+**surface only** (never a finding): `scripts/surface.py::load_recon_surfaces` folds the captured endpoint / params
+/ api-operation into the coverage ledger as `discovered_by: "proxy-context"`, so authed / SPA loci a crawler can't
+reach become a TRACKED surface the hunt must cover. Imported requests still flow through the normal gated
+executor + reviewer pipeline.
 
 **Replay-faithful capture (RSC / Next.js server-action writes).** A server-action POST carries a
 `Next-Action: <id>` request header and a `multipart/form-data` body whose first part is the bound closure /

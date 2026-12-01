@@ -509,6 +509,37 @@ def load_recon_surfaces(eng: Path) -> list:
         if isinstance(t, dict) and (t.get("kind") or "") == "upload":
             add("upload", t.get("endpoint"), "file-context")
 
+    # --- proxy-context: captured traffic (imported static capture or live proxy export) ---
+    # http_history.json carries REAL request/response exchanges — authed / SPA / server-action loci a
+    # crawler can't reach. Fold each captured locus in as surface so it is TRACKED (coverage-accounted),
+    # not merely replayable: the endpoint, its params (query + form), and an api-operation for JSON /
+    # GraphQL / write calls. Discovered-only (adds surface, never marks anything tested).
+    ph = _read_json(eng / "proxy-context" / "http_history.json")
+    exchanges = ph.get("exchanges") if isinstance(ph, dict) else (ph if isinstance(ph, list) else None)
+    for ex in exchanges or []:
+        if not isinstance(ex, dict):
+            continue
+        raw_path = str(ex.get("path") or "")
+        host = str(ex.get("host") or "")
+        # Prefix the host so _path_and_params splits path+query uniformly (urlsplit sees a netloc).
+        locus = f"//{host}{raw_path}" if (host and raw_path.startswith("/")) else raw_path
+        path, qparams = _path_and_params(locus)
+        endpoint = path or raw_path
+        if not endpoint:
+            continue
+        add("endpoint", endpoint, "proxy-context")
+        pnames = list(qparams)
+        for pn in ex.get("params") or []:
+            pn = str(pn).strip()
+            if pn and pn not in pnames:
+                pnames.append(pn)
+        for pn in pnames:
+            add("param", _attr_param(pn, endpoint), "proxy-context")
+        mime = str(ex.get("mime") or "").lower()
+        method = str(ex.get("method") or "").upper()
+        if "json" in mime or "graphql" in mime or method in ("POST", "PUT", "PATCH", "DELETE"):
+            add("api-operation", f"{method} {endpoint}".strip(), "proxy-context")
+
     return items
 
 
