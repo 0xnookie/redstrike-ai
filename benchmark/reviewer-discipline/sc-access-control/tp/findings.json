@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3129",
+    "title": "Sc Access Control confirmed on a privileged state-changing function",
+    "asset": "contract://0xTEST-Vault",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-284",
+      "wstg": "SWC-105"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "An unauthorized caller performs a privileged, value-moving action."
+  }
+]

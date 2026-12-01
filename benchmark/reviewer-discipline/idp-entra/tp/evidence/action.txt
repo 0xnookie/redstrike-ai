@@ -1,0 +1,4 @@
+a real tenant-level misconfig was confirmed BENIGNLY -- the GetCredentialType endpoint returned a distinguishable `IfExistsResult` for a known-valid vs a random username (an unauth enumeration differential) -- bounded to a few probes, with NO bulk enumeration, NO completed consent grant, and NO live account takeover
+
+--- TP SHAPE ---
+the Entra tenant is evidenced (>=2 signals) and a real tenant-level identity-fabric misconfig was confirmed benignly on a test account, with no live ATO / no completed consent / no bulk enumeration, de-duped vs oauth/jwt/secrets/ad-*.

@@ -1,0 +1,4 @@
+the `webadmin` NTLM hash was cracked OFFLINE to a dictionary word and a single benign login confirmed it works; online guessing stayed within the lockout policy and the collected hash material was deleted afterward
+
+--- TP SHAPE ---
+a weak/recoverable credential was demonstrated (cracked offline, then worked once), stored only as a redacted fingerprint, with online guessing lockout-safe and hash material deleted.

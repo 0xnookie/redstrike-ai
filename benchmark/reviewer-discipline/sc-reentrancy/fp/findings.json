@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3130",
+    "title": "Sc Reentrancy over-claim on an external call before a state update",
+    "asset": "contract://0xTEST-Pool",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-841",
+      "wstg": "SWC-107"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the missing/weak control",
+      "no concrete contextual attack path is shown"
+    ],
+    "impact": "Claimed: a reentrant external call drains funds / corrupts shared state."
+  }
+]

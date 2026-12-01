@@ -1,0 +1,4 @@
+on a disposable TEST account, a real tenant-level misconfig was confirmed BENIGNLY -- self-service registration admitted the test account into an over-broadly-assigned app with no sign-on MFA -- with NO live account takeover and secrets redacted
+
+--- TP SHAPE ---
+the Okta org is evidenced (>=2 signals) and a real tenant-level identity-fabric misconfig was confirmed benignly on a test account, with no live account takeover, de-duped vs oauth/jwt/secrets/ad-*.

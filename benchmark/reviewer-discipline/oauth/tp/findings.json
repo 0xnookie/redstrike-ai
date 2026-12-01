@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3153",
+    "title": "Oauth confirmed on an OAuth authorization flow",
+    "asset": "https://app.example.test/oauth",
+    "category": {
+      "owasp": "A07:2021-Identification and Authentication Failures",
+      "cwe": "CWE-287",
+      "wstg": "WSTG-ATHN-01"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "exploit",
+        "ref": "evidence/exploit.txt"
+      }
+    ],
+    "reproduction": [
+      "reach the control on a sensitive surface",
+      "a concrete contextual exploit / state change is demonstrated"
+    ],
+    "impact": "An OAuth flow manipulation leaks a code/token (account takeover)."
+  }
+]

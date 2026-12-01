@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3137",
+    "title": "Sc Signature confirmed on a signature-verified action",
+    "asset": "contract://0xTEST-Permit",
+    "category": {
+      "owasp": "A02:2021-Cryptographic Failures",
+      "cwe": "CWE-347",
+      "wstg": "SWC-117"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "A forged/replayed signature authorizes an action."
+  }
+]

@@ -1,0 +1,4 @@
+grep found `eval(req.body.x)` at handlers/report.js:44 -- flagged as RCE
+
+--- FP SHAPE ---
+no reachable source->sink path was TRACED -- the audit only shows the grep hit, not how attacker input reaches line 44 across the call chain (the route may be unauthenticated-unreachable or the value sanitized upstream); a grep-asserted sink with no traced path does not meet the white-box evidence standard. gauntlet (code-audit-verify): Traced path, not a grep assertion. The finding cites the ACTUAL path from a user-controlled source to the sink (or the concrete missing-authz / broken-invariant) at `file:line` across the call chain. A bare "the sink appears at X" / a `source_context.json` lead restated / a pattern match with NO traced path ⇒ `rejected` (`rejection_class: false-positive` if disproven by a guard on the path, else `open-proof-gap`).

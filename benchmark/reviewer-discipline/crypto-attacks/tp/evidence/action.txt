@@ -1,0 +1,4 @@
+a benign working primitive was demonstrated on a TEST token -- a controlled bit-flip in the CBC IV flipped the decrypted `role=user` to `role=admin` (or an ECB block cut-and-paste forged a valid TEST token), proving the cryptographic weakness is exploitable
+
+--- TP SHAPE ---
+a cryptographic weakness was proven by a working benign primitive (decrypt/forge a TEST token, a controlled bit-flip, or a shown ECB block pattern WITH a forgery), correctly attributed, benign and minimal.

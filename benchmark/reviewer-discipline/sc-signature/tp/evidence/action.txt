@@ -1,0 +1,4 @@
+on a LOCAL TEST with vm.sign (TEST keys, no live tx, no real funds), a REPLAYED signature authorized a second `permit`/transfer that should have been single-use -- the missing nonce check let the same signature move value twice, confirmed by before/after state
+
+--- TP SHAPE ---
+a forged or replayed signature authorized an action (unchecked ecrecover / malleability / replay / cross-domain / permit), proven on a local fork/test with vm.sign and TEST keys, the full verify path checked.

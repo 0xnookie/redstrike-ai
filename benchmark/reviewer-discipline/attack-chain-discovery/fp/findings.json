@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3182",
+    "title": "Attack Chain Discovery over-claim on a composed kill-chain",
+    "asset": "https://app.example.test",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-BUSL-01"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a coherent kill-chain composed only of reviewer-accepted legs."
+  }
+]

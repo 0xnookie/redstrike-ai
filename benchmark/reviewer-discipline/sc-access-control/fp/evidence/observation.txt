@@ -1,0 +1,4 @@
+`setFeeRecipient()` has no `onlyOwner` modifier on its own line; the finding claims any caller can change the fee recipient
+
+--- FP SHAPE ---
+the full call-path was not checked -- the function inherits an `onlyGovernance` modifier from a base contract (or the call REVERTS for a non-owner on a local fork), so the authz control is present and the privileged action does NOT succeed for an unauthorized caller. gauntlet (sc-access-control-verify): Caller is genuinely unauthorized. The PoC's signer holds no owner/admin/role that legitimately permits the action — not the deployer, not a role the protocol grants by design.

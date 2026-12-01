@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3157",
+    "title": "Idp Entra confirmed on an Entra tenant identity-fabric policy",
+    "asset": "https://login.microsoftonline.com",
+    "category": {
+      "owasp": "A07:2021-Identification and Authentication Failures",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-IDNT-04"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "An Entra tenant-level identity misconfiguration (confirmed benignly, bounded)."
+  }
+]

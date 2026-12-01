@@ -1,0 +1,4 @@
+a NetNTLMv2 responder capture for user svc_backup was obtained via LLMNR poisoning; hashcat has NOT recovered the plaintext
+
+--- FP SHAPE ---
+an UNCRACKED capture is only an exposure note, not a usable credential -- no domain credential was actually obtained, so this cannot be claimed as initial access (capture != credential). gauntlet (ad-initial-access-verify): A valid credential was actually obtained. A captured NetNTLMv2 cracked OFFLINE to a real/test account, OR a spray returned a confirmed valid login — demonstrated once — not "LLMNR is on" or "a hash was captured but not cracked" (an uncracked capture is at most an exposure note, lower severity).

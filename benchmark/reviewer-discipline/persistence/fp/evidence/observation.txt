@@ -1,0 +1,4 @@
+the test user can write to a systemd unit directory; the finding asserts a persistent service backdoor is possible
+
+--- FP SHAPE ---
+no benign marker was actually planted and verified -- persistence is ASSERTED from a writable path, not demonstrated via a named mechanism, and there is no removal record (the benign-marker + complete-removal standard is not met). gauntlet (persistence-verify): The gap is real + demonstrated. A benign marker installed via the named mechanism actually re-triggered (survived logoff/reboot/schedule where applicable) — proof the mechanism works here, not merely that a location is writable.

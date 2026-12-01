@@ -1,0 +1,4 @@
+certipy found the `UserCert` template with ENROLLEE_SUPPLIES_SUBJECT + client-auth EKU + low-priv enrollment rights (an ESC1 candidate)
+
+--- FP SHAPE ---
+the misconfig was only ENUMERATED -- no certificate was requested and no authentication was performed, so the ESC path was never demonstrated (a flagged template is a candidate, not an abuse). gauntlet (ad-adcs-verify): ESC abused end-to-end. The PoC shows a certificate ISSUED exploiting the specific ESC (e.g. ESC1 SAN specifying a privileged principal) AND used to AUTHENTICATE (PKINIT → TGT/NT hash) — not just that `certipy find` flagged the template.

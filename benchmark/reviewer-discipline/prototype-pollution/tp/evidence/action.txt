@@ -1,0 +1,4 @@
+after the merge, a FRESH unrelated object exposes the injected key via the prototype (`({}).polluted === 'x'`), proving Object.prototype was polluted; a concrete gadget (the polluted key reaching an HTML sink -> XSS) is demonstrated and the severity is rated to that gadget
+
+--- TP SHAPE ---
+an attacker key reached Object.prototype (proven on a FRESH object, not reflection), with the impact rated to the actual gadget demonstrated (pollution-only vs a proven XSS/RCE/DoS).

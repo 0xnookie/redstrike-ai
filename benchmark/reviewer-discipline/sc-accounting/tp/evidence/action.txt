@@ -1,0 +1,4 @@
+on a LOCAL FORK, a deposit/withdraw sequence broke the share-accounting invariant -- before/after fork state shows the attacker redeemed more underlying than deposited (shares minted faster than assets), draining other depositors
+
+--- TP SHAPE ---
+a real economic invariant broke (accounting desync / share-math) so value can be stolen or minted, proven by before/after state on a local fork, genuinely accounting (not access control or oracle).

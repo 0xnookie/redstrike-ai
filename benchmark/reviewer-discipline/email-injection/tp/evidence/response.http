@@ -1,0 +1,6 @@
+Delivered-To: tester@oob.marker.test
+Received: from app.example.test
+...  (a benign COPY of the generated email arrived at the tester-owned mailbox, proving the injected `Bcc:` header took effect)
+
+--- TP SHAPE ---
+an attacker-controlled email header actually took effect -- a benign copy reached a tester-owned mailbox via the injected Bcc (or the injected header is observably present in the delivered message), from a single benign send, secrets redacted.

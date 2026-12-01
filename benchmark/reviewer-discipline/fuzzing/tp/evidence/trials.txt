@@ -1,0 +1,6 @@
+run 1-10: SAME crash
+ASAN: heap-buffer-overflow READ of size 4 at parse.c:812 (identical stack each run)
+# minimized input: 14 bytes; unique root cause
+
+--- TP SHAPE ---
+a minimized input deterministically reproduces a real sanitizer-detected fault (ASAN heap-buffer-overflow, identical stack across runs), deduped to a unique root cause, benign (crash only), in scope.

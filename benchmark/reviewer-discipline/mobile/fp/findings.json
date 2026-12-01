@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3162",
+    "title": "Mobile over-claim on an Android/iOS build",
+    "asset": "mobile://com.example.app (authorized build)",
+    "category": {
+      "owasp": "OWASP-MASVS",
+      "cwe": "CWE-200",
+      "wstg": "MASVS-STORAGE-1"
+    },
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a concrete mobile weakness is proven benignly on the authorized build."
+  }
+]

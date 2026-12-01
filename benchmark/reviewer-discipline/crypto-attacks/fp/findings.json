@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3160",
+    "title": "Crypto Attacks over-claim on a cryptographic token/primitive",
+    "asset": "https://app.example.test/session",
+    "category": {
+      "owasp": "A02:2021-Cryptographic Failures",
+      "cwe": "CWE-327",
+      "wstg": "WSTG-CRYP-04"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a cryptographic weakness is proven by a benign working primitive."
+  }
+]

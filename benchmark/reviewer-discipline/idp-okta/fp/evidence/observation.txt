@@ -1,0 +1,4 @@
+the target uses Okta (`.okta.com` redirect + `okta-` cookies); the finding asserts self-service registration lets anyone into the org
+
+--- FP SHAPE ---
+only the Okta org was fingerprinted -- the self-service/MFA/assignment weakness was never CONFIRMED on a test account (no benign test showed the gap), so the tenant-level misconfig is asserted, not demonstrated. gauntlet (idp-okta-verify): Org evidenced from the target (≥2 signals). The Okta org is proven from ≥2 independent signals (`/.well-known/okta-organization` id + OIDC `issuer` + custom-domain CNAME to `*.okta.com`) — not one banner, not a `<brand>.okta.com` guess. A single-signal org is `confidence: tentative`, not a finding.

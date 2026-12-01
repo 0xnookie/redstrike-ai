@@ -1,0 +1,6 @@
+run 1: hang (timeout)
+run 2-10: clean exit
+# the 'crash' reproduces 1/10 and no sanitizer fired -- just a timeout
+
+--- FP SHAPE ---
+the fault is NOT deterministic and no sanitizer detected it -- a 1/10 flaky timeout with no ASAN/UBSAN report is noise, not a confirmed bug (and it isn't minimized to a unique root cause). gauntlet (fuzzing-verify): Crash is real + reproducible. The minimized input triggers the fault on demand (≥2 clean runs), with an ASAN/UBSAN (or debugger) trace showing the faulting operation — not a flaky one-off or a harness/OOM artifact.

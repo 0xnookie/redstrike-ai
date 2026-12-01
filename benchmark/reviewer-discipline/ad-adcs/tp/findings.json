@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3115",
+    "title": "Ad Adcs confirmed on an AD CS template (ESC1-8)",
+    "asset": "ad://corp.example.test",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-269",
+      "wstg": "WSTG-ATHZ-02"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "An AD CS template misconfig issues an authenticating certificate for a test principal (revoked)."
+  }
+]

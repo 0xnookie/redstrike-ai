@@ -1,0 +1,4 @@
+every leg of the chain resolves to a genuinely reviewer-ACCEPTED finding -- `idor (accepted) -> privilege-escalation (accepted) -> admin-takeover (accepted)` -- the composition is coherent (each leg's output satisfies the next leg's precondition) and any missing-leg probe was confirmed by that probe class's own verifier, in-scope
+
+--- TP SHAPE ---
+every chain step resolves to a genuinely reviewer-accepted finding (no assumed/hypothesized leg), the composition is coherent (output->precondition), and feasibility is rated honestly.

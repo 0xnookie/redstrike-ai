@@ -1,0 +1,4 @@
+the `redirect_uri` echoes an attacker-appended path and the browser lands on an attacker page after login
+
+--- FP SHAPE ---
+no authorization code or token was leaked -- the authorization server issued the code only to the REGISTERED callback; the attacker landing is a plain open-redirect (route to open-redirect), not an OAuth token leak or account takeover. gauntlet (oauth-verify): Leak/takeover actually occurred. The PoC shows a `code`/token arriving at the attacker's redirect/OOB host, or a victim account linked/taken over — evidenced (not just a redirect that didn't carry the secret).

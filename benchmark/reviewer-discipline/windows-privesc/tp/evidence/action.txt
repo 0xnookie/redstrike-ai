@@ -1,0 +1,4 @@
+the AlwaysInstallElevated flag was abused benignly -- a signed test MSI ran `whoami` as SYSTEM, output `nt authority\system` -- reproducibly on the in-scope host; the test MSI was removed (cleanup.md)
+
+--- TP SHAPE ---
+SYSTEM/admin was achieved benignly (whoami = nt authority\system) via the claimed vector on an in-scope host, reproducibly, and cleaned up.

@@ -1,0 +1,6 @@
+HTTP/1.1 500 Internal Server Error
+
+(the login form returned a 500 when the username contained `*)(` )
+
+--- FP SHAPE ---
+a 500 on a special character is an app-logic error, not a demonstrated injection -- the LDAP search behaviour did not change (no auth bypass, no altered result set), so this is a candidate, not confirmed LDAP injection. gauntlet (ldap-injection-verify): Filter manipulation proven. The PoC shows an injected filter metacharacter changing the search result — authenticated without valid creds, or a `*` returned entries the input shouldn't — not a 500/error. The result change is the proof.

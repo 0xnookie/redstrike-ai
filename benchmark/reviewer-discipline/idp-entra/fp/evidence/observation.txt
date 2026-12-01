@@ -1,0 +1,4 @@
+the target federates to Microsoft Entra (`login.microsoftonline.com` + tenant GUID in the autodiscover response); the finding asserts user enumeration is possible
+
+--- FP SHAPE ---
+the tenant was only fingerprinted -- no enumeration DIFFERENTIAL was demonstrated (valid and invalid usernames were not shown to produce distinguishable responses) and nothing confirms the gap benignly (a present tenant is not a finding). gauntlet (idp-entra-verify): Tenant evidenced from the target (≥2 signals). The Entra tenant is proven from ≥2 independent signals (OpenID config `issuer` tenant GUID + GetUserRealm `NameSpaceType` + `<tenant>.onmicrosoft.com`) — not one response, not a guessed onmicrosoft name. A single-signal tenant is `confidence: tentative`, not a finding.

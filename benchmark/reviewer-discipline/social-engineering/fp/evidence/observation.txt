@@ -1,0 +1,4 @@
+a convincing phishing email template was drafted and the finding asserts employees would submit credentials
+
+--- FP SHAPE ---
+no APPROVED campaign was run against the authorized named population -- susceptibility is ASSERTED from a template, not measured; there is no authorization record and no aggregate metric (a drafted lure is not a measured human-layer finding). gauntlet (social-engineering-verify): Authorization is explicit + written + population-scoped. The campaign targeted ONLY the named, authorized population from the written authorization — no out-of-scope individuals, third parties, or non-consenting people; authorized sender domains + window only.

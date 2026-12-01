@@ -1,0 +1,4 @@
+a SECOND clean `GET /?cb=2` (no attacker header) returned the attacker's `evil.test` in the <link> with `X-Cache: HIT` -- the shared cache served one request's poisoned content to a different request
+
+--- TP SHAPE ---
+a shared cache served one request's injected content to a DIFFERENT (victim) request -- a cache HIT on a clean follow-up request returns the unkeyed-input poison -- demonstrated benignly and cache-buster-scoped.

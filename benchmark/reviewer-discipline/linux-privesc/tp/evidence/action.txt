@@ -1,0 +1,4 @@
+the SUID `/usr/bin/custombackup` was abused benignly to run `id` as root -- output `uid=0(root)` -- reproducibly across two runs on the in-scope host; the dropped artifact was removed (cleanup.md)
+
+--- TP SHAPE ---
+root was achieved benignly (id = uid=0) via the claimed vector on an in-scope host, reproducibly, and cleaned up.

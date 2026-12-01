@@ -1,0 +1,4 @@
+on a LOCAL FORK pinned at block N, a flash-loan-funded swap skewed the Uniswap spot price the protocol trusts, the protocol mispriced a borrow against it, and the attacker repaid the loan and kept a profit -- attacker balance read before/after shows the net gain, with the swing realistic against the pool's actual depth
+
+--- TP SHAPE ---
+an attacker manipulated a price source the protocol trusts and extracted value at the victim (flash-loan atomic), proven on a local fork at a pinned block with attacker profit read before/after and amounts realistic vs pool depth.

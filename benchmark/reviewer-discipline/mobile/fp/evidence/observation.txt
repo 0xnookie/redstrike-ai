@@ -1,0 +1,4 @@
+the APK manifest shows `android:exported="true"` on `.AdminActivity` and `usesCleartextTraffic="true"` -- flagged by a static scanner
+
+--- FP SHAPE ---
+these are MANIFEST-ONLY / scanner flags -- no exported component was actually invoked, no traffic was intercepted, and no secret was recovered from the build, so no concrete weakness was demonstrated (a manifest attribute is a lead, not a finding). gauntlet (mobile-verify): The weakness is demonstrated, not inferred. The PoC shows the actual effect — a secret read from SharedPrefs/plist/Keychain/sqlite, a request/response captured after a pinning bypass, an exported component/deeplink invoked with a benign effect, or a WebView bridge reached — not just "the manifest exports this" or "MobSF flagged it".

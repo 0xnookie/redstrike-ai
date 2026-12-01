@@ -1,0 +1,4 @@
+the MSSQLSvc TGS-REP was cracked OFFLINE to a weak plaintext and a benign `nxc` bind as the service account succeeded once; tickets were used as capability-only and purged afterward
+
+--- TP SHAPE ---
+a roastable credential was recovered offline (or a delegation path demonstrated on a test target), with no full-domain compromise and all tickets cleaned up.

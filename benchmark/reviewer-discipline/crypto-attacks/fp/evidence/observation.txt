@@ -1,0 +1,4 @@
+the session cookie's ciphertext shows repeating 16-byte blocks for repeating plaintext -- flagged as ECB mode
+
+--- FP SHAPE ---
+ECB was only INFERRED from a block pattern -- no working primitive was demonstrated (no decryption, no forgery, no controlled bit-flip), so the weakness is asserted, not proven (a mode guess is not an exploit). gauntlet (crypto-attacks-verify): The primitive actually works. The PoC decrypts or FORGES a test token the server accepts, flips a controlled plaintext field, or shows identical ciphertext blocks for identical plaintext (ECB) — a concrete transformation, not "the cookie looks like base64 so it might be weak".

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3169",
+    "title": "Social Engineering confirmed on an approved simulated phishing campaign",
+    "asset": "campaign://authorized-population",
+    "category": {
+      "owasp": "Human Factors",
+      "cwe": "CWE-451",
+      "wstg": "N/A-PEOPLE"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "A measured human-layer control gap (approved, aggregate-only)."
+  }
+]

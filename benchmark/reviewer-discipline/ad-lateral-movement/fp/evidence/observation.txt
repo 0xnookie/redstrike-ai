@@ -1,0 +1,4 @@
+a local admin hash was dumped from HOST-A; the finding asserts lateral movement to HOST-B is possible
+
+--- FP SHAPE ---
+no authentication to another host was actually performed -- lateral movement is ASSERTED from a recovered hash, not demonstrated; and the hash is not traced to a reviewer-confirmed credential-access finding. gauntlet (ad-lateral-movement-verify): Access actually achieved. The PoC shows authentication to a DIFFERENT in-scope host with the recovered hash/ticket/cred AND a benign command's output (`whoami`/`hostname`) — not just that the cred exists.

@@ -27,11 +27,20 @@ python scripts/gen_reviewer_fixtures.py --check    # verify on-disk fixtures mat
 python scripts/gen_reviewer_fixtures.py --list     # class -> archetype -> rule table + coverage
 ```
 
-**Current coverage: 59/98 `*-verify` reviewers.** The five hand-authored seeds (`xss-reflected`,
+**Current coverage: 98/99 `*-verify` reviewers.** The five hand-authored seeds (`xss-reflected`,
 `open-redirect`, `cors`, `ssrf-blind`, `idor` — each mapped 1:1 to the trap of the same discipline on the
 FP-trap target) are **preserved verbatim**; the generator never overwrites them. The live coverage number
 (`N/<reviewers>`) is reported on the scoreboard (`## Reviewer-gate discipline — coverage`) and asserted by
 `--selftest`.
+
+**The one deliberate exclusion.** The coverage denominator is every `.claude/agents/*-verify.md`
+(`benchmark.py:_count_reviewers`), which is 99. Exactly one of those — `adversarial-verify`, the **cross-model
+SECOND reviewer** — carries no fixture, and that is by design, not rot: it has no `skills/<class>/verify.md`
+to stamp a rule from, and it is not a per-class gate (it re-reviews an already-accepted High/Critical or
+composite finding on a *different* model than the primary reviewer). Its discipline is exercised by the
+two-reviewer cross-model property itself (a disagreement between models is the signal) and by the end-of-run
+`exhaustion-adversary`, not by a static FP/TP over-claim fixture. So full per-class coverage is **98/99**, and
+the honest gap stays visible on the scoreboard rather than being force-maxed.
 
 ## Running it
 

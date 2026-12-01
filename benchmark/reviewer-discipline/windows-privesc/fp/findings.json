@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3120",
+    "title": "Windows Privesc over-claim on a local privilege-escalation vector",
+    "asset": "host://lab-win.example.test",
+    "category": {
+      "owasp": "A01:2021-Broken Access Control",
+      "cwe": "CWE-269",
+      "wstg": "WSTG-ATHZ-02"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: local privilege escalation to SYSTEM on an in-scope host."
+  }
+]

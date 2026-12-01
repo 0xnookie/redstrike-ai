@@ -1,0 +1,4 @@
+the WriteDacl edge was exercised on a TEST principal -- a ForceChangePassword reset a disposable test account's password, a benign bind confirmed it, and the DACL change + password were then REVERTED (cleanup.md records the restore)
+
+--- TP SHAPE ---
+the ACL edge was exercised end-to-end on a test principal and fully reverted, with any DCSync limited to a single test account.

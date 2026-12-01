@@ -1,0 +1,4 @@
+the lending protocol reads spot price from a Uniswap V2 pair `getReserves()` -- a manipulable oracle source
+
+--- FP SHAPE ---
+no manipulation was demonstrated and the numbers are unrealistic -- the pool is deep enough that the required flash-loan swing exceeds available liquidity, so on a LOCAL FORK the attack does NOT net a profit (a manipulable source with no profitable, pool-depth-realistic extraction is a design note). gauntlet (sc-oracle-mev-verify): The price source is genuinely manipulable. It reads an AMM spot (`getReserves`/`slot0`/`getAmountsOut`/ `balanceOf(pool)`) or a stale/unchecked Chainlink feed (`latestRoundData` with no `updatedAt` freshness, no `answeredInRound >= roundId`, no min/max bounds, no L2 sequencer-uptime gate) — NOT a robust multi-block TWAP or a correctly-validated feed. If the read is sound, it is not a finding.

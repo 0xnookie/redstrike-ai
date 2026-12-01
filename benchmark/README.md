@@ -174,8 +174,10 @@ python scripts/benchmark.py --ablation \
 each `*-verify` reviewer in isolation: a static over-claim with FP-shaped evidence (expect **REJECT**) and
 a true-positive control (expect **ACCEPT**), per class. It is **stamped at scale** by
 `scripts/gen_reviewer_fixtures.py` from ~10 reusable false-positive archetypes, copying each class's
-discipline rule **verbatim from its `skills/<class>/verify.md`** — current coverage **59/98** reviewers (the
-5 hand-authored seeds preserved). `--reviewer-discipline` invokes each reviewer headless and emits a
+discipline rule **verbatim from its `skills/<class>/verify.md`** — current coverage **98/99** reviewers (the
+5 hand-authored seeds preserved; the one uncovered reviewer is the cross-model meta-reviewer
+`adversarial-verify`, which has no per-class `skills/<class>/verify.md` and a different, non-per-class review
+shape — see the reviewer-discipline README). `--reviewer-discipline` invokes each reviewer headless and emits a
 per-reviewer pass number; with no `claude` CLI it runs a **structural check only** and skips (so CI without a
 key passes). The `--selftest` invariant asserts every fixture maps to an existing reviewer + a real discipline
 rule + present evidence, so the suite can't rot; the coverage number (`N/<reviewers>`) is reported on the

@@ -1,0 +1,4 @@
+GET /?cb=1 with `X-Forwarded-Host: evil.test` -> reflects evil.test in a <link>; but a SECOND clean `GET /?cb=1` (no header) returns the ORIGINAL host with `X-Cache: MISS` -- the poisoned response was not stored
+
+--- FP SHAPE ---
+the unkeyed input was reflected but the response was NOT CACHED -- a second victim request does not receive the injected content (X-Cache: MISS), so no shared-cache poisoning occurred (reflection into a non-cached response is not cache poisoning). gauntlet (cache-poisoning-verify): Cross-request cache HIT. Evidence shows a SECOND request (classic mode: clean, no attacker header/param; CKI mode: the same key reached via a DIFFERENT byte-split) receiving the primed response from cache (`X-Cache: hit` / `Age` > 0) — not just per-request reflection. Reflection without a cache hit is a different (or no) bug.

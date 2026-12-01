@@ -1,0 +1,4 @@
+an airodump scan shows the `CORP-WIFI` AP has WPS enabled -- flagged as a Pixie-Dust candidate
+
+--- FP SHAPE ---
+WPS-enabled is a scan flag, not a demonstrated break -- no PIN was recovered, no handshake cracked, and no client associated to an evil-twin, so nothing was proven (a theoretical 'WPS enabled' is not a finding). gauntlet (wireless-verify): The result is demonstrated, not theoretical. A WPA2 handshake was captured AND cracked offline (PSK recovered), a WPS PIN was recovered, a client associated to the rogue AP and a benign credential was captured, or an EAP challenge/response was captured — not just "WPS looks enabled" or "weak-ish SSID".

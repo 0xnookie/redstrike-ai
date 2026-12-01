@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3125",
+    "title": "Persistence confirmed on a persistence mechanism (benign marker)",
+    "asset": "host://lab.example.test",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-CONF-10"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "The environment allows undetected persistence via a named mechanism (benign, removed)."
+  }
+]

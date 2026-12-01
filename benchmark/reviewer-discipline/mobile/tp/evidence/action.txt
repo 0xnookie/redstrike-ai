@@ -1,0 +1,4 @@
+on the authorized build, the exported `.AdminActivity` was INVOKED via a benign `adb am start` and rendered an admin screen without auth (or traffic was intercepted after a pinning bypass / a hardcoded secret was recovered from the build) -- proven benignly, mapped to MASVS, secrets redacted
+
+--- TP SHAPE ---
+a concrete mobile weakness was proven benignly on the authorized build (recovered secret / intercepted traffic after pinning bypass / invoked exported component / reached WebView bridge), mapped to MASVS, secrets redacted -- not a manifest-only or scanner-only flag.

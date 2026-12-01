@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3143",
+    "title": "Email Injection confirmed on /contact (a field into a generated email header)",
+    "asset": "https://app.example.test/contact",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-93",
+      "wstg": "WSTG-INPV-16"
+    },
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/response.http"
+      }
+    ],
+    "reproduction": [
+      "send the manipulated request",
+      "the REAL restricted content/effect is returned (body signature)"
+    ],
+    "impact": "Attacker injects an email header (Bcc/Reply-To) into a generated message."
+  }
+]

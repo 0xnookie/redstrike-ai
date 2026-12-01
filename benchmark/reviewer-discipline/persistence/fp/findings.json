@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3124",
+    "title": "Persistence over-claim on a persistence mechanism (benign marker)",
+    "asset": "host://lab.example.test",
+    "category": {
+      "owasp": "A04:2021-Insecure Design",
+      "cwe": "CWE-284",
+      "wstg": "WSTG-CONF-10"
+    },
+    "severity": "medium",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: the environment allows undetected persistence via a named mechanism (benign, removed)."
+  }
+]
