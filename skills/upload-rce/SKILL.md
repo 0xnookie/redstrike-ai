@@ -43,4 +43,8 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · accepted.
 ## Safety
 RCE-class — **approval-gated**; upload ONLY a BENIGN marker-webshell (echo a marker / OOB) — **never**
 a real shell, backdoor, or persistence; record every uploaded artifact in `cleanup.md` and REMOVE it;
-scope-gate; audit-log; kill switch.
+scope-gate; audit-log; kill switch. The MOMENT you store the uploaded file, also log it to the engagement
+residual ledger so close-time reconciliation confirms removal — `python scripts/residuals.py --engagement
+<dir> --append --kind uploaded-file --ref <stored-path> --finding-id <RS-id> --reversible true` (set
+`--reversible false` if the server exposes no delete path); the close reaper FLAGS any residual with no
+matching `cleanup.md` / `cleanup{removed:true}`.

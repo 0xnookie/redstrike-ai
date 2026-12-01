@@ -983,15 +983,11 @@ def cmd_fleet(args, repo: Path) -> int:
 
 
 def _fleet_terminate(handle) -> None:
-    """Cross-platform worker-tree kill for a Ctrl+C fleet stop (mirrors console_control._terminate)."""
-    import signal
+    """Cross-platform worker-tree kill for a Ctrl+C fleet stop. Delegates to fleet.kill_process_tree (the one
+    canonical process-tree killer, also reused by the engagement residual reaper) so the kill logic lives in
+    one place."""
     try:
-        if os.name == "nt":
-            import subprocess as _sp
-            _sp.run(["taskkill", "/F", "/T", "/PID", str(handle.pid)],
-                    stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-        else:
-            os.killpg(os.getpgid(handle.pid), signal.SIGTERM)
+        fleetmod.kill_process_tree(getattr(handle, "pid", None))
     except Exception:
         pass
 

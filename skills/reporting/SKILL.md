@@ -252,6 +252,12 @@ the attack surface that was NOT fully tested, so a reader never mistakes a gap f
   against it could not be exercised, so a clean result there is **"not assessed / inconclusive,"** not "no issues."
 - **open-proof-gaps** — every finding a reviewer closed `rejected` with `rejection_class: open-proof-gap`
   (real-looking, undemonstrable here): listed as a known gap, never silently dropped (`counterevidence.md`).
+- **`runtime/residuals_summary.json`** (the close-time artifact-residual reaper, T2.5) — every test artifact
+  left on the target with NO cleanup confirmation (`reconciliation.uncleaned[]`), and especially the
+  NON-reversible ones (`reconciliation.flagged[]` — a write the target has no delete path for, e.g. an
+  un-deletable test comment): disclose each so the client can remove it manually. The ready-made
+  `residuals_appendix.md` renders this table; fold it in rather than re-deriving. An un-reverted residual is a
+  FLAGGED disclosure, never a silent omission.
 
 Render it as a table (Surface / category · Status · Reason · "absence ≠ assurance" note) led by the one-line
 caveat: **absence of a finding on an untested, blocked, or inconclusive surface is NOT proof that it is secure —
