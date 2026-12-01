@@ -48,7 +48,35 @@ def hook_script() -> Path:
     return Path(scope_gate.__file__).resolve()
 
 
-def _seed_coverage_ledger(engagement_dir: Path, repo_root: Path, python_exe: str) -> None:
+def _scope_enablements(scope: dict) -> str | None:
+    """Resolve the operator-declared enablement set for the coverage gate from the engagement scope.
+
+    Returns the CSV to hand `coverage.py --plan --enablements` (which turns the gate ON), or None when the
+    engagement declares NO enablement state — in which case the gate stays OFF (recall-safe: every class is
+    still attempted, byte-identical to before). This is the OPT-IN seam for autonomous runs: declaring an
+    `enablements:` block in scope.yaml makes the gate reflect reality (a class needing a capability not
+    available here is honestly marked blocked:needs-enablement, surface preserved), while an engagement that
+    doesn't opt in is unchanged. `oob` is also implied from a configured `oob.collaborator`, so the operator
+    need not restate it. The return may be the empty string (declared, but nothing available yet) — that
+    still turns the gate ON (every enablement-requiring class is honestly gated). Pure."""
+    en = scope.get("enablements")
+    if not isinstance(en, dict) or not en:
+        return None  # not declared -> gate OFF (recall-safe, unchanged)
+    oob_set = bool(str((scope.get("oob") or {}).get("collaborator", "")).strip())
+    avail = []
+    if en.get("identity_b"):
+        avail.append("identity-B")
+    if en.get("oob") or oob_set:
+        avail.append("oob")
+    if en.get("browser"):
+        avail.append("browser")
+    if en.get("held_probe"):
+        avail.append("held-probe")
+    return ",".join(avail)
+
+
+def _seed_coverage_ledger(engagement_dir: Path, repo_root: Path, python_exe: str,
+                          *, enablements: str | None = None) -> None:
     """Create a baseline coverage_ledger.json if absent (best-effort, never fatal).
 
     `coverage.py --plan` with no recon signals attempts every in-scope category (the
@@ -56,14 +84,22 @@ def _seed_coverage_ledger(engagement_dir: Path, repo_root: Path, python_exe: str
     from the start instead of depending on the orchestrator to remember to create a ledger.
     The orchestrator re-plans it with recon signals + the real phases and marks entries as it
     runs; `redstrike verify` validates it at close. Skipped when the ledger already exists
-    (don't clobber a refined one) or coverage.py isn't present."""
+    (don't clobber a refined one) or coverage.py isn't present.
+
+    `enablements` is the opt-in enablement declaration resolved from scope (`_scope_enablements`): when not
+    None it is auto-passed as `--enablements`, turning the gate ON so an enablement-gated class is honestly
+    blocked:needs-enablement rather than a shallow false-clean. None (the default / an engagement that did
+    not declare one) omits the flag entirely → gate OFF, recall-safe, byte-identical to before."""
     ledger = engagement_dir / "coverage_ledger.json"
     script = repo_root / "scripts" / "coverage.py"
     if ledger.is_file() or not script.is_file():
         return
+    cmd = [python_exe, str(script), "--plan", "--engagement", str(engagement_dir)]
+    if enablements is not None:
+        cmd += ["--enablements", enablements]
     try:
         subprocess.run(
-            [python_exe, str(script), "--plan", "--engagement", str(engagement_dir)],
+            cmd,
             cwd=str(repo_root), check=False,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
         )
@@ -130,8 +166,9 @@ def prepare_runtime(
     scope_sha256 = auditmod.scope_fingerprint(scope_yaml)
     scope_integrity_warning = _verify_scope_integrity(engagement_dir, scope_sha256)
 
-    # Track category coverage from the start (deterministic routing, not model discretion).
-    _seed_coverage_ledger(engagement_dir, repo_root, python_exe)
+    # Track category coverage from the start (deterministic routing, not model discretion). The enablement
+    # gate is auto-passed from the engagement's declared scope (opt-in): absent => gate OFF, recall-safe.
+    _seed_coverage_ledger(engagement_dir, repo_root, python_exe, enablements=_scope_enablements(proj))
     # Seed the engagement notebook so the console's Notebook view (RoE + test accounts) populates even
     # before recon; the orchestrator enriches it post-recon. Idempotent — notebook.py merges, never clobbers.
     _seed_notebook(engagement_dir, repo_root, python_exe)

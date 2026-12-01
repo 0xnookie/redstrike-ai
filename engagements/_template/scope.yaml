@@ -47,6 +47,21 @@ rules:
 oob:                                   # out-of-band interaction host for blind/callback payloads
   collaborator: "<interactsh/collaborator host>"
 
+enablements:                           # OPTIONAL, opt-in. The operator-declared capabilities available this
+                                       # engagement. ABSENT (delete this block) => the coverage enablement
+                                       # gate stays OFF — every class is still attempted (recall-safe,
+                                       # byte-identical to an engagement that never declared it). PRESENT =>
+                                       # the launcher auto-passes it to `coverage.py --plan --enablements`,
+                                       # so a class that REQUIRES a capability NOT available here is honestly
+                                       # marked blocked:needs-enablement (surface preserved, re-drivable the
+                                       # moment it lands) instead of a shallow false-clean. List only what you
+                                       # actually have; `oob` is implied when oob.collaborator is set above.
+  identity_b: false                    # a 2nd / elevated test identity (account B) -> cross-user authz
+                                       #   (idor / privesc / bola-bfla / mass-assignment)
+  oob: false                           # an OOB / collaborator endpoint -> blind ssrf / xss / xxe / sqli
+  browser: false                       # a real browser -> stored-xss / state-changing / business-logic proofs
+  held_probe: false                    # held-probe authorization -> approval-gated exploitation / post-ex probes
+
 notes: >
   Keep written authorization on file before the window opens. Any finding whose
   asset is not matched by in_scope (and not excluded by out_of_scope) must be

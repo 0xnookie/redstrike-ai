@@ -79,6 +79,21 @@ def build_projection(scope_yaml: dict) -> dict:
     mission = scope_yaml.get("mission")
     if mission:
         proj["mission"] = str(mission)
+    # Enablement declaration (optional, opt-in): the operator-declared capabilities available THIS
+    # engagement (a 2nd/elevated identity, an OOB endpoint, a real browser, held-probe authorization).
+    # ABSENT => the coverage enablement gate stays OFF (recall-safe: every class is still attempted,
+    # byte-identical to before). PRESENT => the launcher auto-passes it to `coverage.py --plan
+    # --enablements`, so a class that REQUIRES a capability not available here is honestly marked
+    # blocked:needs-enablement (surface preserved, re-drivable the moment it lands) instead of a shallow
+    # false-clean. Emitted only when declared, so a run that doesn't opt in is unchanged.
+    en = scope_yaml.get("enablements")
+    if isinstance(en, dict) and en:
+        proj["enablements"] = {
+            "identity_b": bool(en.get("identity_b")),
+            "oob": bool(en.get("oob")),
+            "browser": bool(en.get("browser")),
+            "held_probe": bool(en.get("held_probe")),
+        }
     # White-box source audit: carry the `source:` block into the runtime projection so the engine
     # (and the console's served scope.json) sees the source grant. Keyed `source_repo` so it never
     # collides with the existing `source: "scope.yaml"` provenance string above.
