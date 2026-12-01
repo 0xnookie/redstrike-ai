@@ -783,6 +783,9 @@ def cmd_approve(args, repo: Path) -> int:
     print(ui.rule("pending deferrals (autonomous)"))
     for p in pending:
         print(f"  {ui.style(p['fingerprint'][:12], ui.YELLOW)}  {p.get('summary', '')[:100]}")
+        warn = approvalsmod.warning_line(p)
+        if warn:
+            print(ui.warn(warn))
     if args.list:
         return 0
 
@@ -795,6 +798,9 @@ def cmd_approve(args, repo: Path) -> int:
     elif sys.stdin.isatty():
         print()
         for p in pending:
+            warn = approvalsmod.warning_line(p)
+            if warn:
+                print(ui.warn(warn))
             ans = _ask(f"  approve [{p['fingerprint'][:12]}] {p.get('summary', '')[:70]} ? [y/N] ").lower()
             if ans in ("y", "yes"):
                 chosen.add(p["fingerprint"])
