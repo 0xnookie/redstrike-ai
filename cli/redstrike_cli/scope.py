@@ -114,6 +114,29 @@ def build_projection(scope_yaml: dict) -> dict:
             "commit": str(src.get("commit", "")),
             "branch": str(src.get("branch", "")),
         }
+    # Engagement OBJECTIVES (optional, opt-in): the client's STATED questions this assessment must answer
+    # ("is customer PII reachable?", "can an unauth user take over an account?"). A completion axis ORTHOGONAL
+    # to vuln-class coverage — redstrike can run every class, clear the coverage ledger, and still never
+    # answer the stated question. Each objective is {id, question, maps_to?}; the completion gate requires
+    # each to be answered (a mapped accepted finding OR a receipt-backed negative) or raises an open-proof-gap.
+    # SACRED: objectives are ADDITIVE ASSERTS ONLY — they can only ADD an open-proof-gap, never narrow the
+    # hunt, skip a class, or lower the recall floor. Emitted ONLY when declared (mirrors mission /
+    # require_confinement), so a pentest without objectives is byte-identical to before.
+    objectives = scope_yaml.get("objectives")
+    if isinstance(objectives, list) and objectives:
+        proj_objs = []
+        for o in objectives:
+            if not isinstance(o, dict):
+                continue
+            oid = str(o.get("id", "")).strip()
+            if not oid:
+                continue
+            entry = {"id": oid, "question": str(o.get("question", ""))}
+            if o.get("maps_to"):
+                entry["maps_to"] = _strlist(o.get("maps_to"))
+            proj_objs.append(entry)
+        if proj_objs:
+            proj["objectives"] = proj_objs
     return proj
 
 

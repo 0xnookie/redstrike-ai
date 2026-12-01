@@ -408,6 +408,234 @@ def recon_depth_gaps(hosts_live, recon_depth, identities=None) -> list:
     return gaps
 
 
+# --- OBJECTIVES / acceptance-criteria AXIS (T2.1) — the completion axis ORTHOGONAL to class-coverage ----- #
+# coverage.py proves every vuln CLASS was accounted for; the recall gaps above prove an accounted-for clear is
+# trustworthy. NEITHER answers the question the client actually asked ("is customer PII reachable?", "can an
+# unauth user take over an account?"): redstrike can run every class, clear coverage, and still never answer
+# it. scope.yaml's OPTIONAL `objectives:` list declares those stated questions; these PURE helpers decide
+# whether each is ANSWERED (a mapped accepted finding or a receipt-backed reviewer answer) and emit an
+# `objective-unresolved` recall gap for each that is not. This is the deterministic engine; the HARD gate is
+# verify_completion._objectives_check (which reuses these helpers, exactly as the recon-depth gate reuses
+# recon_depth_gaps). ADDITIVE ONLY: an objective can only ADD a gap — never remove a class or lower the floor.
+def objective_match_tokens(finding) -> set:
+    """Lower-cased match tokens for a finding: its id, its category owasp/cwe/wstg/class, and its producing
+    skill — the set a declared objective's `maps_to` is compared against. Pure."""
+    toks = set()
+    if not isinstance(finding, dict):
+        return toks
+    for v in (finding.get("id"), finding.get("_rs_source_skill")):
+        if v and str(v).strip():
+            toks.add(str(v).strip().lower())
+    cat = finding.get("category")
+    if isinstance(cat, dict):
+        for key in ("owasp", "cwe", "wstg", "class", "category"):
+            v = cat.get(key)
+            if v and str(v).strip():
+                toks.add(str(v).strip().lower())
+    elif cat and str(cat).strip():
+        toks.add(str(cat).strip().lower())
+    return toks
+
+
+def objective_refs(finding) -> set:
+    """The objective id(s) a finding explicitly cites via `objective_ref` (a str or a list), lower-cased. Pure."""
+    if not isinstance(finding, dict):
+        return set()
+    raw = finding.get("objective_ref")
+    if raw is None:
+        return set()
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    return {str(r).strip().lower() for r in items if str(r).strip()}
+
+
+def objective_resolved_by_findings(objective, accepted_findings) -> bool:
+    """True iff a declared objective is ANSWERED by one of the ACCEPTED (reportable) findings — the finding
+    cites it via `objective_ref`, OR the objective's `maps_to` matches the finding's id/class/category tokens.
+    Pure (the caller decides which findings are accepted). `accepted_findings` must already be filtered to
+    reportable findings."""
+    if not isinstance(objective, dict):
+        return False
+    oid = str(objective.get("id") or "").strip().lower()
+    maps_to = {str(t).strip().lower() for t in (objective.get("maps_to") or []) if str(t).strip()}
+    if not oid and not maps_to:
+        return False
+    for f in (accepted_findings or []):
+        if oid and oid in objective_refs(f):
+            return True
+        if maps_to and (maps_to & objective_match_tokens(f)):
+            return True
+    return False
+
+
+def objective_gaps(objectives, resolved_ids) -> list:
+    """PURE emitter: a declared engagement objective whose id is NOT in `resolved_ids` is an
+    `objective-unresolved` recall gap (high) — the client's stated question was never answered. `resolved_ids`
+    = objective ids answered by a mapped accepted finding OR a receipt-backed reviewer answer (the caller
+    computes it). Unit-testable with no I/O."""
+    resolved = {str(x).strip() for x in (resolved_ids or ()) if str(x).strip()}
+    out = []
+    for o in (objectives or []):
+        if not isinstance(o, dict):
+            continue
+        oid = str(o.get("id") or "").strip()
+        if not oid or oid in resolved:
+            continue
+        q = str(o.get("question") or "").strip()
+        out.append({"category": "objectives", "type": "objective-unresolved", "severity": "high",
+                    "detail": (f"engagement objective {oid}" + (f" ({q})" if q else "")
+                               + " is UNRESOLVED — no accepted finding is mapped to it and no receipt-backed "
+                               "reviewer answer was recorded; the client's stated question was never answered"),
+                    "suggested_action": ("answer it with a mapped accepted finding (a finding `objective_ref`, "
+                               "or this objective's `maps_to`), or record a receipt-backed answer "
+                               "(reviews/objective_answers.json)")})
+    return out
+
+
+def _load_objectives(eng: Path) -> list:
+    """The engagement's declared objectives [{id, question?, maps_to?}, ...] from the generated
+    runtime/scope.json (written by scope.build_projection). [] when none are declared / the file is absent —
+    the objectives axis then no-ops (byte-identical to before). Best-effort + stdlib-only."""
+    sj = eng / "runtime" / "scope.json"
+    if not sj.is_file():
+        return []
+    try:
+        d = json.loads(sj.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return []
+    objs = d.get("objectives") if isinstance(d, dict) else None
+    if not isinstance(objs, list):
+        return []
+    return [o for o in objs if isinstance(o, dict) and str(o.get("id") or "").strip()]
+
+
+def _objective_answered_ids(eng: Path) -> set:
+    """Objective ids with a RECEIPT-BACKED reviewer answer in reviews/objective_answers.json (the honest
+    NEGATIVE close). Dict `{"<id>": {...}}` or list `[{"id":...}]` shape. Receipt-backed = a non-empty
+    `receipt` string OR an `evidence_ref`/`ref` resolving to a real non-empty file under the engagement. A
+    bare assertion (no receipt, no resolving evidence) is NOT an answer. Best-effort."""
+    p = eng / "reviews" / "objective_answers.json"
+    if not p.is_file():
+        return set()
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return set()
+    entries = []
+    if isinstance(d, dict):
+        for k, v in d.items():
+            if isinstance(v, dict):
+                entries.append({**v, "id": v.get("id", k)})
+    elif isinstance(d, list):
+        entries.extend(e for e in d if isinstance(e, dict))
+    out = set()
+    for e in entries:
+        oid = str(e.get("id") or "").strip()
+        if oid and _answer_receipt_backed(e, eng):
+            out.add(oid)
+    return out
+
+
+def _answer_receipt_backed(entry: dict, eng: Path) -> bool:
+    """True iff an objective answer is RECEIPT-BACKED: a non-empty `receipt` string (an audit receipt id /
+    operator-captured attestation), OR an `evidence_ref`/`ref` resolving to a real non-empty file under the
+    engagement dir. Never a bare assertion."""
+    if not isinstance(entry, dict):
+        return False
+    if str(entry.get("receipt") or "").strip():
+        return True
+    ref = str(entry.get("evidence_ref") or entry.get("ref") or "").strip()
+    if not ref:
+        return False
+    try:
+        p = eng / ref
+        return p.is_file() and p.stat().st_size > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _accepted_findings(eng: Path) -> list:
+    """Reportable (effective verdict accepted/blocked) findings across the layouts, best-effort — the set a
+    mapped objective is answered by. Reads the id-keyed reviewer verdict FILE `reviews/<id>.verdict.json`
+    (authoritative), else the inline `review.verdict`, else derives from `status` (verified->accepted).
+    Stdlib-only; a missing/unreadable finding set yields []."""
+    out = []
+    for f in _load_all_findings(eng):
+        if not isinstance(f, dict):
+            continue
+        if _effective_verdict(eng, f) in ("accepted", "blocked"):
+            out.append(f)
+    return out
+
+
+def _load_all_findings(eng: Path) -> list:
+    """Findings across the layouts the framework produces (root findings.json, else the union of per-skill
+    */findings.json, else report/findings_consolidated.json). Best-effort; [] on absence/parse failure."""
+    def _arr(path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:  # noqa: BLE001
+            return None
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            return list(data.get("findings") or []) + list(data.get("attack_chains") or [])
+        return None
+    root = eng / "findings.json"
+    if root.is_file():
+        return _arr(root) or []
+    per = sorted(eng.glob("*/findings.json"))
+    if per:
+        out = []
+        for p in per:
+            arr = _arr(p) or []
+            for f in arr:
+                if isinstance(f, dict):
+                    f.setdefault("_rs_source_skill", p.parent.name)
+            out.extend(arr)
+        return out
+    cons = eng / "report" / "findings_consolidated.json"
+    if cons.is_file():
+        return _arr(cons) or []
+    return []
+
+
+def _effective_verdict(eng: Path, f: dict) -> str:
+    """The finding's effective reviewer verdict, best-effort: the id-keyed verdict FILE wins over the inline
+    `review{}` block; `status` derives one when neither carries it (verified->accepted, rejected->rejected)."""
+    fid = f.get("id")
+    if fid:
+        for vp in [eng / "reviews" / f"{fid}.verdict.json"] + sorted(eng.glob(f"*/reviews/{fid}.verdict.json")):
+            if vp.is_file():
+                try:
+                    vd = json.loads(vp.read_text(encoding="utf-8")) or {}
+                except Exception:  # noqa: BLE001
+                    continue
+                if vd.get("verdict"):
+                    return str(vd.get("verdict"))
+    inline = f.get("review") or {}
+    if isinstance(inline, dict) and inline.get("verdict"):
+        return str(inline.get("verdict"))
+    st = f.get("status")
+    return "accepted" if st == "verified" else "rejected" if st == "rejected" else ""
+
+
+def _objective_gaps_for_engagement(eng: Path) -> list:
+    """Read the engagement's objectives + receipt-backed answers + accepted findings, compute the resolved
+    ids, and emit the `objective-unresolved` gaps. Best-effort — a read hiccup yields [] (the fold is additive
+    and must never take the recall audit down)."""
+    objectives = _load_objectives(eng)
+    if not objectives:
+        return []
+    answered = _objective_answered_ids(eng)
+    accepted = _accepted_findings(eng)
+    resolved = set(answered)
+    for o in objectives:
+        oid = str(o.get("id") or "").strip()
+        if oid and oid not in resolved and objective_resolved_by_findings(o, accepted):
+            resolved.add(oid)
+    return objective_gaps(objectives, resolved)
+
+
 def _identities(eng: Path) -> list:
     """Available test-identity labels for this engagement (best-effort; missing = []). Non-empty => the
     authed-surface rungs become required per host in recon_depth_gaps. Reads the authz-context / api-context
@@ -556,6 +784,21 @@ def load_and_audit(eng: Path) -> dict:
         res["summary"]["high"] += sum(1 for g in rdg if g["severity"] == "high")
         from collections import Counter as _C
         for _t, _n in _C(g["type"] for g in rdg).items():
+            res["summary"].setdefault("by_type", {})[_t] = _n
+    # fold in the OBJECTIVES axis (T2.1 — the completion axis orthogonal to class-coverage): a declared
+    # engagement objective (the client's stated question) answered by no accepted finding and no receipt-backed
+    # reviewer answer is a high recall gap. Best-effort + additive, exactly like the recon-depth fold above;
+    # the HARD gate lives in verify_completion._objectives_check, so these stay the recall ALTITUDE surface.
+    try:
+        ogaps = _objective_gaps_for_engagement(eng)
+    except Exception:  # noqa: BLE001 — an objectives read must never take the recall audit down
+        ogaps = []
+    if ogaps:
+        res["gaps"] = ogaps + res["gaps"]
+        res["summary"]["total"] += len(ogaps)
+        res["summary"]["high"] += sum(1 for g in ogaps if g["severity"] == "high")
+        from collections import Counter as _C2
+        for _t, _n in _C2(g["type"] for g in ogaps).items():
             res["summary"].setdefault("by_type", {})[_t] = _n
     # fold in the MEASURED evidence-sufficiency numbers (the "no measured numbers" roadmap gap): aggregate
     # every finding's evidence_score so the recall dump emits how well the findings are actually proven, not
@@ -843,6 +1086,35 @@ def selftest() -> None:
     g_none = recon_depth_gaps(["app.example.com"], {"hosts": []}, identities=["low-user"])
     assert len(g_none) == 1 and g_none[0]["type"] == "recon-depth-incomplete"
     assert "authenticated_crawl" in g_none[0]["suggested_action"], g_none
+
+    # 11) OBJECTIVES axis (T2.1): a declared objective answered by no mapped accepted finding and no
+    #     receipt-backed answer is an objective-unresolved gap; a mapped accepted finding / a receipt-backed
+    #     id in resolved_ids clears it. PURE (resolution inputs injected).
+    objs = [{"id": "OBJ-1", "question": "unauth account takeover?", "maps_to": ["idor", "auth-bypass"]},
+            {"id": "OBJ-2", "question": "PII reachable?"}]
+    # nothing resolved -> both unresolved, high.
+    g = objective_gaps(objs, set())
+    assert len(g) == 2 and all(x["type"] == "objective-unresolved" and x["severity"] == "high" for x in g), g
+    assert g[0]["category"] == "objectives"
+    # a resolved id is cleared -> only OBJ-2 remains.
+    g1 = objective_gaps(objs, {"OBJ-1"})
+    assert len(g1) == 1 and "OBJ-2" in g1[0]["detail"], g1
+    assert len(objective_gaps(objs, {"OBJ-1", "OBJ-2"})) == 0
+    # maps_to matches an accepted finding's class token (producing skill) -> resolved-by-finding.
+    acc = [{"id": "RS-2026-010", "_rs_source_skill": "idor",
+            "category": {"cwe": "CWE-639"}}]
+    assert objective_resolved_by_findings(objs[0], acc) is True
+    # a finding objective_ref cites the objective directly -> resolved (even without maps_to).
+    acc2 = [{"id": "RS-2026-011", "objective_ref": ["OBJ-2"], "category": {"owasp": "A01"}}]
+    assert objective_resolved_by_findings(objs[1], acc2) is True
+    # no maps_to and no objective_ref match -> not resolved.
+    assert objective_resolved_by_findings(objs[1], acc) is False
+    # objective_ref accepts a bare string too.
+    assert objective_resolved_by_findings({"id": "OBJ-9"}, [{"objective_ref": "OBJ-9"}]) is True
+    # maps_to matches a category CWE token.
+    assert objective_resolved_by_findings({"id": "O", "maps_to": ["CWE-639"]}, acc) is True
+    # no objectives -> no gaps (byte-identical to before).
+    assert objective_gaps([], set()) == []
 
     print("recall_audit selftest: OK")
 

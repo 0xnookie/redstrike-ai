@@ -2309,6 +2309,124 @@ def _deliverable_consistency_errors(eng: Path, findings: list) -> list:
     return errs
 
 
+# --- OBJECTIVES / acceptance-criteria AXIS HARD gate (T2.1) — orthogonal to class-coverage ------------- #
+# redstrike gates vuln-CLASS coverage (coverage_ledger) + hunts false negatives (recall-audit), but scope.yaml
+# can also declare the client's STATED questions ("is customer PII reachable?", "can an unauth user take over
+# an account?") as `objectives:`. An engagement can run every class, clear coverage, and still never answer
+# one — the gap no class-coverage gate can see. This gate asserts each declared objective is ANSWERED: EITHER
+# a mapped ACCEPTED (reportable) finding (a finding `objective_ref`, or the objective's `maps_to` matching an
+# accepted finding's id/class/category) OR a reviewer-recorded RECEIPT-BACKED answer in
+# reviews/objective_answers.json (the honest NEGATIVE close, "proved NOT reachable"). An unanswered objective
+# is an OPEN-PROOF-GAP: warn while hunting, HARD once the gates arm (the recall-audit / independent-evidence
+# escalation shape). Reuses the recall_audit engine (objective_resolved_by_findings / objective_gaps), exactly
+# as _recon_depth_errors reuses recall_audit.recon_depth_gaps, so the HARD gate and the recall altitude stay
+# ONE implementation.
+#
+# SACRED: objectives are ADDITIVE ASSERTS ONLY — this gate can only ADD an open-proof-gap; it NEVER narrows
+# the hunt, skips a class, or lowers the deterministic recall floor. No `objectives` block => ([], []),
+# byte-identical to before (an engagement with no objectives is completely unaffected).
+def _scope_objectives(eng: Path) -> list:
+    """The engagement's declared objectives [{id, question?, maps_to?}, ...] — the client's stated questions.
+    Prefers the generated runtime/scope.json `objectives` (scope.build_projection), and falls back to a stdlib
+    parse of the `objectives:` list in scope.yaml so a hand-authored engagement with no runtime projection is
+    still covered (mirrors _scope_is_source). [] when none are declared — the gate then no-ops."""
+    sj = eng / "runtime" / "scope.json"
+    if sj.is_file():
+        try:
+            d = json.loads(sj.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 — a half-written projection must never crash the gate
+            d = None
+        if isinstance(d, dict) and isinstance(d.get("objectives"), list):
+            out = [o for o in d["objectives"] if isinstance(o, dict) and str(o.get("id") or "").strip()]
+            if out:
+                return out
+    return _parse_scope_objectives_yaml(_scope_text(eng))
+
+
+def _parse_inline_yaml_list(v: str) -> list:
+    """Parse an inline YAML flow list `[a, b, c]` (or a bare comma list) to [str, ...]. [] when empty."""
+    v = v.strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1]
+    return [t.strip().strip('"').strip("'") for t in v.split(",") if t.strip()]
+
+
+def _parse_scope_objectives_yaml(text: str) -> list:
+    """Best-effort stdlib parse of a top-level `objectives:` YAML list (verify_completion is PyYAML-free, like
+    _scope_program). Each item is a `- id: ...` mapping with optional `question:` and inline `maps_to: [a,b]`.
+    Tolerant: an item with no id is dropped; a block-list `maps_to` (rare in a hand-authored scope that has no
+    runtime projection) degrades to no maps_to. Returns [{id, question?, maps_to?}, ...]."""
+    out, cur = [], None
+    in_block = False
+    for raw in text.splitlines():
+        if re.match(r"^objectives\s*:\s*(#.*)?$", raw):
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if not raw.startswith((" ", "\t")):
+            break  # a column-0 line ends the block
+        stripped = raw.strip()
+        if stripped.startswith("-"):
+            if isinstance(cur, dict) and cur.get("id"):
+                out.append(cur)
+            cur = {}
+            stripped = stripped[1:].strip()
+            if not stripped:
+                continue
+        if cur is None:
+            continue
+        m = re.match(r"^([A-Za-z0-9_]+)\s*:\s*(.*)$", stripped)
+        if not m:
+            continue
+        k, v = m.group(1), m.group(2).split("#", 1)[0].strip()
+        if k == "maps_to":
+            cur[k] = _parse_inline_yaml_list(v)
+        elif k in ("id", "question"):
+            cur[k] = v.strip().strip('"').strip("'")
+    if isinstance(cur, dict) and cur.get("id"):
+        out.append(cur)
+    return out
+
+
+def _objectives_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the objectives / acceptance-criteria gate (T2.1). ADDITIVE ASSERT ONLY:
+    no `objectives` block => ([], []). Warn while hunting, HARD once the gates arm."""
+    objectives = _scope_objectives(eng)
+    if not objectives:
+        return [], []
+    ra = _try_import_recall_audit()
+    if not ra or not hasattr(ra, "objective_gaps"):
+        return [], []  # engine unavailable → no-op (additive gate, safe to skip; mirrors _recon_depth_errors)
+    armed = _gates_armed(eng, findings)
+    # ACCEPTED (reportable) findings — the authoritative verdict-FILE resolution (_review_of), stronger than
+    # the recall engine's best-effort read; the recall-engine helper does the objective_ref/maps_to matching.
+    accepted = [f for f in findings
+                if isinstance(f, dict) and _review_of(f, eng)[0] in ("accepted", "blocked")]
+    try:
+        resolved = set(ra._objective_answered_ids(eng)) if hasattr(ra, "_objective_answered_ids") else set()
+        for o in objectives:
+            oid = str(o.get("id") or "").strip()
+            if oid and oid not in resolved and ra.objective_resolved_by_findings(o, accepted):
+                resolved.add(oid)
+        gaps = ra.objective_gaps(objectives, resolved)
+    except Exception:  # noqa: BLE001 — an objectives read must never crash the completion gate
+        return [], []
+    hard, warns = [], []
+    for g in gaps:
+        detail = str(g.get("detail", "")).strip()
+        action = str(g.get("suggested_action", "")).strip()
+        msg = detail + (f" — {action}" if action else "")
+        if armed:
+            hard.append("objectives gate (report present → every declared engagement objective must be "
+                        f"answered by a mapped accepted finding or a receipt-backed negative): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
 def validate_engagement(eng: Path, as_json: bool) -> bool:
     cvss_mod = _try_import_cvss()
     vrt_mod = _try_import_vrt()
@@ -2435,6 +2553,12 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # Deliverable-consistency gate (R4): a report/attestation must not assert a clean/hardened posture
     # while recall gaps are unadjudicated or the run was degraded/failed. HARD once a report exists.
     deliverable_errors = _deliverable_consistency_errors(eng, findings)
+    # Objectives / acceptance-criteria gate (T2.1): a completion axis ORTHOGONAL to vuln-class coverage — a
+    # declared engagement objective (the client's stated question) with no mapped accepted finding and no
+    # receipt-backed reviewer answer is an OPEN-PROOF-GAP. Warn while hunting, HARD once a report exists.
+    # Additive-assert only: no `objectives` block => no-op, byte-identical to before.
+    objective_errors, objective_warns = _objectives_check(eng, findings)
+    top_warnings.extend(objective_warns)
 
     results = []
     for f in findings:
@@ -2486,7 +2610,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not exec_prov_errors)
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
-               and (not recon_depth_errors))
+               and (not recon_depth_errors) and (not objective_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -2509,6 +2633,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "deliverable_consistency_errors": deliverable_errors,
                           "coverage_floor_errors": coverage_floor_errors,
                           "recon_depth_errors": recon_depth_errors,
+                          "objective_errors": objective_errors,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -2603,6 +2728,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "rung neither ran nor recorded a blocker):")
             for rde in recon_depth_errors:
                 print(f"  - {rde}")
+        if objective_errors:
+            print("\n✗ objectives gate FAILED (a declared engagement objective — the client's stated question "
+                  "— was never answered by a mapped accepted finding or a receipt-backed negative):")
+            for oe in objective_errors:
+                print(f"  - {oe}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -2631,6 +2761,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(deliverable_errors)} deliverable-consistency error(s), "
               f"{len(coverage_floor_errors)} coverage-floor error(s), "
               f"{len(recon_depth_errors)} recon-depth error(s), "
+              f"{len(objective_errors)} objectives error(s), "
               f"{len(all_warnings)} warning(s).")
         if failed:
             print("A failed finding is missing a required field or cites missing/empty evidence => fix before reporting.")
@@ -2706,6 +2837,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "rung(s) (dir/file brute-force · build-artifact probe · historical URLs · param-mining · "
                   "recursive mount) and declare each in content-discovery/recon_depth.json (ran+evidence, or "
                   "an explicit blocker/skip reason), before concluding.")
+        if objective_errors:
+            print("A declared engagement objective (the client's stated question) was never answered => map an "
+                  "accepted finding to it (finding.objective_ref / objective.maps_to), or record a "
+                  "receipt-backed answer in reviews/objective_answers.json (the honest negative close), before "
+                  "reporting — objectives only ADD a proof-gap, they never narrow the hunt.")
     return gate_ok
 
 

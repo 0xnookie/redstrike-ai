@@ -29,6 +29,13 @@ independent **`recall-audit` reviewer agent** (`.claude/agents/recall-audit.md`)
    - `un-reconverged` — run `python scripts/reconverge.py --validate <engagement>`: an un-converged
      re-convergence inbox (`reconvergence.md`) means surface discovered DURING the hunt (an internal host,
      a new identity, a leaked API base-url) was never routed back → a REAL-MISS to adjudicate.
+   - `objective-unresolved` — **the completion axis ORTHOGONAL to class-coverage.** When scope.yaml declares
+     `objectives:` (the client's STATED questions — "is customer PII reachable?", "can an unauth user take
+     over an account?"), a class-coverage-clean engagement can still never ANSWER one. A declared objective
+     answered by no mapped accepted finding (a finding `objective_ref`, or the objective's `maps_to`) and no
+     receipt-backed reviewer answer (`reviews/objective_answers.json`, the honest NEGATIVE close) is a HIGH
+     recall gap — the stated question went unanswered. ADDITIVE ONLY: an objective can only ADD a gap, never
+     narrow the hunt or lower the recall floor.
 2. **Adjudication** — the reviewer classifies each gap from the evidence as **REAL-MISS** /
    **JUSTIFIED-CLEAR** / **BLOCKED (open-proof-gap)**, and sanity-checks for an unconsumed recon signal.
 3. **Record** — `reviews/recall_audit.verdict.json`.
@@ -87,3 +94,8 @@ python scripts/recall_audit.py --accept <type:category> --engagement <dir> \
 - **recall-audit** is the independent reviewer that checks the first two actually happened — that an
   "accounted-for-as-clear" result is a *real* clear, not a shallow one. It is to false negatives what the
   `*-verify` gauntlet is to false positives.
+- **objectives** (`scope.yaml objectives:`) add a completion axis ORTHOGONAL to class-coverage — the client's
+  stated QUESTION, not a vuln class. `recall_audit.py` surfaces each unresolved objective as an
+  `objective-unresolved` gap (above); its dedicated HARD gate is `verify_completion._objectives_check`, which
+  warns while hunting and HARD-FAILS once a report exists on any objective with no mapped accepted finding and
+  no receipt-backed answer. An objective can only ADD a proof-gap — it never skips a class or lowers the floor.
