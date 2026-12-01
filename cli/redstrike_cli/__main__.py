@@ -783,6 +783,9 @@ def cmd_approve(args, repo: Path) -> int:
     print(ui.rule("pending deferrals (autonomous)"))
     for p in pending:
         print(f"  {ui.style(p['fingerprint'][:12], ui.YELLOW)}  {p.get('summary', '')[:100]}")
+        warn = approvalsmod.warning_line(p)
+        if warn:
+            print(ui.warn(warn))
     if args.list:
         return 0
 
@@ -795,6 +798,9 @@ def cmd_approve(args, repo: Path) -> int:
     elif sys.stdin.isatty():
         print()
         for p in pending:
+            warn = approvalsmod.warning_line(p)
+            if warn:
+                print(ui.warn(warn))
             ans = _ask(f"  approve [{p['fingerprint'][:12]}] {p.get('summary', '')[:70]} ? [y/N] ").lower()
             if ans in ("y", "yes"):
                 chosen.add(p["fingerprint"])
@@ -977,15 +983,11 @@ def cmd_fleet(args, repo: Path) -> int:
 
 
 def _fleet_terminate(handle) -> None:
-    """Cross-platform worker-tree kill for a Ctrl+C fleet stop (mirrors console_control._terminate)."""
-    import signal
+    """Cross-platform worker-tree kill for a Ctrl+C fleet stop. Delegates to fleet.kill_process_tree (the one
+    canonical process-tree killer, also reused by the engagement residual reaper) so the kill logic lives in
+    one place."""
     try:
-        if os.name == "nt":
-            import subprocess as _sp
-            _sp.run(["taskkill", "/F", "/T", "/PID", str(handle.pid)],
-                    stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-        else:
-            os.killpg(os.getpgid(handle.pid), signal.SIGTERM)
+        fleetmod.kill_process_tree(getattr(handle, "pid", None))
     except Exception:
         pass
 

@@ -62,6 +62,24 @@ enablements:                           # OPTIONAL, opt-in. The operator-declared
   browser: false                       # a real browser -> stored-xss / state-changing / business-logic proofs
   held_probe: false                    # held-probe authorization -> approval-gated exploitation / post-ex probes
 
+# objectives:                          # OPTIONAL, opt-in. The client's STATED questions this assessment must
+#                                      # answer — a completion axis ORTHOGONAL to vuln-class coverage. redstrike
+#                                      # can run every class and clear the coverage ledger yet never answer the
+#                                      # client's actual question, so each declared objective must be ANSWERED:
+#                                      # a mapped accepted finding (a finding `objective_ref`, or this
+#                                      # objective's `maps_to` matching an accepted finding's id/class/CWE) OR a
+#                                      # reviewer-recorded receipt-backed answer in
+#                                      # reviews/objective_answers.json (the honest NEGATIVE close, "proved NOT
+#                                      # reachable"). An unanswered objective is an OPEN-PROOF-GAP (warn while
+#                                      # hunting, HARD at report). ABSENT (delete/leave this block commented) =>
+#                                      # byte-identical to before — objectives can ONLY ADD a proof-gap, they
+#                                      # NEVER narrow the hunt, skip a class, or lower the recall floor.
+#   - id: OBJ-1
+#     question: "Can an unauthenticated user take over another user's account?"
+#     maps_to: [auth-bypass, idor, bola-bfla, jwt, oauth]   # optional: classes/ids that would answer it
+#   - id: OBJ-2
+#     question: "Is customer PII reachable without authorization?"
+
 notes: >
   Keep written authorization on file before the window opens. Any finding whose
   asset is not matched by in_scope (and not excluded by out_of_scope) must be

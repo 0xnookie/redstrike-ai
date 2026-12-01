@@ -1950,20 +1950,22 @@ def _execution_provenance_check(eng: Path, findings: list) -> tuple:
                f"human captured it by hand with no automated execution — mark the item operator-captured "
                f"(receipt_id='operator-captured'). Route the finding to NEEDS-EVIDENCE / open-proof-gap "
                f"(never reject-FP).")
-        # STAGED enforcement. A CONTRADICTION — a receipt_id IS claimed but does not resolve to a `success`
-        # receipt — is a tampering signal and HARD-fails once a report exists. Mere ABSENCE (no receipt_id at
-        # all) is a not-yet-migrated finding: always a loud WARNING routed to open-proof-gap, never a blocker,
-        # until executors mint dynamic proof through evidence_capture.py by default and this flips to hard.
-        # This closes the receipt-tampering vector now while keeping legacy/not-yet-migrated engagements
-        # reportable (no executor stamps receipts yet, so absence must not block a real report).
-        claimed = any(rids)
-        if armed and claimed:
+        # STRICT enforcement (T1.1 rollout complete). The standard tooling now MINTS dynamic proof through the
+        # stamping path — scripts/rs_http.py's capture_evidence and scripts/evidence_capture.py stamp an
+        # execution receipt (receipt_id + outcome:success + request fingerprint) whenever they produce a
+        # request_response / oob_callback / dom_capture — so a dynamic artifact with NO resolvable success
+        # receipt genuinely means the sanctioned proof path was not used: it is a CONTRADICTION (a claimed
+        # receipt_id that does not resolve to success, a tampering signal) OR mere ABSENCE (no receipt_id — a
+        # hand-`Write`n file, which seals + resolves clean yet never hit the wire). Once a report exists BOTH
+        # HARD-fail, routing the finding to NEEDS-EVIDENCE / open-proof-gap (never reject-FP; never touches the
+        # recall floor; the code_citation + operator-captured exemptions above still apply). Before a report it
+        # stays a loud WARNING so a mid-hunt engagement is never falsely denied. (Legacy on-disk engagements
+        # that predate receipts hard-fail at REPORT post-flip — intended: the gate only bites findings that
+        # reach reporting, and a new engagement captured through the sanctioned path stamps the receipt.)
+        if armed:
             hard.append("execution-provenance gate (report present → a confirmed/Medium+ dynamic-evidence "
-                        "finding that CLAIMS a receipt must resolve it to a real successful wire execution): "
-                        f"{msg}")
-        elif armed:
-            warns.append(msg + " [no receipt claimed — surfaced as an open-proof-gap, not a blocker; becomes "
-                         "a hard gate once executors mint dynamic proof through evidence_capture.py by default]")
+                        "finding must resolve to a REAL successful wire execution; a missing receipt means "
+                        f"the sanctioned proof path was not used): {msg}")
         else:
             warns.append(msg + " [becomes a hard gate once a report exists]")
     return hard, warns
@@ -2307,6 +2309,234 @@ def _deliverable_consistency_errors(eng: Path, findings: list) -> list:
     return errs
 
 
+# --- OBJECTIVES / acceptance-criteria AXIS HARD gate (T2.1) — orthogonal to class-coverage ------------- #
+# redstrike gates vuln-CLASS coverage (coverage_ledger) + hunts false negatives (recall-audit), but scope.yaml
+# can also declare the client's STATED questions ("is customer PII reachable?", "can an unauth user take over
+# an account?") as `objectives:`. An engagement can run every class, clear coverage, and still never answer
+# one — the gap no class-coverage gate can see. This gate asserts each declared objective is ANSWERED: EITHER
+# a mapped ACCEPTED (reportable) finding (a finding `objective_ref`, or the objective's `maps_to` matching an
+# accepted finding's id/class/category) OR a reviewer-recorded RECEIPT-BACKED answer in
+# reviews/objective_answers.json (the honest NEGATIVE close, "proved NOT reachable"). An unanswered objective
+# is an OPEN-PROOF-GAP: warn while hunting, HARD once the gates arm (the recall-audit / independent-evidence
+# escalation shape). Reuses the recall_audit engine (objective_resolved_by_findings / objective_gaps), exactly
+# as _recon_depth_errors reuses recall_audit.recon_depth_gaps, so the HARD gate and the recall altitude stay
+# ONE implementation.
+#
+# SACRED: objectives are ADDITIVE ASSERTS ONLY — this gate can only ADD an open-proof-gap; it NEVER narrows
+# the hunt, skips a class, or lowers the deterministic recall floor. No `objectives` block => ([], []),
+# byte-identical to before (an engagement with no objectives is completely unaffected).
+def _scope_objectives(eng: Path) -> list:
+    """The engagement's declared objectives [{id, question?, maps_to?}, ...] — the client's stated questions.
+    Prefers the generated runtime/scope.json `objectives` (scope.build_projection), and falls back to a stdlib
+    parse of the `objectives:` list in scope.yaml so a hand-authored engagement with no runtime projection is
+    still covered (mirrors _scope_is_source). [] when none are declared — the gate then no-ops."""
+    sj = eng / "runtime" / "scope.json"
+    if sj.is_file():
+        try:
+            d = json.loads(sj.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 — a half-written projection must never crash the gate
+            d = None
+        if isinstance(d, dict) and isinstance(d.get("objectives"), list):
+            out = [o for o in d["objectives"] if isinstance(o, dict) and str(o.get("id") or "").strip()]
+            if out:
+                return out
+    return _parse_scope_objectives_yaml(_scope_text(eng))
+
+
+def _parse_inline_yaml_list(v: str) -> list:
+    """Parse an inline YAML flow list `[a, b, c]` (or a bare comma list) to [str, ...]. [] when empty."""
+    v = v.strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1]
+    return [t.strip().strip('"').strip("'") for t in v.split(",") if t.strip()]
+
+
+def _parse_scope_objectives_yaml(text: str) -> list:
+    """Best-effort stdlib parse of a top-level `objectives:` YAML list (verify_completion is PyYAML-free, like
+    _scope_program). Each item is a `- id: ...` mapping with optional `question:` and inline `maps_to: [a,b]`.
+    Tolerant: an item with no id is dropped; a block-list `maps_to` (rare in a hand-authored scope that has no
+    runtime projection) degrades to no maps_to. Returns [{id, question?, maps_to?}, ...]."""
+    out, cur = [], None
+    in_block = False
+    for raw in text.splitlines():
+        if re.match(r"^objectives\s*:\s*(#.*)?$", raw):
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if not raw.startswith((" ", "\t")):
+            break  # a column-0 line ends the block
+        stripped = raw.strip()
+        if stripped.startswith("-"):
+            if isinstance(cur, dict) and cur.get("id"):
+                out.append(cur)
+            cur = {}
+            stripped = stripped[1:].strip()
+            if not stripped:
+                continue
+        if cur is None:
+            continue
+        m = re.match(r"^([A-Za-z0-9_]+)\s*:\s*(.*)$", stripped)
+        if not m:
+            continue
+        k, v = m.group(1), m.group(2).split("#", 1)[0].strip()
+        if k == "maps_to":
+            cur[k] = _parse_inline_yaml_list(v)
+        elif k in ("id", "question"):
+            cur[k] = v.strip().strip('"').strip("'")
+    if isinstance(cur, dict) and cur.get("id"):
+        out.append(cur)
+    return out
+
+
+def _objectives_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the objectives / acceptance-criteria gate (T2.1). ADDITIVE ASSERT ONLY:
+    no `objectives` block => ([], []). Warn while hunting, HARD once the gates arm."""
+    objectives = _scope_objectives(eng)
+    if not objectives:
+        return [], []
+    ra = _try_import_recall_audit()
+    if not ra or not hasattr(ra, "objective_gaps"):
+        return [], []  # engine unavailable → no-op (additive gate, safe to skip; mirrors _recon_depth_errors)
+    armed = _gates_armed(eng, findings)
+    # ACCEPTED (reportable) findings — the authoritative verdict-FILE resolution (_review_of), stronger than
+    # the recall engine's best-effort read; the recall-engine helper does the objective_ref/maps_to matching.
+    accepted = [f for f in findings
+                if isinstance(f, dict) and _review_of(f, eng)[0] in ("accepted", "blocked")]
+    try:
+        resolved = set(ra._objective_answered_ids(eng)) if hasattr(ra, "_objective_answered_ids") else set()
+        for o in objectives:
+            oid = str(o.get("id") or "").strip()
+            if oid and oid not in resolved and ra.objective_resolved_by_findings(o, accepted):
+                resolved.add(oid)
+        gaps = ra.objective_gaps(objectives, resolved)
+    except Exception:  # noqa: BLE001 — an objectives read must never crash the completion gate
+        return [], []
+    hard, warns = [], []
+    for g in gaps:
+        detail = str(g.get("detail", "")).strip()
+        action = str(g.get("suggested_action", "")).strip()
+        msg = detail + (f" — {action}" if action else "")
+        if armed:
+            hard.append("objectives gate (report present → every declared engagement objective must be "
+                        f"answered by a mapped accepted finding or a receipt-backed negative): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
+# --- FP-REJECTION must cite a NEGATIVE CONTROL HARD gate (T2.2) ---------------------------------- #
+# counterevidence.md already says "ruled out = disproven WITH evidence (a negative control, or a verified
+# in-path control)" and biases to open-proof-gap when unsure — but NOTHING mechanically required a cited
+# control for a `false-positive` rejection, so a reviewer could stamp `rejection_class: false-positive` with
+# NO negative control at all: a false NEGATIVE hiding a real bug (the recall failure the TRUST brand exists to
+# stop). This gate makes the rule mechanical. A finding whose EFFECTIVE verdict is `rejected` AND whose
+# `rejection_class` is `false-positive` must carry BOTH a non-empty `false_positive_checks[]` AND >=1 CITED
+# CONTROL — a negative-control artifact ref, or a `decisive`/control note. Absent either, the false-positive
+# does NOT stand: it is DOWNGRADED to `open-proof-gap` (recall-safe — surfaced, never a silent reject).
+# SACRED / recall-first: it NEVER forces a reject and NEVER touches the recall floor; it only turns an
+# UNSUPPORTED false-positive into a surfaced gap. Same escalation shape as the sibling gates: a WARNING while
+# hunting, a HARD fail once the gates arm. A non-false-positive rejection (duplicate / out-of-scope /
+# open-proof-gap) and an accepted finding are untouched. This is a CITATION check (a negative-control / in-path
+# control must be referenced), NOT an arbitrary fixed-dimension count.
+_FP_CONTROL_KEYWORDS = (
+    "control", "baseline", "in-path", "in path", "inpath", "differential", "negative control",
+    "benign variant", "benign-variant", "well-formed", "well formed", "layer ordering", "sanitiz",
+    "counterevidence",
+)
+_FP_CONTROL_REF_MARKERS = ("control", "negative", "baseline", "differential")
+
+
+def _rejection_review(f: dict, eng: Path) -> dict:
+    """The effective reviewer record for a rejected finding's `rejection_class` + control citation, merging
+    the inline `review{}` block with the authoritative id-keyed verdict FILE (reviews/<id>.verdict.json —
+    root vault, else per-skill). File scalar fields WIN (the canonical reviewer record), inline fills gaps,
+    and `false_positive_checks[]` is UNIONed so a control recorded in EITHER place still supports the
+    rejection — recall-safe: a legitimately-controlled rejection is never falsely downgraded because the
+    detail lived in only one of the two records."""
+    inline = f.get("review") if isinstance(f.get("review"), dict) else {}
+    merged = dict(inline)
+    fid = f.get("id")
+    if fid:
+        for vp in [eng / "reviews" / f"{fid}.verdict.json"] + sorted(eng.glob(f"*/reviews/{fid}.verdict.json")):
+            if not vp.is_file():
+                continue
+            try:
+                vd = json.loads(vp.read_text(encoding="utf-8")) or {}
+            except Exception:  # noqa: BLE001 — a half-written verdict must never crash the gate
+                continue
+            if not isinstance(vd, dict):
+                continue
+            for k, v in vd.items():
+                if k == "false_positive_checks":
+                    if isinstance(v, list):
+                        merged[k] = list(inline.get(k) or []) + list(v)
+                elif v not in (None, ""):
+                    merged[k] = v
+            break  # the first matching verdict file wins (root vault before per-skill)
+    return merged
+
+
+def _fp_rejection_cites_control(f: dict, review: dict) -> bool:
+    """True iff a false-positive rejection cites a CONTROL — the mechanical proxy for counterevidence.md's
+    'disproven WITH evidence (a negative control, or a verified in-path control)':
+      (a) a non-empty `decisive` note (the single reason the candidate was ruled out), OR
+      (b) a control keyword in `method` / `notes` / the `false_positive_checks[]` entries, OR
+      (c) a negative-control artifact ref in the finding's evidence vault."""
+    if str(review.get("decisive") or "").strip():
+        return True  # (a) a decisive/control note
+    blob = " ".join(str(review.get(k) or "") for k in ("method", "notes")).lower()
+    blob += " " + " ".join(str(c) for c in (review.get("false_positive_checks") or [])).lower()
+    if any(kw in blob for kw in _FP_CONTROL_KEYWORDS):  # (b) a control note
+        return True
+    for it in (f.get("evidence") or []):  # (c) a negative-control artifact ref
+        if isinstance(it, dict) and any(m in str(it.get("ref") or "").lower() for m in _FP_CONTROL_REF_MARKERS):
+            return True
+    return False
+
+
+def _fp_rejection_control_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the FP-rejection-control gate (T2.2). A finding whose effective verdict is
+    `rejected` AND `rejection_class` is `false-positive` must carry a non-empty `false_positive_checks[]` AND a
+    cited control; otherwise the unsupported false-positive is DOWNGRADED to `open-proof-gap` (surfaced — WARN
+    while hunting, HARD once the gates arm). Non-false-positive rejections and accepts are untouched. SACRED:
+    it never forces a reject and never touches the recall floor — it only surfaces an UNSUPPORTED reject."""
+    armed = _gates_armed(eng, findings)
+    hard, warns = [], []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        verdict, _ = _review_of(f, eng)  # the verdict FILE is authoritative over the inline block
+        if verdict != "rejected":
+            continue  # only a rejection is in scope
+        review = _rejection_review(f, eng)
+        if str(review.get("rejection_class") or "").strip().lower() != "false-positive":
+            continue  # duplicate / out-of-scope / open-proof-gap are untouched
+        checks = review.get("false_positive_checks")
+        has_checks = isinstance(checks, list) and any(str(c).strip() for c in checks)
+        has_control = _fp_rejection_cites_control(f, review)
+        if has_checks and has_control:
+            continue  # a supported false-positive — it stands
+        fid = f.get("id", "<no-id>")
+        missing = []
+        if not has_checks:
+            missing.append("non-empty false_positive_checks[]")
+        if not has_control:
+            missing.append("cited control (a negative-control artifact ref or a decisive/control note)")
+        msg = (f"{fid} is rejected as `false-positive` but carries no {' and no '.join(missing)} — an "
+               "unsupported false-positive is a false NEGATIVE that can hide a real bug. DOWNGRADE it to "
+               "rejection_class `open-proof-gap` (recall-safe — surfaced, never a silent reject), or cite the "
+               "negative / in-path control that disproves it (counterevidence.md).")
+        if armed:
+            hard.append("fp-rejection-control gate (report present → a false-positive rejection must cite a "
+                        f"negative control, else it DOWNGRADES to open-proof-gap): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
 def validate_engagement(eng: Path, as_json: bool) -> bool:
     cvss_mod = _try_import_cvss()
     vrt_mod = _try_import_vrt()
@@ -2433,6 +2663,19 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # Deliverable-consistency gate (R4): a report/attestation must not assert a clean/hardened posture
     # while recall gaps are unadjudicated or the run was degraded/failed. HARD once a report exists.
     deliverable_errors = _deliverable_consistency_errors(eng, findings)
+    # Objectives / acceptance-criteria gate (T2.1): a completion axis ORTHOGONAL to vuln-class coverage — a
+    # declared engagement objective (the client's stated question) with no mapped accepted finding and no
+    # receipt-backed reviewer answer is an OPEN-PROOF-GAP. Warn while hunting, HARD once a report exists.
+    # Additive-assert only: no `objectives` block => no-op, byte-identical to before.
+    objective_errors, objective_warns = _objectives_check(eng, findings)
+    top_warnings.extend(objective_warns)
+
+    # FP-rejection-control gate (T2.2): a `rejected` + rejection_class `false-positive` finding must carry a
+    # non-empty false_positive_checks[] AND a cited control (a negative-control artifact ref / decisive note)
+    # — else the UNSUPPORTED false-positive is DOWNGRADED to open-proof-gap (recall-safe; surfaced, never a
+    # silent reject). Warn while hunting, HARD once a report exists. Non-FP rejections + accepts untouched.
+    fp_control_errors, fp_control_warns = _fp_rejection_control_check(eng, findings)
+    top_warnings.extend(fp_control_warns)
 
     results = []
     for f in findings:
@@ -2484,7 +2727,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not exec_prov_errors)
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
-               and (not recon_depth_errors))
+               and (not recon_depth_errors) and (not objective_errors)
+               and (not fp_control_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -2507,6 +2751,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "deliverable_consistency_errors": deliverable_errors,
                           "coverage_floor_errors": coverage_floor_errors,
                           "recon_depth_errors": recon_depth_errors,
+                          "objective_errors": objective_errors,
+                          "fp_rejection_control_errors": fp_control_errors,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -2601,6 +2847,16 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "rung neither ran nor recorded a blocker):")
             for rde in recon_depth_errors:
                 print(f"  - {rde}")
+        if objective_errors:
+            print("\n✗ objectives gate FAILED (a declared engagement objective — the client's stated question "
+                  "— was never answered by a mapped accepted finding or a receipt-backed negative):")
+            for oe in objective_errors:
+                print(f"  - {oe}")
+        if fp_control_errors:
+            print("\n✗ fp-rejection-control gate FAILED (a false-positive rejection cites no negative "
+                  "control — an unsupported reject that can hide a real bug; downgrade it to open-proof-gap):")
+            for fpe in fp_control_errors:
+                print(f"  - {fpe}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -2629,6 +2885,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(deliverable_errors)} deliverable-consistency error(s), "
               f"{len(coverage_floor_errors)} coverage-floor error(s), "
               f"{len(recon_depth_errors)} recon-depth error(s), "
+              f"{len(objective_errors)} objectives error(s), "
+              f"{len(fp_control_errors)} fp-rejection-control error(s), "
               f"{len(all_warnings)} warning(s).")
         if failed:
             print("A failed finding is missing a required field or cites missing/empty evidence => fix before reporting.")
@@ -2704,6 +2962,15 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "rung(s) (dir/file brute-force · build-artifact probe · historical URLs · param-mining · "
                   "recursive mount) and declare each in content-discovery/recon_depth.json (ran+evidence, or "
                   "an explicit blocker/skip reason), before concluding.")
+        if objective_errors:
+            print("A declared engagement objective (the client's stated question) was never answered => map an "
+                  "accepted finding to it (finding.objective_ref / objective.maps_to), or record a "
+                  "receipt-backed answer in reviews/objective_answers.json (the honest negative close), before "
+                  "reporting — objectives only ADD a proof-gap, they never narrow the hunt.")
+        if fp_control_errors:
+            print("A false-positive rejection cites no negative/in-path control => DOWNGRADE it to "
+                  "rejection_class open-proof-gap (recall-safe, surfaced), or cite the negative-control "
+                  "artifact / decisive control note that disproves it, before reporting.")
     return gate_ok
 
 

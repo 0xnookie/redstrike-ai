@@ -46,7 +46,11 @@ def valid_finding(**over) -> dict:
         "severity": "high",
         "confidence": "confirmed",
         "status": "verified",
-        "evidence": [{"type": "request_response", "ref": "findings/evidence/xss-1.txt"}],
+        # receipt_id=operator-captured: this synthetic fixture's dynamic artifact is treated as hand-captured,
+        # so the execution-provenance gate (T1.1, now strict) exempts it — these tests exercise the OTHER
+        # gates; the provenance gate's own enforcement is covered in scripts/tests/test_evidence_provenance.py.
+        "evidence": [{"type": "request_response", "ref": "findings/evidence/xss-1.txt",
+                      "receipt_id": "operator-captured"}],
         "reproduction": ["Send `GET /search?q=<svg/onload=alert(1)>`", "Observe script execution"],
         "review": {"verdict": "accepted", "reviewer": "xss-reflected-verify",
                    "scope_ok": True, "rubric": {"reflection_vs_execution": "pass"}},

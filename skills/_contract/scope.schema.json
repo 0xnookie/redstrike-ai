@@ -33,6 +33,20 @@
       "type": "boolean",
       "description": "Mirror of rules.require_confinement, surfaced at the projection top level (like mission) when the engagement opts into the fail-closed containment preflight. Present only when set."
     },
+    "objectives": {
+      "type": "array",
+      "description": "OPTIONAL engagement OBJECTIVES — the client's stated questions this assessment must answer (a completion axis orthogonal to vuln-class coverage). Projected from scope.yaml ONLY when declared, so an engagement without objectives is byte-identical. The completion gate (verify_completion._objectives_check) requires each objective to be answered — a mapped accepted finding (a finding `objective_ref`, or this objective's `maps_to`) OR a reviewer-recorded receipt-backed answer — else it is surfaced as an open-proof-gap. Additive-assert only: an objective can never narrow the hunt or lower the recall floor.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "description": "Objective id, engagement-unique (e.g. OBJ-1)." },
+          "question": { "type": "string", "description": "The client's stated question in plain words (e.g. 'Can an unauthenticated user take over an account?')." },
+          "maps_to": { "type": "array", "items": { "type": "string" }, "description": "Optional tokens that answer this objective when an accepted finding matches one — a finding id (RS-YYYY-NNN), a vuln class/skill name (e.g. idor, bola-bfla), or a category value (owasp/cwe/wstg)." }
+        }
+      }
+    },
     "notes": { "type": "string" },
     "status": { "type": "string" },
     "source": { "type": "string", "description": "where the projection came from, e.g. scope.yaml." },

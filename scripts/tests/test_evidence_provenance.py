@@ -33,6 +33,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import evidence_capture  # noqa: E402
 import evidence_score  # noqa: E402
+import rs_http  # noqa: E402
 
 
 def _load(modname, path):
@@ -134,16 +135,15 @@ class GateNoReceipt(unittest.TestCase):
         self.assertTrue(warns)
         self.assertIn("receipt", warns[0].lower())
 
-    def test_dynamic_finding_no_receipt_warns_at_report_not_hard(self):
-        # STAGED enforcement: mere ABSENCE of a receipt (no executor stamps them yet) is surfaced as a loud
-        # open-proof-gap WARNING even once a report exists — never a blocker — so a not-yet-migrated real
-        # engagement stays reportable. (A CLAIMED-but-unresolved receipt is the contradiction that hard-fails
-        # — covered by test_fail_receipt_does_not_satisfy_the_gate.)
+    def test_dynamic_finding_no_receipt_hard_at_report(self):
+        # STRICT enforcement (T1.1 rollout complete): mere ABSENCE of a receipt HARD-fails once a report
+        # exists. The sanctioned tooling (rs_http / evidence_capture.py) stamps a receipt on every dynamic
+        # capture, so no receipt means the sanctioned proof path was not used (a hand-written file seals +
+        # resolves clean yet never hit the wire). Routes to needs-evidence / open-proof-gap, never reject-FP.
         hard, warns = gate(finding([{"type": "request_response", "ref": "e.txt"}]), report=True)
-        self.assertEqual(hard, [])          # absence is NOT a hard blocker (no receipt was claimed)
-        self.assertTrue(warns)
-        self.assertIn("open-proof-gap", warns[0].lower())
-        self.assertIn("needs-evidence", warns[0].lower())  # routes to needs-evidence, never reject-FP
+        self.assertTrue(hard)               # absence is now a HARD blocker at report
+        self.assertIn("needs-evidence", hard[0].lower())   # routes to needs-evidence, never reject-FP
+        self.assertIn("open-proof-gap", hard[0].lower())
 
     def test_low_tentative_finding_is_out_of_scope(self):
         # the gate only bites a confirmed OR Medium+ finding; a low/tentative one is untouched.
@@ -217,10 +217,10 @@ class EndToEnd(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         with tempfile.TemporaryDirectory() as d:
-            # Staged enforcement: the HARD path is the CONTRADICTION — a finding that CLAIMS a receipt_id
-            # which does not resolve to a success receipt in runtime/audit.jsonl. (Pure absence is a surfaced
-            # warning, not a blocker — asserted in GateNoReceipt.) This exercises the hard error end-to-end
-            # and its binding into the overall verdict.
+            # STRICT enforcement: once a report exists BOTH a CONTRADICTION (a finding that CLAIMS a receipt_id
+            # which does not resolve to a success receipt in runtime/audit.jsonl) AND pure absence HARD-fail
+            # (absence asserted in GateNoReceipt). This exercises the contradiction hard error end-to-end and
+            # its binding into the overall verdict.
             dyn = {"type": "request_response", "ref": "e.txt", "receipt_id": "rcpt-unresolved"}
             eng = build_eng(d, finding([dyn]), report=True)
             buf = io.StringIO()
@@ -257,6 +257,47 @@ class EvidenceScoreDiscount(unittest.TestCase):
             has_independent_artifact=True, dynamic_outcome="fail"))
         self.assertEqual(wb.components["request_response"], evidence_score.W_REQUEST_RESPONSE)
         self.assertEqual(wb.components["readback"], evidence_score.W_READBACK)
+
+
+# --------------------------------------------------------------------------- #
+# 5) the sanctioned SEND path (rs_http capture helper) stamps a resolvable success receipt end-to-end
+# --------------------------------------------------------------------------- #
+class SanctionedPathEndToEnd(unittest.TestCase):
+    def test_rs_http_capture_yields_success_receipt_that_satisfies_the_gate(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "scope.yaml").write_text("engagement: x\nauthorized_by: sec@acme / auth-1\n",
+                                            encoding="utf-8")
+            # a COMPLETED HTTP exchange captured through the mandated rs_http spine
+            resp = rs_http.Response(
+                200, {"Content-Type": "text/html"}, b"<html>marker</html>",
+                "https://app.acme.com/x", 12.0, method="GET",
+                request_headers={"Accept": "text/html"}, request_body=None)
+            obj = resp.capture_evidence(engagement=eng, finding_id="RS-2026-001")
+            # the sanctioned capture AUTO-carries a resolvable success receipt — no per-skill change
+            self.assertEqual(obj["type"], "request_response")
+            self.assertIn("receipt_id", obj)
+            self.assertTrue(obj["receipt_id"].startswith("rcpt-"))
+            receipts = vc._load_audit_receipts(eng)
+            self.assertEqual(receipts.get(obj["receipt_id"]), "success")
+            # end-to-end: a confirmed/High finding resting on it PASSES the strict gate at report
+            f = finding([obj])
+            (eng / "findings.json").write_text(json.dumps([f]), encoding="utf-8")
+            (eng / "report").mkdir(parents=True, exist_ok=True)
+            (eng / "report" / "findings_consolidated.json").write_text(json.dumps([f]), encoding="utf-8")
+            findings, _ = vc._discover_engagement_findings(eng)
+            hard, warns = vc._execution_provenance_check(eng, findings)
+            self.assertEqual(hard, [])      # the sanctioned send path backs the artifact -> clean
+
+    def test_rs_http_transport_error_stamps_fail_receipt(self):
+        # a transport error (no response) is not a success wire send — it must NOT satisfy the gate.
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            resp = rs_http.Response(None, {}, b"", "https://app.acme.com/x", 0.0, error="timed out",
+                                    method="GET", request_headers={}, request_body=None)
+            obj = resp.capture_evidence(engagement=eng, finding_id="RS-2026-002")
+            self.assertIn("receipt_id", obj)
+            self.assertEqual(vc._load_audit_receipts(eng).get(obj["receipt_id"]), "fail")
 
 
 if __name__ == "__main__":

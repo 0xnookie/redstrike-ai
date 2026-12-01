@@ -47,6 +47,21 @@ except ImportError:  # pragma: no cover - only hit under path-based loading with
     _aspec.loader.exec_module(_amod)
     atomic_write = _amod.atomic_write
 
+# residuals: the close-time artifact-residual reaper + background-process reaper (T2.5). Same path-fallback
+# dance as atomic_write so close.py stays runnable as a bare script. Loaded best-effort — a missing/broken
+# residuals module never blocks the diagnostics close (the reaper is pure safety, never fatal).
+try:
+    import residuals as _residuals
+except Exception:  # pragma: no cover - path-based loading without scripts/ on sys.path
+    try:
+        import importlib.util as _rlu
+        _rspec = _rlu.spec_from_file_location("residuals", str(Path(__file__).resolve().parent / "residuals.py"))
+        _rmod = _rlu.module_from_spec(_rspec)
+        _rspec.loader.exec_module(_rmod)
+        _residuals = _rmod
+    except Exception:
+        _residuals = None
+
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -303,6 +318,20 @@ def _fallback_write(eng: Path, record: dict) -> Path:
     return diag_path
 
 
+def reap_residuals(eng: Path) -> dict | None:
+    """Run the close-time ARTIFACT-RESIDUAL REAPER (T2.5): reap the engagement's recorded BACKGROUND jobs (a
+    scanner backgrounded with `&` / `run_in_background` that outlived the turn), then reconcile the residual
+    ledger (runtime/residuals.jsonl) vs the cleanup confirmations and SURFACE any un-cleaned residual loudly
+    (stderr + runtime/error.log + runtime/residuals_summary.json + a report appendix). Best-effort — a
+    missing/broken residuals module or an empty ledger is a no-op, never fatal, never alters the close."""
+    if _residuals is None:
+        return None
+    try:
+        return _residuals.surface(eng)
+    except Exception:
+        return None
+
+
 def close(eng: Path, *, session: str = "") -> dict:
     """Record one honest run outcome for `eng` into runtime/diagnostics.json runs[], and return the record.
     Prefers the engine's diagnostics.assemble()/write() (its transport + empty-vs-clean classification), then
@@ -320,6 +349,7 @@ def close(eng: Path, *, session: str = "") -> dict:
     except Exception:
         record = _fallback_record(eng, session=session, now=now)
         _fallback_write(eng, record)
+        reap_residuals(eng)
         return record
     record = diagnostics.assemble(
         eng, session=session, mode="interactive", started=now, ended=now,
@@ -340,6 +370,9 @@ def close(eng: Path, *, session: str = "") -> dict:
             record["outcome"] = "degraded-empty"
             record["degraded_reason"] = _coverage_floor_reason(pend, ratio)
     diagnostics.write(eng, record)
+    # Close-time residual reaper (T2.5): reap runaway background jobs + reconcile/surface un-cleaned
+    # test artifacts. Runs after the diagnostics record is written; best-effort, never alters the record.
+    reap_residuals(eng)
     return record
 
 
@@ -367,6 +400,19 @@ def main(argv=None) -> int:
         print(f"[close] coverage INCOMPLETE: {len(pend)} routed categor"
               f"{'y is' if len(pend) == 1 else 'ies are'} still pending — recorded outcome={record['outcome']} "
               f"(drive each off pending or WAIVE it with a reason before concluding).")
+    # Residual-reaper nudge (T2.5; already surfaced on stderr + error.log inside close()): echo a one-line
+    # summary so the operator sees any runaway background job reaped + any un-cleaned test artifact flagged.
+    if _residuals is not None:
+        _rsum = _load_json(eng / "runtime" / "residuals_summary.json")
+        if isinstance(_rsum, dict):
+            _rec = _rsum.get("reconciliation") or {}
+            _rp = _rsum.get("reaper") or {}
+            _unc, _flg = len(_rec.get("uncleaned") or []), len(_rec.get("flagged") or [])
+            _rpd = len(_rp.get("reaped") or [])
+            if _unc or _flg or _rpd:
+                print(f"[close] residuals: {_unc} un-cleaned test artifact(s) ({_flg} FLAGGED non-reversible) "
+                      f"· {_rpd} background job(s) reaped — see runtime/residuals_summary.json "
+                      f"(surface the flagged ones in the report).")
     # Option A: FAIL the close when a report-bound inline-accepted finding lacks its authoritative, id-keyed
     # verdict file — the diagnostics record above is still written (honest), but the close does not SUCCEED
     # until the independent reviewer's reviews/<id>.verdict.json exists (an inline review{} block alone is

@@ -49,8 +49,14 @@ succeeds → the difference is attributable to the bug, not to noise.
 ## Three closure states for every candidate
 - **confirmed** — demonstrated per the skill's `verify.md`.
 - **ruled out** — disproven WITH evidence (a negative control, or a verified in-path control). "I didn't
-  see it" is not ruling out.
+  see it" is not ruling out. This is now **mechanically enforced**: a finding `rejected` with
+  `review.rejection_class: false-positive` must carry a non-empty `review.false_positive_checks[]` AND cite
+  at least one control — a **negative-control artifact ref**, or a **`decisive` / control note** (not an
+  arbitrary fixed number of "dimensions"; the model is a *cited control*). A false-positive rejection that
+  cites no control is DOWNGRADED by the completion gate (`verify_completion.py`) to `open-proof-gap` —
+  surfaced, never a silent reject (warned while hunting, a hard fail once a report exists).
 - **open proof-gap** — real-looking but undemonstrable here (env / creds / WAF / time). Carry it as a caveat:
   finding `status: blocked` when you are confident it is real, or `rejected` with
   `review.rejection_class: open-proof-gap` when unsure — the engagement gate surfaces the open-proof-gap
-  count so it stays visible. **Never a silent `rejected` as false-positive** (`verify-base.md` recall audit).
+  count so it stays visible. **Never a silent `rejected` as false-positive** (`verify-base.md` recall audit) —
+  and an unsupported one no longer *can* stand silently: the gate converts it to an open-proof-gap.

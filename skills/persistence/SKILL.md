@@ -48,4 +48,7 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · accepted + approved.
 Post-ex, **approval-gated**. The payload is a BENIGN MARKER only (writes a harmless file) — **never** a real
 backdoor, shell, C2, or anything that grants access. Install exactly ONE, prove it, then REMOVE it completely
 and verify removal (`cleanup.md`); nothing persistent is left behind. No credential changes, no disabling
-defenses. In-scope host only; audit-log. If removal can't be fully verified, escalate immediately.
+defenses. In-scope host only; audit-log. If removal can't be fully verified, escalate immediately. When you
+install the marker, log it to the engagement residual ledger (`python scripts/residuals.py --engagement <dir>
+--append --kind planted-marker --ref <mechanism-locus> --finding-id <RS-id>`) so the close reaper reconciles
+it against the `cleanup{removed:true}` block and FLAGS it loudly if removal was not recorded.

@@ -906,6 +906,25 @@ if svp.is_file():
     except BaseException as e:  # noqa: BLE001
         err(f"structvalidate.py selftest failed: {e}")
 
+# 8j — residuals self-test (the close-time artifact-residual reaper + reconcile + process-reap plan stay
+# deterministic: reconcile cleaned/uncleaned/flagged, collapse folding, and the reaper targeting ONLY
+# engagement-spawned pids — pure logic, no process is spawned/killed)
+resp = ROOT / "scripts" / "residuals.py"
+if resp.is_file():
+    try:
+        import importlib.util
+        _rspec = importlib.util.spec_from_file_location("rs_residuals_lint", resp)
+        _res = importlib.util.module_from_spec(_rspec)
+        sys.modules["rs_residuals_lint"] = _res
+        _rspec.loader.exec_module(_res)
+        import io
+        import contextlib
+        with contextlib.redirect_stdout(io.StringIO()):
+            _res.selftest()
+        checked["residuals"] = 1
+    except BaseException as e:  # noqa: BLE001
+        err(f"residuals.py selftest failed: {e}")
+
 # 9 — cve_prioritize self-test (KEV/EPSS/reachability/CVSS ranking logic)
 cvep = ROOT / "scripts" / "cve_prioritize.py"
 if cvep.is_file():

@@ -954,6 +954,31 @@ def selftest() -> int:
     assert _host_of("https://user:pw@App.ACME.com:8443/x?y=1") == "app.acme.com", _host_of
     _plan = build_host_plan("acme-eng", _hd, _surf, _th)
     assert _plan["hosts"] == _ranked and "ORDER" in _plan["note"]
+    assert all(h["confirmed_findings"] == 0 for h in _ranked), _ranked      # no findings -> all zero
+    # FINDING-WEIGHTED ORDERING (T2.4): a confirmed/accepted finding ranks its host ABOVE an equal-surface
+    # never-productive host and bumps it standard->deep — ORDER + tier only, never a skip, never a drop.
+    _hd2 = {"live_hosts": [{"host": "a.acme.com"}, {"host": "b.acme.com"}]}
+    _surf2 = {"surfaces": [{"kind": "endpoint", "value": "https://a.acme.com/1"},
+                           {"kind": "endpoint", "value": "https://b.acme.com/1"}]}        # equal surface
+    _base2 = host_ranking(_hd2, _surf2)                                                    # no findings
+    assert [h["host"] for h in _base2] == ["a.acme.com", "b.acme.com"]                     # tie -> lexical
+    _find = [{"id": "RS-2026-001", "asset": "https://b.acme.com/1", "status": "verified"}]
+    _wtd = host_ranking(_hd2, _surf2, findings=_find)
+    assert _wtd[0]["host"] == "b.acme.com" and _wtd[0]["confirmed_findings"] == 1, _wtd    # finding host first
+    assert _wtd[0]["tier"] == "deep", _wtd                                                 # bumped to deep
+    # findings ABSENT -> byte-identical to the surface-only order (None / [] / omitted are all no-ops).
+    assert host_ranking(_hd2, _surf2, findings=None) == _base2 == host_ranking(_hd2, _surf2, findings=[])
+    # a REJECTED / un-reviewed / duplicate finding does NOT count (acceptance gate) -> order unchanged.
+    _noncount = [{"id": "RS-2026-002", "asset": "https://b.acme.com/1", "review": {"verdict": "rejected"}},
+                 {"id": "RS-2026-003", "asset": "https://b.acme.com/1", "status": "open"},
+                 {"id": "RS-2026-004", "asset": "https://b.acme.com/1", "status": "duplicate"}]
+    assert [h["host"] for h in host_ranking(_hd2, _surf2, findings=_noncount)] == ["a.acme.com", "b.acme.com"]
+    # a blocked host with a finding STAYS `sample` (floor-covered, never depth-hunted into a WAF wall).
+    _wtd_blocked = host_ranking(_hd, _surf, _th,
+                                findings=[{"asset": "https://cdn.acme.com/x", "status": "verified"}])
+    _byb = {h["host"]: h for h in _wtd_blocked}
+    assert _byb["cdn.acme.com"]["tier"] == "sample" and _byb["cdn.acme.com"]["blocked"], _byb
+    assert len(_wtd_blocked) == 4, "finding-weighting never drops a host"
     # ENABLEMENT GATE: a routed class needing an un-provided enablement is blocked:needs-enablement (surface
     # preserved, NOT a false clean), never dropped; the gate is OFF when the state is unknown (recall-safe).
     _led_gate = plan(m, {"objref:enumerable"}, {"web"}, provided_enablements=set())
@@ -1009,7 +1034,7 @@ def selftest() -> int:
     assert shallow_attempted_ids(_led_bf, m, {"sqli": ["id@/users"]}) == ["sqli"]
     print("coverage.py selftest: OK "
           f"({len(ids)} categories, {len(set(agents))} executors, orphans wired, phases auto-activate, "
-          f"executor-marks ingest + reaffirm, host-ranking, enablement-gate)")
+          f"executor-marks ingest + reaffirm, host-ranking + finding-weighting, enablement-gate)")
     return 0
 
 
@@ -1596,13 +1621,61 @@ def _host_of(value) -> str:
     return s
 
 
-def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_fraction=0.3) -> list:
-    """Rank in-scope hosts by how much attack SURFACE routes to them, demoting transport-BLOCKED hosts to the
-    `sample` tier so a wave doesn't pour depth into a WAF wall. Returns a list of
-    {host, rank, surface_count, blocked, tier} where tier ∈ {deep, standard, sample}; the richest
-    `deep_fraction` of hosts (unblocked) are `deep`, blocked or zero-surface hosts are `sample`, the rest are
-    `standard`. ORDER + DEPTH-BUDGET only — every host is still listed and still owes full class coverage.
-    Pure (no I/O)."""
+_ACCEPTED_VERDICTS = frozenset({"accepted", "blocked"})
+
+
+def _finding_host(f) -> str:
+    """The host an engagement finding lands on, derived from its asset/host/component URL (reuses `_host_of`).
+    '' when the finding carries nothing host-like. Pure."""
+    if not isinstance(f, dict):
+        return ""
+    return _host_of(f.get("asset") or f.get("host") or f.get("component") or "")
+
+
+def _finding_accepted(f) -> bool:
+    """True iff a finding is reviewer-ACCEPTED and real — the SAME acceptance gate the reporting/submission
+    filters use: review.verdict ∈ {accepted, blocked}, else a bare lifecycle status 'verified'; a 'duplicate'
+    never counts and a composite kill-chain is excluded (non-additive, no single host). Pure."""
+    if not isinstance(f, dict) or f.get("composite"):
+        return False
+    st = str(f.get("status", "")).lower()
+    if st == "duplicate":
+        return False
+    verdict = str(((f.get("review") or {}).get("verdict")) or "").lower()
+    if verdict:
+        return verdict in _ACCEPTED_VERDICTS
+    return st == "verified"
+
+
+def _confirmed_by_host(findings) -> dict:
+    """{host: count of ACCEPTED findings on it} from an engagement findings list. {} when findings is
+    falsy/None — so the finding-weighting is a strict no-op and the ranking stays byte-identical to the
+    surface-only order. Pure."""
+    out: dict = {}
+    for f in findings or []:
+        if _finding_accepted(f):
+            h = _finding_host(f)
+            if h:
+                out[h] = out.get(h, 0) + 1
+    return out
+
+
+def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_fraction=0.3,
+                 findings=None, finding_weight=10) -> list:
+    """Rank in-scope hosts by how much attack SURFACE routes to them AND by confirmed PRODUCTIVITY — a host
+    that already yielded an ACCEPTED finding is the best place to spend the next wave (chaining, adjacent
+    endpoints/objects) — demoting transport-BLOCKED hosts to the `sample` tier so a wave doesn't pour depth
+    into a WAF wall. Returns a list of {host, rank, surface_count, confirmed_findings, blocked, tier} where
+    tier ∈ {deep, standard, sample}; the richest `deep_fraction` of hosts (unblocked) are `deep`, blocked or
+    zero-surface hosts are `sample`, the rest are `standard`.
+
+    FINDING-WEIGHTING is ORDER + DEPTH-TIER only: each host's count of ACCEPTED findings adds
+    `finding_weight` per finding to its sort priority (so a finding-bearing host outranks an equal-surface
+    never-productive one), and a `standard` host carrying an accepted finding is bumped ONE tier to `deep`.
+    It NEVER lifts a `sample` host (a blocked / zero-surface host stays floor-covered) and NEVER drops a host
+    — a mis-weight can only RE-ORDER, never lower the recall floor. With no `findings` it is a strict no-op
+    and the ranking is byte-identical to the surface-only order. ORDER + DEPTH-BUDGET only — every host is
+    still listed and still owes full class coverage. Pure (no I/O)."""
     hd = host_discovery or {}
     hosts: dict = {}
     for h in (hd.get("live_hosts") or []) + (hd.get("hosts") or []):
@@ -1627,11 +1700,16 @@ def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_
             bh = _host_of(h.get("host"))
             if bh:
                 blocked_hosts.add(bh)
-    ranked = sorted(hosts.items(), key=lambda kv: (-kv[1], kv[0]))
+    confirmed = _confirmed_by_host(findings)   # {host: accepted-finding count}; {} when no findings
+    # finding priority adds `finding_weight` per accepted finding, so a productive host outranks an
+    # equal-surface never-productive one. With no findings every term is 0 -> key == (-surface, host) == today.
+    ranked = sorted(hosts.items(),
+                    key=lambda kv: (-(kv[1]) - finding_weight * confirmed.get(kv[0], 0), kv[0]))
     n = len(ranked)
     deep_cut = max(1, int(round(n * deep_fraction))) if n else 0
     out = []
     for i, (host, cnt) in enumerate(ranked):
+        fc = confirmed.get(host, 0)
         if host in blocked_hosts:
             tier = "sample"              # a blocked host is sampled, not depth-hunted (ADAPT-TIMING)
         elif i < deep_cut and cnt > 0:
@@ -1640,20 +1718,30 @@ def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_
             tier = "standard"
         else:
             tier = "sample"              # zero-surface host: floor coverage only, not depth
-        out.append({"host": host, "rank": i + 1, "surface_count": cnt,
+        # FINDING BUMP: a productive `standard` host earns `deep` for the next wave (chaining / adjacent
+        # objects). STRICTLY standard->deep — it never lifts a `sample` host (a blocked host stays sampled so
+        # a wave doesn't pour depth into a WAF wall; a zero-surface host stays on its floor tier), so the
+        # recall floor and the WAF-wall demotion are untouched.
+        if fc > 0 and tier == "standard":
+            tier = "deep"
+        out.append({"host": host, "rank": i + 1, "surface_count": cnt, "confirmed_findings": fc,
                     "blocked": host in blocked_hosts, "tier": tier})
     return out
 
 
-def build_host_plan(eng, host_discovery=None, surface_ledger=None, transport_health=None) -> dict:
-    """The host-plan artifact (ranked hosts + per-host tier) — ORDER + DEPTH-BUDGET only, NEVER a skip."""
+def build_host_plan(eng, host_discovery=None, surface_ledger=None, transport_health=None,
+                    findings=None) -> dict:
+    """The host-plan artifact (ranked hosts + per-host tier) — ORDER + DEPTH-BUDGET only, NEVER a skip.
+    `findings` (the engagement's accepted findings) weight a productive host UP the order and may bump it one
+    tier (standard->deep); absent, the ranking is the surface-only order (byte-identical to before)."""
     return {
         "engagement": Path(eng).name if eng else "",
         "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "note": ("ORDER + DEPTH-BUDGET only — every in-scope host still owes its FULL class coverage; "
-                 "'sample' is a floor-coverage budget tier, never a skip. coverage.py owns the ledger; "
-                 "this writes none."),
-        "hosts": host_ranking(host_discovery, surface_ledger, transport_health),
+                 "'sample' is a floor-coverage budget tier, never a skip. A confirmed finding only re-orders "
+                 "/ bumps a host's depth tier, never drops one. coverage.py owns the ledger; this writes "
+                 "none."),
+        "hosts": host_ranking(host_discovery, surface_ledger, transport_health, findings=findings),
     }
 
 
@@ -1682,7 +1770,8 @@ def host_plan_cmd(eng: Path, as_json: bool = False) -> int:
           or _rj(eng / "host_discovery.json") or {})
     surf = _rj(eng / SURFACE_LEDGER_NAME) or {}
     th = _latest_transport_health(eng)
-    doc = build_host_plan(eng, hd, surf, th)
+    findings = _discover_findings(eng)   # accepted findings weight a productive host up/into deep (ORDER+tier)
+    doc = build_host_plan(eng, hd, surf, th, findings)
     out = eng / HOST_PLAN_NAME
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(out, json.dumps(doc, indent=2) + "\n")
@@ -1696,7 +1785,8 @@ def host_plan_cmd(eng: Path, as_json: bool = False) -> int:
               + ", ".join(f"{k}={v}" for k, v in sorted(tiers.items())) + ")")
         for h in doc["hosts"][:20]:
             flag = " [BLOCKED]" if h["blocked"] else ""
-            print(f"- [{h['tier']:^8}] {h['host']:<32} surface={h['surface_count']}{flag}")
+            fflag = f" findings={h['confirmed_findings']}" if h.get("confirmed_findings") else ""
+            print(f"- [{h['tier']:^8}] {h['host']:<32} surface={h['surface_count']}{fflag}{flag}")
         print(f"\nwrote {out}  (ORDER + depth only — every host still owes full class coverage)")
     return 0
 

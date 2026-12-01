@@ -35,6 +35,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -166,6 +167,37 @@ def default_rc(handle):
         return handle.poll()
     except Exception:
         return None
+
+
+def kill_process_tree(pid, pgid=None, *, run=None, killpg=None, getpgid=None, signum=None) -> bool:
+    """Best-effort cross-platform kill of a process TREE by PID — the pid-targeting form of the fleet's
+    worker-tree killer (which `stop()`/`_fleet_terminate` already apply to a Popen handle). Extended here to
+    take a bare pid (and an optional POSIX process-group id) so the SAME killer can also reap an in-engagement
+    BACKGROUND job the scope gate's window_denial can't stop once it is already running (scripts/residuals.py
+    reuses this). Windows: `taskkill /F /T /PID` kills the process and the tree it spawned. POSIX: signal the
+    whole process GROUP (the recorded `pgid`, else the pid's own group). Returns True iff the kill call was
+    issued without raising; injectable run/killpg/getpgid/signum keep it unit-testable without a real process.
+    Never raises."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        if os.name == "nt":
+            _run = run or subprocess.run
+            _run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            _killpg = killpg or os.killpg
+            _getpgid = getpgid or os.getpgid
+            _sig = signum if signum is not None else signal.SIGTERM
+            grp = int(pgid) if pgid else _getpgid(pid)
+            _killpg(grp, _sig)
+        return True
+    except Exception:
+        return False
 
 
 # --- state readers (fail-safe; default to the on-disk engagement) ------------
