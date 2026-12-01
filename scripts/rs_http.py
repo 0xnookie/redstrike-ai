@@ -748,14 +748,63 @@ def _evidence_slug(s: str, maxlen: int = 48) -> str:
     return (s or "x")[:maxlen]
 
 
+def _load_evidence_capture():
+    """Load scripts/evidence_capture.py — the sanctioned receipt-stamping capture helper, co-located in
+    scripts/ — by path, so routing through it needs nothing on sys.path. Returns the module, or None if it
+    cannot be loaded (then capture_evidence falls back to a direct, receipt-less write — the degenerate
+    case; evidence_capture.py is always present in a real tree)."""
+    import sys as _sys
+    cached = _sys.modules.get("rs_evidence_capture")
+    if cached is not None:
+        return cached
+    try:
+        import importlib.util
+        p = Path(__file__).resolve().parent / "evidence_capture.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_evidence_capture", p)
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules["rs_evidence_capture"] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def capture_evidence(response, *, engagement, finding_id, filename=None) -> dict:
     """Capture a Response's request/response pair into the engagement evidence vault and return the
     embeddable evidence object — ALWAYS typed `request_response` (HTTP_EVIDENCE_TYPE), never `tool_output`.
 
+    Routed THROUGH scripts/evidence_capture.py (the sanctioned custody path), so — because a
+    request_response is a DYNAMIC artifact — the capture also mints an execution RECEIPT (receipt_id +
+    outcome + request fingerprint) into <engagement>/runtime/audit.jsonl, and the returned evidence object
+    CARRIES that `receipt_id`. A finding proven through the mandated rs_http spine therefore AUTOMATICALLY
+    carries a resolvable success receipt and satisfies the execution-provenance completion gate, with no
+    per-skill prose change. The receipt `outcome` is derived from the REAL exchange: `success` when the
+    request completed with a response (the wire send really happened), `fail` on a transport error (no
+    response — nothing was proven).
+
     Writes <engagement>/evidence/<finding-id>/request_response-<sha8>.http (the vault layout mirrors
     scripts/evidence_capture.py) with the redacted exchange text, and returns
-    {type:'request_response', ref, sha256} where `ref` is relative to the engagement dir. Stdlib only."""
+    {type:'request_response', ref, sha256, receipt_id}. Stdlib only."""
     text = response.http_text()
+    # the wire execution really happened (rs_http SENT it): a completed exchange is a success; a transport
+    # error (no status / an `error` set) did not complete and must not read as a success wire send.
+    completed = getattr(response, "error", None) is None and getattr(response, "status", None) is not None
+    outcome = "success" if completed else "fail"
+    ec = _load_evidence_capture()
+    if ec is not None:
+        return ec.capture(
+            str(engagement), finding_id, HTTP_EVIDENCE_TYPE,
+            content=text, filename=filename,
+            outcome=outcome,
+            req_method=(getattr(response, "method", None) or "GET"),
+            req_host=host_of_url(getattr(response, "url", "") or ""),
+            req_path=_req_path(getattr(response, "url", "") or ""),
+            actor="rs_http",
+        )
+    # Fallback (evidence_capture.py unavailable — should never happen; it is co-located in scripts/):
+    # write the artifact directly into the same vault layout, WITHOUT a receipt.
     data = text.encode("utf-8")
     digest = hashlib.sha256(data).hexdigest()
     eng = Path(engagement)
@@ -1021,8 +1070,22 @@ def selftest() -> int:
             and len(ev["sha256"]) == 64, ev
         saved = (Path(_td) / ev["ref"]).read_text(encoding="utf-8")
         assert "T0PSECRET" not in saved and REDACTED in saved, "secrets must not reach disk"
+        # the sanctioned capture is routed through evidence_capture.py, so it auto-stamps a RESOLVABLE
+        # success RECEIPT (receipt_id + outcome:success) — the finding then satisfies the provenance gate.
+        assert ev.get("receipt_id", "").startswith("rcpt-"), f"capture must carry a receipt_id: {ev}"
+        audit = (Path(_td) / "runtime" / "audit.jsonl").read_text(encoding="utf-8").strip().splitlines()
+        rcpt = json.loads(audit[-1])
+        assert rcpt["action"] == "receipt" and rcpt["receipt_id"] == ev["receipt_id"] \
+            and rcpt["outcome"] == "success", rcpt
+        assert "GET app.example.com/me" in rcpt["request_fingerprint"], rcpt
+        # a transport-errored exchange (no response) stamps a FAIL receipt — nothing was proven on the wire.
+        errresp = Response(None, {}, b"", "https://app.example.com/x", 0.0, error="timed out",
+                           method="GET", request_headers={}, request_body=None)
+        everr = errresp.capture_evidence(engagement=_td, finding_id="RS-2026-002")
+        audit2 = (Path(_td) / "runtime" / "audit.jsonl").read_text(encoding="utf-8").strip().splitlines()
+        assert json.loads(audit2[-1])["outcome"] == "fail", "a transport error is not a success wire send"
     print("rs_http.py selftest: OK (scope matching, global rps slot-reservation, redaction, write-gate, "
-          "request_response evidence capture)")
+          "request_response evidence capture + execution receipt)")
     return 0
 
 

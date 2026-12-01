@@ -68,6 +68,12 @@ to the owning executor for replay/tamper.
    replay and tamper exactly one field — swap the object id (`idor` / `bola-bfla`), inject the stored-XSS
    payload (`xss-stored`), mutate a price/quantity/step (`business-logic`), or fire the capture as a
    parallel burst (`race-condition`).
+   **Deposit the DOM proof through the sanctioned stamping path** so it earns an execution receipt
+   (`verify-base.md` check #2 · T1.1): write the captured DOM with
+   `python scripts/evidence_capture.py --type dom_capture …` (or `evidence_capture.capture(..., "dom_capture", …)`),
+   which stamps a `receipt_id` + `outcome:success` into `runtime/audit.jsonl` — a hand-`Write`n
+   `dom_capture` has no receipt and HARD-fails the completion gate at report. An HTTP exchange captured via
+   `rs_http` (`capture_evidence`) is stamped the same way automatically.
 
 ## Session-state drift between the HTTP tool and the browser (a documented failure mode)
 

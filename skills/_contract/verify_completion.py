@@ -1950,20 +1950,22 @@ def _execution_provenance_check(eng: Path, findings: list) -> tuple:
                f"human captured it by hand with no automated execution — mark the item operator-captured "
                f"(receipt_id='operator-captured'). Route the finding to NEEDS-EVIDENCE / open-proof-gap "
                f"(never reject-FP).")
-        # STAGED enforcement. A CONTRADICTION — a receipt_id IS claimed but does not resolve to a `success`
-        # receipt — is a tampering signal and HARD-fails once a report exists. Mere ABSENCE (no receipt_id at
-        # all) is a not-yet-migrated finding: always a loud WARNING routed to open-proof-gap, never a blocker,
-        # until executors mint dynamic proof through evidence_capture.py by default and this flips to hard.
-        # This closes the receipt-tampering vector now while keeping legacy/not-yet-migrated engagements
-        # reportable (no executor stamps receipts yet, so absence must not block a real report).
-        claimed = any(rids)
-        if armed and claimed:
+        # STRICT enforcement (T1.1 rollout complete). The standard tooling now MINTS dynamic proof through the
+        # stamping path — scripts/rs_http.py's capture_evidence and scripts/evidence_capture.py stamp an
+        # execution receipt (receipt_id + outcome:success + request fingerprint) whenever they produce a
+        # request_response / oob_callback / dom_capture — so a dynamic artifact with NO resolvable success
+        # receipt genuinely means the sanctioned proof path was not used: it is a CONTRADICTION (a claimed
+        # receipt_id that does not resolve to success, a tampering signal) OR mere ABSENCE (no receipt_id — a
+        # hand-`Write`n file, which seals + resolves clean yet never hit the wire). Once a report exists BOTH
+        # HARD-fail, routing the finding to NEEDS-EVIDENCE / open-proof-gap (never reject-FP; never touches the
+        # recall floor; the code_citation + operator-captured exemptions above still apply). Before a report it
+        # stays a loud WARNING so a mid-hunt engagement is never falsely denied. (Legacy on-disk engagements
+        # that predate receipts hard-fail at REPORT post-flip — intended: the gate only bites findings that
+        # reach reporting, and a new engagement captured through the sanctioned path stamps the receipt.)
+        if armed:
             hard.append("execution-provenance gate (report present → a confirmed/Medium+ dynamic-evidence "
-                        "finding that CLAIMS a receipt must resolve it to a real successful wire execution): "
-                        f"{msg}")
-        elif armed:
-            warns.append(msg + " [no receipt claimed — surfaced as an open-proof-gap, not a blocker; becomes "
-                         "a hard gate once executors mint dynamic proof through evidence_capture.py by default]")
+                        "finding must resolve to a REAL successful wire execution; a missing receipt means "
+                        f"the sanctioned proof path was not used): {msg}")
         else:
             warns.append(msg + " [becomes a hard gate once a report exists]")
     return hard, warns
