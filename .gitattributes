@@ -4,3 +4,8 @@
 *.manifest  text eol=lf
 Dockerfile  text eol=lf
 entrypoint.sh text eol=lf
+
+# Bundled report fonts are binary -- never apply line-ending conversion (would corrupt the files).
+*.ttf       binary
+*.woff2     binary
+*.woff      binary
