@@ -50,11 +50,32 @@ Two complementary views of the same engine: a **three-tier structure** (what the
 
 ### The three tiers
 
-<div align="center">
+```mermaid
+graph TD
+    classDef t1 fill:#3b0d0d,stroke:#b91c1c,color:#fee2e2;
+    classDef t2 fill:#4a1111,stroke:#ef4444,color:#fee2e2;
+    classDef t3 fill:#5b1414,stroke:#f87171,color:#fee2e2;
 
-<img src="assets/three-tiers-v3.svg" alt="The three tiers — Tier 1 Global Recon &rarr; Tier 2 Vuln Categories &rarr; Tier 3 Red Team, with typed artifacts flowing up into reporting" width="100%" />
+    subgraph T1["Tier 1 — Global Recon (in order)"]
+        HD[host / content discovery]:::t1
+        JS["js-analysis* (conditional)"]:::t1
+    end
+    subgraph T2["Tier 2 — Vuln Categories (findings)"]
+        CTX[&lt;class&gt;-context feeders]:::t2
+        VAR[variant / category agents<br/>xss-* · sqli-* · ssrf-* · …]:::t2
+    end
+    subgraph T3["Tier 3 — Red Team (mission + capability)"]
+        MIS[mission: Bug Bounty · CTF Solver · class Hunters]:::t3
+        CAP[capability: CVE Intel · Exploit Gen · Attack Chain · Param Opt]:::t3
+    end
 
-</div>
+    HD --> JS
+    HD --> CTX
+    JS --> CTX --> VAR
+    VAR --> MIS
+    VAR --> CAP
+    MIS --> REP[reporting]
+```
 
 - **Tier 1 — Global recon** runs once, in order (`osint → host → content → js-analysis`), and feeds everything. `js-analysis`\* (endpoints, params, secrets, DOM sinks, tech) is **downstream of host/content discovery and conditional** — skip it on JS-less / pure-API targets.
 - **Tier 2 — Vuln categories** are the finding producers. **Compound** classes (XSS, SQLi, SSRF, …) decompose into a `<class>-context` feeder + one agent per variant; **atomic** classes (CSRF, open-redirect, …) are a single agent. See [`skills/_contract/vuln-catalog.md`](skills/_contract/vuln-catalog.md).
