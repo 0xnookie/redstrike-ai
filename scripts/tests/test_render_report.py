@@ -293,6 +293,136 @@ class FindingCard(unittest.TestCase):
             self.assertIn(sev, rr.SEVERITY_TINT)
 
 
+# --- Finding detail re-flow: tag pills + key/value details table + prose subsections ----------------
+
+META_FINDING = (
+    "# R\n\n"
+    "## Detailed Findings\n"
+    "### [Critical] Unauth MCP server (RS-2026-901)\n"
+    "- **CVSS:** CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H (9.8) · **CWE:** CWE-306 · "
+    "**OWASP:** ASI02 (Tool Misuse); API2:2023 Broken Authentication · **WSTG:** WSTG-ATHN-01 · "
+    "**ATT&CK:** T1190\n"
+    "- **Affected:** `http://localhost/mcp`\n"
+    "- **Status:** Open\n"
+    "- **Summary:** The built-in MCP server ships with no authenticator.\n"
+    "- **Reproduction:**\n"
+    "  1. `POST /mcp` returns 200 with a session id.\n"
+    "- **Remediation:** Authenticate `/mcp` or remove it.\n"
+)
+
+PLAIN_FINDING = (
+    "# R\n\n## Findings\n"
+    "### [Low] A plainly written finding (RS-2026-002)\n"
+    "This finding is free prose with no bold-label metadata bullets at all.\n"
+)
+
+
+class FindingDetailReflow(unittest.TestCase):
+    def setUp(self):
+        self.model = rr.parse_markdown_report(META_FINDING)
+        self.sec = next(s for s in self.model.sections if s.finding_id == "RS-2026-901")
+        self.det = rr.extract_finding_detail(self.sec)
+
+    def test_metadata_is_structured_with_pills_and_rows(self):
+        self.assertTrue(self.det.structured)
+        # pills re-flow the category metadata that is present (CWE id only; OWASP split on ';')
+        self.assertIn("CWE-306", self.det.pills)
+        self.assertIn("WSTG-ATHN-01", self.det.pills)
+        self.assertTrue(any(p.startswith("ASI02") for p in self.det.pills))
+        self.assertTrue(any(p.startswith("API2:2023") for p in self.det.pills))
+        # details table rows re-flow the existing fields (never invented)
+        labels = [r[0] for r in self.det.rows]
+        self.assertIn("Severity", labels)
+        self.assertIn("CVSS vector", labels)
+        self.assertIn("Affected", labels)
+        self.assertIn("Status", labels)
+        self.assertIn("ATT&CK", labels)
+        # the CVSS row is the bare vector (the trailing score is stripped, backticks removed), monospace
+        cvss_row = next(r for r in self.det.rows if r[0] == "CVSS vector")
+        self.assertEqual(cvss_row[1], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+        self.assertEqual(cvss_row[2], "mono")
+        self.assertEqual(self.det.cvss_score, "9.8")
+
+    def test_prose_fields_become_lead_and_subsections(self):
+        # Summary is the lead paragraph (shown before the table, no heading)
+        self.assertTrue(any(b.kind == "para" for b in self.det.lead))
+        headings = [h for h, _ in self.det.subsections]
+        self.assertIn("Reproduction", headings)
+        self.assertIn("Remediation", headings)
+        self.assertNotIn("Summary", headings)   # Summary is the lead, not a subsection
+
+    def test_html_renders_pills_table_and_subsections(self):
+        doc = rr.render_html(self.model, rr.BrandConfig())
+        self.assertIn('class="tag-row"', doc)
+        self.assertIn('class="tag-pill">CWE-306', doc)
+        self.assertIn('class="meta-table detail-table"', doc)
+        self.assertIn("CVSS vector", doc)
+        self.assertIn('<span class="mono">http://localhost/mcp</span>', doc)
+        self.assertIn('class="finding-sub">Reproduction', doc)
+        self.assertIn("sev-pill", doc)          # severity renders as a pill inside the table
+
+    def test_docx_renders_pills_and_detail_table(self):
+        data = rr.render_docx_bytes(self.model, rr.BrandConfig())
+        dx = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
+        minidom.parseString(dx)                 # well-formed
+        self.assertIn("EEF1F5", dx)             # tag-pill shading
+        self.assertIn("CVSS vector", dx)
+        self.assertIn("http://localhost/mcp", dx)
+
+    def test_unstructured_finding_falls_back(self):
+        model = rr.parse_markdown_report(PLAIN_FINDING)
+        sec = next(s for s in model.sections if s.finding_id == "RS-2026-002")
+        det = rr.extract_finding_detail(sec)
+        self.assertFalse(det.structured)
+        doc = rr.render_html(model, rr.BrandConfig())   # must not crash; prose is carried through
+        self.assertIn("free prose with no bold-label", doc)
+
+
+CODE_SAMPLE = (
+    "# R\n\n## Evidence\n"
+    "Prose before the block.\n\n"
+    "```Step 1\n"
+    "Request a code.\n"
+    "$ POST /api/v1/auth/otp/request\n"
+    "200 OK\n"
+    "```\n\n"
+    "A bare block with `inline code` nearby:\n\n"
+    "```\n"
+    "$ whoami\n"
+    "root\n"
+    "```\n"
+)
+
+
+class DarkCodeBlock(unittest.TestCase):
+    def setUp(self):
+        self.model = rr.parse_markdown_report(CODE_SAMPLE)
+        self.doc = rr.render_html(self.model, rr.BrandConfig())
+
+    def test_block_code_is_a_dark_panel(self):
+        self.assertIn('class="codeblock"', self.doc)
+        self.assertIn('class="code-body"', self.doc)
+        self.assertIn("#0d1014", self.doc)      # near-black command-window background in the CSS
+
+    def test_labelled_block_gets_a_header_bar(self):
+        self.assertIn('class="code-head">Step 1</div>', self.doc)
+
+    def test_leading_shell_dollar_is_green_prompt(self):
+        self.assertIn('<span class="cmd-prompt">$</span>', self.doc)
+        self.assertIn("#7ee787", self.doc)      # green prompt colour in the CSS
+
+    def test_inline_code_stays_a_light_pill_not_dark(self):
+        # single-backtick inline code is still a plain <code> element (the light pill), never a dark panel
+        self.assertIn("<code>inline code</code>", self.doc)
+
+    def test_docx_block_code_is_dark_shaded(self):
+        data = rr.render_docx_bytes(self.model, rr.BrandConfig())
+        dx = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
+        minidom.parseString(dx)
+        self.assertIn("0D1014", dx)             # dark code-line shading
+        self.assertIn("7EE787", dx)             # green shell prompt run
+
+
 # --- Document suite (report / roe / attestation / retest) -----------------------------------------
 
 LETTER_SAMPLE = (
@@ -469,7 +599,8 @@ class CliSuite(unittest.TestCase):
             pkg = eng / "report" / "package"
             for stem in ("report", "RoE", "attestation", "retest"):
                 self.assertTrue((pkg / f"{stem}.docx").is_file(), stem)
-                self.assertTrue((pkg / f"{stem}.html").is_file(), stem)  # the PDF fallback (no reportlab)
+                # native PDF when reportlab is installed; the print-ready HTML fallback when it is absent
+                self.assertTrue((pkg / f"{stem}.pdf").is_file() or (pkg / f"{stem}.html").is_file(), stem)
             payload = json.loads(r.stdout)
             self.assertEqual(payload["missing"], [])
             types = {doc["doc_type"]: doc for doc in payload["documents"]}
@@ -529,9 +660,10 @@ class Cli(unittest.TestCase):
             r = subprocess.run([sys.executable, str(SCRIPTS / "render_report.py"),
                                 "--engagement", str(eng), "--format", "pdf", "--json"],
                                capture_output=True, text=True)
-            # a PDF-only run with no reportlab still exits 0 (graceful degradation wrote the HTML fallback)
+            # a PDF-only run exits 0: a native PDF with reportlab, else the print-ready HTML fallback
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertTrue((eng / "report" / "package" / "report.html").is_file())
+            pkg = eng / "report" / "package"
+            self.assertTrue((pkg / "report.pdf").is_file() or (pkg / "report.html").is_file())
 
     def test_cli_missing_report_errors(self):
         with tempfile.TemporaryDirectory() as d:

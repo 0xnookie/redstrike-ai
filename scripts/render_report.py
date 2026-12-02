@@ -634,6 +634,225 @@ def _finding_cvss(sec: "Section") -> str:
     return ""
 
 
+# --------------------------------------------------------------------------------------------------
+# Finding DETAIL re-flow -- PRESENTATION-ONLY. A finding's own metadata bullets (**CVSS:** / **CWE:** /
+# **OWASP:** / **WSTG:** / **Affected:** / **Status:** / **ATT&CK:** ...) are re-flowed into (1) a row of
+# tag pills and (2) a key/value DETAILS TABLE, and its prose bullets (**Summary:** / **Impact:** /
+# **Reproduction:** / **Remediation:** ...) into labelled subsections. We NEVER invent a field: a row/pill
+# appears only when the source carries it. A finding with no bold-label metadata yields structured=False,
+# so the caller FALLS BACK to the plain block rendering for that finding (no crash, no fabrication).
+# --------------------------------------------------------------------------------------------------
+_KEY_LINE_RE = re.compile(r"^\*\*([^*]+?):\*\*\s*(.*)$")
+_META_SPLIT_RE = re.compile(r"\s+[·|]\s+")          # middot / pipe metadata-pair separators
+_CVSS_TAIL_RE = re.compile(r"\s*\((\d{1,2}(?:\.\d)?)\)\s*$")  # trailing "(9.8)" score on a CVSS vector
+
+
+@dataclass
+class FindingDetail:
+    """A finding's metadata re-flowed for presentation: pill labels, details-table rows, a lead block set
+    (the Summary, shown before the table with no heading), prose subsections, and non-labelled leftovers."""
+    structured: bool = False
+    pills: list = field(default_factory=list)        # list[str] tag-pill labels
+    rows: list = field(default_factory=list)         # list[(label, value, kind)]  kind: text|mono|severity
+    cvss_score: str = ""
+    lead: list = field(default_factory=list)         # Block[] rendered before the table (no heading)
+    subsections: list = field(default_factory=list)  # list[(heading, Block[])]
+    trailing: list = field(default_factory=list)     # Block[] non-labelled leftovers
+
+
+def _norm_key(k: str) -> str:
+    return re.sub(r"\s+", " ", (k or "").strip().lower())
+
+
+def _finding_meta_role(nkey: str):
+    """Map a normalized metadata key to (role, default_label), or None when it is prose (-> a subsection)."""
+    if nkey.startswith("cvss"):
+        return ("cvss", "CVSS vector")
+    if nkey.startswith("potential"):
+        return ("potential", "Potential severity")
+    if nkey == "cwe":
+        return ("cwe", "CWE")
+    if nkey == "owasp":
+        return ("owasp", "OWASP")
+    if nkey == "wstg":
+        return ("wstg", "WSTG")
+    if nkey in ("att&ck", "attack", "mitre att&ck", "mitre", "att&ck technique"):
+        return ("attack", "ATT&CK")
+    if nkey == "affected":
+        return ("affected", "Affected")
+    if nkey in ("endpoint", "endpoints"):
+        return ("endpoint", "Endpoint")
+    if nkey == "status":
+        return ("status", "Status")
+    if nkey in ("detected", "date", "detected/date"):
+        return ("detected", "Detected")
+    if nkey in ("attack type", "attack-type", "attack class"):
+        return ("attacktype", "Attack type")
+    if nkey == "likelihood":
+        return ("likelihood", "Likelihood")
+    if nkey == "confidence":
+        return ("confidence", "Confidence")
+    if nkey.startswith("iso"):
+        return ("iso", None)       # label = the key itself (e.g. "ISO 27001:2022")
+    if nkey.startswith("soc"):
+        return ("soc", None)
+    if nkey == "severity":
+        return ("severity", "Severity")
+    return None
+
+
+def _reconstruct_finding_items(sec: "Section") -> list:
+    """Walk a finding's blocks into logical labelled items [{'key','value','blocks','bullet'}]. A
+    `**Key:** value` bullet opens an item; a following paragraph continues its value (or, once blocks are
+    attached, appends to its blocks); a following ordered/table/code/quote block attaches to it. A
+    non-labelled bullet / standalone paragraph becomes a key=None item (carried through verbatim)."""
+    items = []
+    cur = None
+    for blk in sec.blocks:
+        if blk.kind == "bullet":
+            for line in blk.lines:
+                m = _KEY_LINE_RE.match(line.strip())
+                if m:
+                    cur = {"key": m.group(1).strip(), "value": m.group(2).strip(), "blocks": [],
+                           "bullet": False}
+                else:
+                    cur = {"key": None, "value": line.strip(), "blocks": [], "bullet": True}
+                items.append(cur)
+        elif blk.kind == "para":
+            text = " ".join(x.strip() for x in blk.lines).strip()
+            if cur is not None and cur["key"] is not None:
+                if cur["blocks"]:
+                    cur["blocks"].append(Block(kind="para", lines=[text]))
+                else:
+                    cur["value"] = (cur["value"] + " " + text).strip()
+            else:
+                cur = {"key": None, "value": text, "blocks": [], "bullet": False}
+                items.append(cur)
+        else:
+            if cur is not None:
+                cur["blocks"].append(blk)
+            else:
+                cur = {"key": None, "value": "", "blocks": [blk], "bullet": False}
+                items.append(cur)
+    return items
+
+
+def extract_finding_detail(sec: "Section") -> "FindingDetail":
+    """Re-flow a finding's own fields into a FindingDetail (pills + details table + subsections). Presentation
+    only -- it mirrors what the markdown already carries and never re-derives a value. `structured` is False
+    when the finding has no bold-label metadata, telling the caller to fall back to plain block rendering."""
+    det = FindingDetail()
+    roles = {}        # role -> (label, value)
+    extra_rows = []   # (label, value) for recognized-as-metadata lines carrying an unknown sub-key
+    lead_blocks = []
+    trailing_bullets = []
+    trailing_blocks = []
+
+    for it in _reconstruct_finding_items(sec):
+        key, val, blks = it["key"], (it["value"] or "").strip(), (it["blocks"] or [])
+        if key is None:
+            if it.get("bullet") and val:
+                trailing_bullets.append(val)
+            else:
+                if val:
+                    trailing_blocks.append(Block(kind="para", lines=[val]))
+                trailing_blocks.extend(blks)
+            continue
+        nkey = _norm_key(key)
+        if _finding_meta_role(nkey) is not None:
+            # metadata line -> split into middot/pipe-separated **Key:** value pairs
+            last = None
+            for chunk in _META_SPLIT_RE.split(f"**{key}:** {val}"):
+                pm = _KEY_LINE_RE.match(chunk.strip())
+                if not pm:
+                    if last is not None:
+                        lab, cv = roles[last]
+                        roles[last] = (lab, (cv + " · " + chunk.strip()).strip())
+                    continue
+                ck, cv = pm.group(1).strip(), pm.group(2).strip()
+                crole = _finding_meta_role(_norm_key(ck))
+                if crole is None:
+                    extra_rows.append((ck, cv))   # faithful: keep an unknown field as its own row
+                    last = None
+                    continue
+                rk, rlabel = crole
+                roles[rk] = (rlabel if rlabel is not None else ck, cv)
+                last = rk
+            trailing_blocks.extend(blks)
+        elif nkey in ("summary", "description", "overview"):
+            if val:
+                lead_blocks.append(Block(kind="para", lines=[val]))
+            lead_blocks.extend(blks)
+        else:
+            body = ([Block(kind="para", lines=[val])] if val else []) + list(blks)
+            det.subsections.append((key.strip(), body))
+
+    meta_signals = {"cvss", "cwe", "owasp", "wstg", "affected", "endpoint", "status", "attacktype"}
+    det.structured = any(r in roles for r in meta_signals)
+    if not det.structured:
+        return det
+
+    det.cvss_score = _finding_cvss(sec)
+
+    def _push(label):
+        label = (label or "").strip()
+        if label:
+            det.pills.append(label)
+
+    if "attacktype" in roles:
+        _push(roles["attacktype"][1])
+    if "cwe" in roles:
+        m = re.search(r"CWE[-\s]?\d+", roles["cwe"][1], re.I)
+        _push(m.group(0).replace(" ", "-").upper() if m else roles["cwe"][1])
+    if "owasp" in roles:
+        for part in re.split(r"\s*;\s*", roles["owasp"][1]):
+            _push(part)
+    if "wstg" in roles:
+        for part in re.split(r"\s*;\s*", roles["wstg"][1]):
+            _push(part)
+    if "likelihood" in roles:
+        _push("Likelihood: " + roles["likelihood"][1])
+    if "confidence" in roles:
+        _push("Confidence: " + roles["confidence"][1])
+
+    if "attacktype" in roles:
+        det.rows.append((roles["attacktype"][0], roles["attacktype"][1], "text"))
+    det.rows.append(("Severity", "", "severity"))
+    if "cvss" in roles:
+        vector = _CVSS_TAIL_RE.sub("", roles["cvss"][1]).replace("`", "").strip()
+        det.rows.append((roles["cvss"][0], vector, "mono"))
+    for role in ("status", "detected"):
+        if role in roles:
+            det.rows.append((roles[role][0], roles[role][1], "text"))
+    if "affected" in roles:
+        det.rows.append((roles["affected"][0], roles["affected"][1], "mono"))
+    elif "endpoint" in roles:
+        det.rows.append((roles["endpoint"][0], roles["endpoint"][1], "mono"))
+    if "potential" in roles:
+        det.rows.append((roles["potential"][0], roles["potential"][1], "text"))
+    for role in ("iso", "soc", "attack"):
+        if role in roles:
+            det.rows.append((roles[role][0], roles[role][1], "text"))
+    det.rows.extend((lab, cv, "text") for lab, cv in extra_rows)
+
+    det.lead = lead_blocks
+    if trailing_bullets:
+        det.trailing.append(Block(kind="bullet", lines=trailing_bullets))
+    det.trailing.extend(trailing_blocks)
+    return det
+
+
+def _code_prompt_split(line: str):
+    """Split a code line into (indent, has_prompt, rest). A leading shell `$` becomes a green prompt; the
+    rest of the line stays light. Tabs are expanded so indentation survives in HTML/PDF/DOCX."""
+    expanded = (line or "").replace("\t", "    ")
+    stripped = expanded.lstrip(" ")
+    indent = expanded[:len(expanded) - len(stripped)]
+    if stripped == "$" or stripped.startswith("$ "):
+        return indent, True, stripped[1:]
+    return indent, False, expanded[len(indent):] if indent else expanded
+
+
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
            "October", "November", "December")
 
@@ -662,7 +881,7 @@ def _html_block(block: Block) -> str:
     if block.kind == "blockquote":
         return "<blockquote>" + "<br>".join(inline_to_html(l) for l in block.lines) + "</blockquote>"
     if block.kind == "code":
-        return "<pre><code>" + _html.escape("\n".join(block.lines)) + "</code></pre>"
+        return _code_block_html(block)
     if block.kind == "table" and block.rows:
         head = block.rows[0]
         body = block.rows[1:]
@@ -673,6 +892,58 @@ def _html_block(block: Block) -> str:
             trs.append(f"<tr>{tds}</tr>")
         return f"<table><thead><tr>{th}</tr></thead><tbody>{''.join(trs)}</tbody></table>"
     return ""
+
+
+def _code_block_html(block: Block) -> str:
+    """A fenced/block code panel rendered as a DARK 'command window' (near-black #0d1014, light mono text).
+    An optional top header bar carries the fence's info-string label; a leading shell `$` turns green.
+    INLINE single-backtick code is untouched -- it stays the light rounded pill from the `code` CSS rule."""
+    head = (f'<div class="code-head">{_html.escape(block.lang)}</div>' if block.lang else "")
+    body = "\n".join(_code_line_html(l) for l in (block.lines or [""]))
+    return f'<div class="codeblock">{head}<pre class="code-body"><code>{body}</code></pre></div>'
+
+
+def _code_line_html(line: str) -> str:
+    indent, prompt, rest = _code_prompt_split(line)
+    if prompt:
+        return (_html.escape(indent) + '<span class="cmd-prompt">$</span>' + _html.escape(rest))
+    return _html.escape(indent + rest)
+
+
+def _tag_pills_html(pills: list) -> str:
+    if not pills:
+        return ""
+    chips = "".join(f'<span class="tag-pill">{_html.escape(p)}</span>' for p in pills)
+    return f'<div class="tag-row">{chips}</div>'
+
+
+def _detail_table_html(sec: "Section", det: "FindingDetail") -> str:
+    rows = []
+    for label, value, kind in det.rows:
+        if kind == "severity":
+            cell = _sev_pill_html(sec.severity, det.cvss_score)
+        elif kind == "mono":
+            cell = f'<span class="mono">{_html.escape(value.replace("`", ""))}</span>'
+        else:
+            cell = inline_to_html(value)
+        rows.append(f'<tr><th>{_html.escape(label)}</th><td>{cell}</td></tr>')
+    return ('<table class="meta-table detail-table"><tbody>' + "".join(rows) + '</tbody></table>')
+
+
+def _finding_body_html(sec: "Section") -> str:
+    """The finding card body: a row of tag pills, an optional lead paragraph, the key/value details table,
+    then the prose subsections as dashed-rule subheadings -- or the plain blocks when not structured."""
+    det = extract_finding_detail(sec)
+    if not det.structured:
+        return "".join(_html_block(b) for b in sec.blocks)
+    parts = [_tag_pills_html(det.pills)]
+    parts.extend(_html_block(b) for b in det.lead)
+    parts.append(_detail_table_html(sec, det))
+    for heading, blocks in det.subsections:
+        parts.append(f'<h4 class="finding-sub">{_html.escape(heading)}</h4>')
+        parts.extend(_html_block(b) for b in blocks)
+    parts.extend(_html_block(b) for b in det.trailing)
+    return "".join(parts)
 
 
 def _sev_pill_html(severity: str, cvss: str = "") -> str:
@@ -759,7 +1030,6 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
     for sec in model.sections:
         tag = f"h{min(sec.level, 6)}"
         brk = " section-break" if (brand.section_page_breaks and sec.level == 2) else ""
-        inner = "".join(_html_block(b) for b in sec.blocks)
         if sec.severity:
             if not overview_emitted:  # first finding -> precede the risk-ordered cards with the overview
                 body_parts.append('<section class="overview">'
@@ -782,8 +1052,9 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
                 f'<section class="lvl{sec.level} finding{brk}" id="{sec.anchor}" '
                 f'style="--sev:{color};--sev-tint:{tint}">'
                 f'<div class="finding-head"><{tag}>{heading}</{tag}></div>'
-                f'<div class="finding-body">{inner}</div></section>')
+                f'<div class="finding-body">{_finding_body_html(sec)}</div></section>')
         else:
+            inner = "".join(_html_block(b) for b in sec.blocks)
             num = f'<span class="sec-num">{_html.escape(sec.number)}.</span> ' if sec.number else ""
             heading = f'{num}{_html.escape(sec.title)}'
             hcls = "rule-h2" if sec.level == 2 else ("rule-h3" if sec.level == 3 else "")
@@ -791,7 +1062,7 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
                 f'<section class="lvl{sec.level}{brk}" id="{sec.anchor}">'
                 f'<{tag} class="{hcls}">{heading}</{tag}>{inner}</section>')
 
-    css = _inter_font_face_css() + _HTML_CSS.format(accent=brand.accent_color)
+    css = _inter_font_face_css() + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK)
     short_conf = "Confidential"
     return _HTML_SHELL.format(
         css=css,
@@ -874,8 +1145,26 @@ blockquote p {{ margin: 0; }}
     display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
 .finding .finding-title {{ color: var(--accent); font-weight: 600; }}
 .finding .finding-head .sev-badge {{ margin-left: auto; }}
-.finding .finding-body {{ padding: 4px 16px 10px; }}
+.finding .finding-body {{ padding: 4px 16px 12px; }}
 .finding .finding-body h4 {{ color: var(--strong); font-size: 0.9em; }}
+/* finding detail: tag pills (light bordered chips) + key/value details table + prose subsections */
+.tag-row {{ margin: 12px 0 4px; }}
+.tag-pill {{ display: inline-block; border: 1px solid var(--line); color: var(--ink); background: #fff;
+    border-radius: 999px; padding: 3px 11px; font-size: 0.76em; line-height: 1.5; margin: 0 6px 7px 0;
+    white-space: nowrap; }}
+.detail-table {{ margin: 12px 0 14px; }}
+.detail-table th {{ width: 26%; white-space: nowrap; font-weight: 600; }}
+.detail-table td .mono, span.mono {{ font-family: {mono}; font-size: 0.9em; color: var(--ink); }}
+.finding .finding-sub {{ color: var(--strong); font-weight: 600; font-size: 0.96em; margin: 18px 0 8px;
+    padding-bottom: 6px; border-bottom: 1px dashed var(--hair); }}
+/* dark "command window" code block -- fenced/block code only; INLINE `code` stays a light pill */
+.codeblock {{ margin: 14px 0; border-radius: 9px; overflow: hidden; background: #0d1014; }}
+.codeblock .code-head {{ background: #23282f; color: #7d8590; padding: 7px 14px; font-size: 0.72em;
+    font-family: {mono}; letter-spacing: .03em; }}
+.codeblock pre.code-body {{ margin: 0; border: 0; border-radius: 0; background: #0d1014; color: #e6edf3;
+    padding: 13px 16px; font-size: 0.8em; line-height: 1.55; overflow-x: auto; }}
+.codeblock pre.code-body code {{ background: none; border: 0; padding: 0; color: #e6edf3; font-size: 1em; }}
+.codeblock .cmd-prompt {{ color: #7ee787; font-weight: 600; }}
 /* toc */
 .toc ul {{ list-style: none; padding: 0; margin: 10px 0 0; }}
 .toc li a {{ display: flex; align-items: baseline; text-decoration: none; color: var(--strong); padding: 6px 0; }}
@@ -1215,10 +1504,105 @@ def _block_to_docx(block: Block) -> str:
     if block.kind == "blockquote":
         return "".join(_para(_inline_runs_docx(l), style="Quote") for l in block.lines)
     if block.kind == "code":
-        return "".join(_para(_run(l, mono=True), style="CodeBlock") for l in (block.lines or [""]))
+        return _docx_dark_code(block)
     if block.kind == "table":
         return _docx_table(block.rows)
     return ""
+
+
+def _codedark_run(text: str, color: str) -> str:
+    """A light mono run on the dark code panel (color is a 6-hex, no '#')."""
+    if not text:
+        return ""
+    return (f'<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>'
+            f'<w:color w:val="{color}"/><w:sz w:val="18"/></w:rPr>'
+            f'<w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>')
+
+
+def _docx_dark_code(block: Block) -> str:
+    """Approximate the dark 'command window': a near-black shaded paragraph per line with light mono runs
+    (#E6EDF3), an optional dim-grey label bar (#23282F / #7D8590), and a green leading shell `$` (#7EE787).
+    Inline code is untouched elsewhere -- only fenced/block code is darkened."""
+    out = []
+    if block.lang:
+        hp = ('<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="23282F"/>'
+              '<w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>')
+        out.append(f"<w:p>{hp}{_codedark_run(block.lang, '7D8590')}</w:p>")
+    body_ppr = ('<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="0D1014"/>'
+                '<w:spacing w:before="0" w:after="0" w:line="252" w:lineRule="auto"/></w:pPr>')
+    for line in (block.lines or [""]):
+        indent, prompt, rest = _code_prompt_split(line)
+        if prompt:
+            runs = _codedark_run(indent, "E6EDF3") + _codedark_run("$", "7EE787") + _codedark_run(rest, "E6EDF3")
+        else:
+            runs = _codedark_run(indent + rest, "E6EDF3") or _codedark_run(" ", "0D1014")
+        out.append(f"<w:p>{body_ppr}{runs}</w:p>")
+    out.append("<w:p/>")
+    return "".join(out)
+
+
+def _docx_tag_pills(pills: list) -> str:
+    """A finding's tag pills as a paragraph of light shaded runs (approximating the bordered chips)."""
+    runs = []
+    for p in pills:
+        runs.append('<w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="EEF1F5"/>'
+                    '<w:color w:val="2F3440"/><w:sz w:val="16"/></w:rPr>'
+                    f'<w:t xml:space="preserve">  {_xml_escape(p)}  </w:t></w:r>')
+        runs.append(_run("  "))
+    return _para("".join(runs))
+
+
+def _docx_detail_table(sec: "Section", det: "FindingDetail") -> str:
+    """The finding details as a 2-column key/value table (shaded key column, mono / severity value cells)."""
+    borders = ("<w:tblBorders>"
+               + "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="CED1D8"/>'
+                         for e in ("top", "left", "bottom", "right", "insideH", "insideV"))
+               + "</w:tblBorders>")
+    cell_mar = ('<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/>'
+                '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
+    tbl_pr = f'<w:tblPr><w:tblW w:w="0" w:type="auto"/>{borders}{cell_mar}</w:tblPr>'
+    grid = '<w:gridCol w:w="2600"/><w:gridCol w:w="6600"/>'
+    cell_ppr = '<w:pPr><w:spacing w:before="20" w:after="20" w:line="252" w:lineRule="auto"/></w:pPr>'
+    out = [f"<w:tbl>{tbl_pr}<w:tblGrid>{grid}</w:tblGrid>"]
+    for label, value, kind in det.rows:
+        key_shade = '<w:shd w:val="clear" w:color="auto" w:fill="F4F7FA"/>'
+        key_runs = _run(label, bold=True, color="111111")
+        if kind == "severity":
+            score = ("   " + det.cvss_score) if det.cvss_score else ""
+            fg = (SEVERITY_CHIP_TEXT.get(sec.severity) or "#8e94a1").lstrip("#")
+            val_runs = _run(sec.severity.capitalize() + score, bold=True, color="#" + fg)
+        elif kind == "mono":
+            val_runs = _run(value.replace("`", ""), mono=True)
+        else:
+            val_runs = _inline_runs_docx(value)
+        out.append(
+            f'<w:tr><w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/>{key_shade}</w:tcPr>'
+            f'<w:p>{cell_ppr}{key_runs}</w:p></w:tc>'
+            f'<w:tc><w:tcPr><w:tcW w:w="6600" w:type="dxa"/></w:tcPr>'
+            f'<w:p>{cell_ppr}{val_runs}</w:p></w:tc></w:tr>')
+    out.append("</w:tbl><w:p/>")
+    return "".join(out)
+
+
+def _docx_finding_body(sec: "Section") -> str:
+    """A finding's DOCX body: tag pills + the details table + prose subsections (Heading3), or the plain
+    blocks when the finding has no structured metadata (graceful fallback)."""
+    det = extract_finding_detail(sec)
+    if not det.structured:
+        return "".join(_block_to_docx(b) for b in sec.blocks)
+    out = []
+    if det.pills:
+        out.append(_docx_tag_pills(det.pills))
+    for b in det.lead:
+        out.append(_block_to_docx(b))
+    out.append(_docx_detail_table(sec, det))
+    for heading, blocks in det.subsections:
+        out.append(_text_para(heading, style="Heading3"))
+        for b in blocks:
+            out.append(_block_to_docx(b))
+    for b in det.trailing:
+        out.append(_block_to_docx(b))
+    return "".join(out)
 
 
 def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str) -> str:
@@ -1249,11 +1633,12 @@ def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str) ->
         pbb = brand.section_page_breaks and sec.level == 2
         if sec.severity:
             parts.append(_docx_finding_heading(sec, style, pbb))
+            parts.append(_docx_finding_body(sec))
         else:
             label = f"{sec.number}  {sec.title}" if sec.number else sec.title
             parts.append(_text_para(label, style=style, page_break_before=pbb))
-        for blk in sec.blocks:
-            parts.append(_block_to_docx(blk))
+            for blk in sec.blocks:
+                parts.append(_block_to_docx(blk))
     return _docx_document(parts)
 
 
@@ -1489,7 +1874,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     from reportlab.lib.units import mm
     from reportlab.lib import colors
     from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table,
-                                    TableStyle, Preformatted, Flowable, KeepTogether)
+                                    TableStyle, Preformatted, XPreformatted, Flowable, KeepTogether)
     from reportlab.platypus.flowables import HRFlowable
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
@@ -1529,6 +1914,12 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                           backColor=soft, borderColor=hair, borderWidth=0.5, borderPadding=6,
                           spaceBefore=3, spaceAfter=6)
     pill_st = ParagraphStyle("Pill", fontName=BODY_F, fontSize=8, leading=10)
+    tag_st = ParagraphStyle("Tag", fontName=BODY_F, fontSize=8, leading=10, textColor=ink)
+    mono_body = ParagraphStyle("MonoBody", fontName=MONO_F, fontSize=8.3, leading=12, textColor=ink)
+    code_dark = ParagraphStyle("CodeDark", fontName=MONO_F, fontSize=8, leading=12,
+                               textColor=colors.HexColor("#e6edf3"))
+    code_head = ParagraphStyle("CodeHead", fontName=MONO_F, fontSize=7.5, leading=10,
+                               textColor=colors.HexColor("#7d8590"))
     toc_st = ParagraphStyle("Toc", fontName=BODY_F, fontSize=9.5, leading=17, textColor=strong)
     toc_st3 = ParagraphStyle("Toc3", parent=toc_st, textColor=ink)
     find_st = ParagraphStyle("FindHead", fontName=HEAD_F, fontSize=11.5, leading=15, textColor=accent)
@@ -1741,6 +2132,94 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9)]))
         return t
 
+    def _tag_chip(label):
+        w = stringWidth(label, BODY_F, 8) + 18
+        t = Table([[Paragraph(f'<font color="{INK}">{esc(label)}</font>', tag_st)]],
+                  colWidths=[w], hAlign="LEFT")
+        t.setStyle(TableStyle([
+            ("ROUNDEDCORNERS", [8, 8, 8, 8]),
+            ("BOX", (0, 0), (-1, -1), 0.5, line),
+            ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9)]))
+        return t, w
+
+    def tag_pills(labels):
+        """A row (wrapping to several rows) of light bordered tag chips, stacked as a 1-column table."""
+        gap = 6
+        rows, cur, curw = [], [], 0.0
+        for lab in labels:
+            chip, w = _tag_chip(lab)
+            if cur and curw + gap + w > CONTENT_W:
+                rows.append(cur)
+                cur, curw = [], 0.0
+            cur.append((chip, w))
+            curw += (gap if curw else 0) + w
+        if cur:
+            rows.append(cur)
+        row_tables = []
+        for row in rows:
+            data = [[c for c, _ in row]]
+            rt = Table(data, colWidths=[w for _, w in row], hAlign="LEFT")
+            rt.setStyle(TableStyle([
+                ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), gap),
+                ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+            row_tables.append([rt])
+        outer = Table(row_tables, colWidths=[CONTENT_W], hAlign="LEFT")
+        outer.setStyle(TableStyle([
+            ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        return outer
+
+    def detail_table(sec, det):
+        data = []
+        for label, value, kind in det.rows:
+            if kind == "severity":
+                vcell = pill(sec.severity, det.cvss_score)
+            elif kind == "mono":
+                vcell = Paragraph(esc(value.replace("`", "")), mono_body)
+            else:
+                vcell = Paragraph(inline(value), body)
+            data.append([Paragraph(esc(label), kvkey), vcell])
+        styles = [
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, line),
+            ("BOX", (0, 0), (-1, -1), 0.5, line),
+            ("BACKGROUND", (0, 0), (0, -1), head_fill),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ]
+        return _rounded(data, styles, col_widths=[CONTENT_W * 0.26, CONTENT_W * 0.74])
+
+    def dark_code(blk):
+        """A fenced/block code panel as a DARK rounded 'command window' (near-black #0d1014, light mono
+        text), an optional header bar carrying the fence label, and a green leading shell `$`."""
+        def markup(line):
+            indent, prompt, rest = _code_prompt_split(line)
+            if prompt:
+                return f'{indent}<font color="#7ee787">$</font>{esc(rest)}'
+            return esc(indent + rest)
+        text = "\n".join(markup(l) for l in (blk.lines or [""]))
+        cells, st = [], [
+            ("ROUNDEDCORNERS", [9, 9, 9, 9]), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 14), ("RIGHTPADDING", (0, 0), (-1, -1), 14)]
+        if blk.lang:
+            cells.append([Paragraph(esc(blk.lang), code_head)])
+            cells.append([XPreformatted(text, code_dark)])
+            st += [("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#23282f")),
+                   ("BACKGROUND", (0, 1), (0, 1), colors.HexColor("#0d1014")),
+                   ("TOPPADDING", (0, 0), (0, 0), 7), ("BOTTOMPADDING", (0, 0), (0, 0), 7),
+                   ("TOPPADDING", (0, 1), (0, 1), 11), ("BOTTOMPADDING", (0, 1), (0, 1), 13)]
+        else:
+            cells.append([XPreformatted(text, code_dark)])
+            st += [("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0d1014")),
+                   ("TOPPADDING", (0, 0), (-1, -1), 12), ("BOTTOMPADDING", (0, 0), (-1, -1), 13)]
+        t = Table(cells, colWidths=[CONTENT_W], hAlign="LEFT")
+        t.setStyle(TableStyle(st))
+        return t
+
     class _StackedBar(Flowable):
         def __init__(self, segments, width, height=12, gap=2):
             super().__init__()
@@ -1839,9 +2318,32 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             for l in blk.lines:
                 flow.append(Paragraph(f"<i>{inline(l)}</i>", bodym))
         elif blk.kind == "code":
-            flow.append(Preformatted("\n".join(blk.lines), code))
+            flow.append(dark_code(blk))
         elif blk.kind == "table" and blk.rows:
             flow.append(md_table(blk.rows))
+
+    def render_finding_detail(sec):
+        """A finding's body: tag pills + the key/value details table + prose subsections (H3), or the plain
+        blocks when the finding has no structured metadata (graceful fallback)."""
+        det = extract_finding_detail(sec)
+        if not det.structured:
+            for blk in sec.blocks:
+                render_block(blk)
+            return
+        if det.pills:
+            flow.append(tag_pills(det.pills))
+            flow.append(Spacer(1, 4))
+        for blk in det.lead:
+            render_block(blk)
+        flow.append(Spacer(1, 2))
+        flow.append(detail_table(sec, det))
+        flow.append(Spacer(1, 4))
+        for heading, blocks in det.subsections:
+            h3_heading(heading)
+            for blk in blocks:
+                render_block(blk)
+        for blk in det.trailing:
+            render_block(blk)
 
     def h2_heading(text):
         flow.append(Paragraph(esc(text), h2))
@@ -1898,15 +2400,23 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                 flow.append(findings_index(counted))
                 flow.append(Spacer(1, 6))
                 overview_emitted = True
+            _det = extract_finding_detail(sec)
             flow.append(Spacer(1, 10))
-            flow.append(KeepTogether([finding_card_heading(sec), Spacer(1, 5),
-                                      pill(sec.severity, _finding_cvss(sec)), Spacer(1, 4)]))
+            # structured findings carry the severity in the details table, so the card header stays clean;
+            # an unstructured finding keeps the severity pill under the heading.
+            header = [finding_card_heading(sec), Spacer(1, 5)]
+            if not _det.structured:
+                header += [pill(sec.severity, _finding_cvss(sec)), Spacer(1, 4)]
+            flow.append(KeepTogether(header))
+            render_finding_detail(sec)
         elif sec.level == 2:
             h2_heading(f"{sec.number}. {sec.title}" if sec.number else sec.title)
+            for blk in sec.blocks:
+                render_block(blk)
         else:
             h3_heading(f"{sec.number} {sec.title}" if sec.number else sec.title)
-        for blk in sec.blocks:
-            render_block(blk)
+            for blk in sec.blocks:
+                render_block(blk)
 
     doc = SimpleDocTemplate(str(out_path), pagesize=A4,
                             leftMargin=LM, rightMargin=RM,
