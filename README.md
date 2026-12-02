@@ -50,32 +50,11 @@ Two complementary views of the same engine: a **three-tier structure** (what the
 
 ### The three tiers
 
-```mermaid
-graph TD
-    classDef t1 fill:#3b0d0d,stroke:#b91c1c,color:#fee2e2;
-    classDef t2 fill:#4a1111,stroke:#ef4444,color:#fee2e2;
-    classDef t3 fill:#5b1414,stroke:#f87171,color:#fee2e2;
+<div align="center">
 
-    subgraph T1["Tier 1 — Global Recon (in order)"]
-        HD[host / content discovery]:::t1
-        JS["js-analysis* (conditional)"]:::t1
-    end
-    subgraph T2["Tier 2 — Vuln Categories (findings)"]
-        CTX[&lt;class&gt;-context feeders]:::t2
-        VAR[variant / category agents<br/>xss-* · sqli-* · ssrf-* · …]:::t2
-    end
-    subgraph T3["Tier 3 — Red Team (mission + capability)"]
-        MIS[mission: Bug Bounty · CTF Solver · class Hunters]:::t3
-        CAP[capability: CVE Intel · Exploit Gen · Attack Chain · Param Opt]:::t3
-    end
+<img src="assets/three-tiers-v3.svg" alt="The three tiers — Tier 1 Global Recon &rarr; Tier 2 Vuln Categories &rarr; Tier 3 Red Team, with typed artifacts flowing up into reporting" width="100%" />
 
-    HD --> JS
-    HD --> CTX
-    JS --> CTX --> VAR
-    VAR --> MIS
-    VAR --> CAP
-    MIS --> REP[reporting]
-```
+</div>
 
 - **Tier 1 — Global recon** runs once, in order (`osint → host → content → js-analysis`), and feeds everything. `js-analysis`\* (endpoints, params, secrets, DOM sinks, tech) is **downstream of host/content discovery and conditional** — skip it on JS-less / pure-API targets.
 - **Tier 2 — Vuln categories** are the finding producers. **Compound** classes (XSS, SQLi, SSRF, …) decompose into a `<class>-context` feeder + one agent per variant; **atomic** classes (CSRF, open-redirect, …) are a single agent. See [`skills/_contract/vuln-catalog.md`](skills/_contract/vuln-catalog.md).
@@ -85,41 +64,11 @@ graph TD
 
 Those tiers are the *structure*; this is the *flow*. Authorization → recon → a gated, model-diverse hunt that feeds its own discoveries back into recon → a cross-model exhaustion check → report. Every finding passes an independent reviewer, every category must prove depth (a merely *blocked* class can't pass as covered), and nothing reaches the report until a **different-model** adversary fails to find a gap.
 
-```mermaid
-flowchart TD
-    classDef gate fill:#1e1b4b,stroke:#8b5cf6,color:#ede9fe;
-    classDef recon fill:#3b0d0d,stroke:#b91c1c,color:#fee2e2;
-    classDef hunt fill:#4a1111,stroke:#ef4444,color:#fee2e2;
-    classDef rev fill:#07314a,stroke:#38bdf8,color:#e0f2fe;
-    classDef out fill:#0b3b1e,stroke:#22c55e,color:#dcfce7;
+<div align="center">
 
-    A([Authorization + scope gate<br/>RoE · allowlist · approval-gated phases]):::gate --> R1
+<img src="assets/engagement-flow-v3.svg" alt="The engagement flow — authorization &amp; scope gate &rarr; recon &rarr; a gated, model-diverse hunt (per-class executor &rarr; independent verify reviewer) with feedback loops &rarr; recall audit &amp; cross-model exhaustion gate &rarr; report" width="100%" />
 
-    subgraph RECON["① Recon — Tier 1 feeders, once, in order"]
-        R1[osint → host → content → js-analysis]:::recon --> R2[coverage + surface ledgers<br/>· strategist hunt plan]:::recon
-    end
-
-    R2 --> SQ{session live?}:::gate
-    SQ -- dead / expiring --> SR[front-load session-independent classes<br/>flag dependent queue · needs fresh-session]:::recon --> EX
-    SQ -- live --> EX
-
-    subgraph HUNT["② Gated hunt — model-diverse waves"]
-        EX[per-class executor<br/>xss · sqli · ssrf · idor · jwt · bola · …]:::hunt --> VF["&lt;class&gt;-verify reviewer<br/>independent · fresh context · adversarial"]:::rev
-        VF -- accepted only --> FN[(findings)]:::hunt
-        VF -- rejected --> DR[dropped]:::rev
-    end
-
-    FN -. new surface .-> R2
-    FN --> RA[recall audit · coverage gate<br/>blocked ≠ covered]:::rev
-    RA --> XA[[cross-model exhaustion adversary<br/>disprove 'complete' · HARD gate]]:::rev
-    XA -- gap found --> EX
-    XA -- no gaps --> CH
-
-    subgraph REPORT["③ Report — accepted findings only"]
-        CH[attack-chain + exploit<br/>approval-gated · benign PoC]:::out --> RP[reporting + consolidated findings]:::out
-        RP --> DC[engagement docs · attestation · retest<br/>+ VRT-validated bug-bounty submission]:::out
-    end
-```
+</div>
 
 **Legend —** 🟣 gate · 🔴 recon / executor · 🔵 independent reviewer & cross-model adversary · 🟢 output. The two loops are the whole point: **confirmed findings flow back into recon** (re-convergence, until a fixpoint — an SSRF that reveals an internal host reopens that surface), and **a gap the adversary names reopens the hunt** (it's a hard gate, not advice).
 
