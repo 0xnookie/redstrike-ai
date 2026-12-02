@@ -70,25 +70,47 @@ except ImportError:  # pragma: no cover - only hit under path-based loading with
 
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
-# severity -> a restrained accent colour (readable on white) for the finding chip + card accent.
-# A modern warm->cool ramp: critical the deepest red ... info the coolest slate. Brand-neutral
-# placeholder palette -- swap per brand. Kept AA-contrast on white so a chip/label stays legible.
+# severity -> the solid severity colour (dot / stacked-bar segment / strong label). Brand-neutral
+# placeholder palette. Kept AA-legible so a chip label stays readable on its own pale tint.
 SEVERITY_COLOR = {
-    "critical": "#9f1d21",
-    "high": "#c2410c",
-    "medium": "#b45309",
-    "low": "#2563eb",
-    "info": "#475569",
+    "critical": "#be1e1e",
+    "high": "#ff4c00",
+    "medium": "#ff9e02",
+    "low": "#3b7fff",
+    "info": "#8e94a1",
 }
-# A pale tint of each severity -- the finding-card header band + the severity chip fill. Strong
-# `SEVERITY_COLOR` text stays readable on top of its own tint.
+# A pale tint of each severity -- the severity chip / pill fill. Strong chip text stays readable on it.
 SEVERITY_TINT = {
-    "critical": "#fbeaea",
-    "high": "#fdeee4",
-    "medium": "#fbf1e2",
-    "low": "#eaf0fd",
+    "critical": "#fde9e9",
+    "high": "#ffede5",
+    "medium": "#fff5e6",
+    "low": "#ebf2ff",
     "info": "#eef1f5",
 }
+# severity -> the chip LABEL text colour (darkened where the solid colour would be too light on the
+# pale tint -- notably amber `medium`, which uses a deep amber for AA contrast).
+SEVERITY_CHIP_TEXT = {
+    "critical": "#be1e1e",
+    "high": "#c23b04",
+    "medium": "#995f01",
+    "low": "#2f6bdf",
+    "info": "#5b6673",
+}
+
+# --------------------------------------------------------------------------------------------------
+# Core document palette (brand-neutral; independent of the configurable brand accent). These match the
+# clean "assessment report" house style: near-black headings, soft-ink body, muted secondary text, a
+# pale table-header fill with thin cool-grey borders, and a dark dramatic cover.
+# --------------------------------------------------------------------------------------------------
+INK = "#2f3440"            # body text
+STRONG = "#111111"         # headings / strong emphasis
+MUTED = "#8e94a1"          # secondary / captions / metadata
+HAIRLINE = "#dee1e5"       # dashed sub-rules, faint separators
+TABLE_BORDER = "#ced1d8"   # table gridlines
+TABLE_HEADER_FILL = "#f4f7fa"  # table header band
+SOFT = "#f6f7f9"           # code / inset background
+COVER_BG = "#0b0d10"       # near-black full-bleed cover panel
+COVER_GLOW = "#be1e1e"     # the deep-red glow rising from the cover's bottom-centre
 
 
 # --------------------------------------------------------------------------------------------------
@@ -270,8 +292,8 @@ class BrandConfig:
     firm_tagline: str = "Offensive Security Assessment"
     logo_text: str = "[ LOGO ]"
     letterhead: str = "<LETTERHEAD -- configure firm name, address, contact>"
-    primary_color: str = "#1f2a44"
-    accent_color: str = "#b4452e"
+    primary_color: str = "#111111"
+    accent_color: str = "#ed2626"
     confidentiality: str = "CONFIDENTIAL"
     footer_note: str = "Confidential -- for the named recipient only. Do not distribute."
     cover_note: str = ("This document packages the engagement's markdown source. The markdown remains the "
@@ -546,6 +568,88 @@ def build_toc(model: ReportModel, max_depth: int = 2) -> list:
 
 
 # --------------------------------------------------------------------------------------------------
+# Findings analysis -- PRESENTATION-ONLY. We never re-derive a severity or re-judge a finding: we only
+# COUNT the finding sections the markdown already tagged (`[Severity] ... (RS-...)`) and lift the CVSS
+# score the writeup already prints, so the overview stat-card + findings index re-flow existing facts.
+# --------------------------------------------------------------------------------------------------
+_CVSS_SCORE_RE = re.compile(r"\((\d{1,2}(?:\.\d)?)\)")
+
+
+def finding_sections(model: ReportModel) -> list:
+    """The sections the markdown already marked as findings (a severity was detected on the heading)."""
+    return [s for s in model.sections if s.severity]
+
+
+# A COMPOSITE / kill-chain finding composes already-counted findings; by the redstrike reporting
+# convention it is EXCLUDED from the severity distribution + the numbered vulnerabilities index (it
+# still gets its full writeup under Attack Chains). We detect it deterministically -- NOT by re-judging
+# severity -- via the finding living under an "Attack Chains" / kill-chain H2 heading, the same signal
+# the Executive Summary's own counts use.
+_CHAIN_HEADING_RE = re.compile(r"\b(?:attack|kill)[\s-]*chain", re.IGNORECASE)
+
+
+def _is_chain_heading(title: str) -> bool:
+    return bool(_CHAIN_HEADING_RE.search(title or ""))
+
+
+def counted_finding_sections(model: ReportModel) -> list:
+    """Finding sections that COUNT toward the severity distribution + the numbered index: all findings
+    EXCEPT composite/kill-chain ones (those under an 'Attack Chains'/kill-chain heading). Deterministic,
+    presentation-only -- it never re-derives a severity, it only mirrors where the report filed each
+    finding, so the stat card + index agree with the Executive Summary."""
+    counted = []
+    parent_is_chain = False
+    for sec in model.sections:
+        if sec.level <= 2:
+            parent_is_chain = _is_chain_heading(sec.title)
+        if sec.severity and not parent_is_chain:
+            counted.append(sec)
+    return counted
+
+
+def severity_counts(findings: list) -> dict:
+    """Count the given finding sections by severity (presentation-only -- no re-derivation)."""
+    counts = {s: 0 for s in SEVERITIES}
+    for sec in findings:
+        if sec.severity in counts:
+            counts[sec.severity] += 1
+    return counts
+
+
+def _finding_cvss(sec: "Section") -> str:
+    """Lift the CVSS score the writeup already prints (first `(N.N)` after a 'CVSS' mention), or ''."""
+    for blk in sec.blocks:
+        for line in (blk.lines or []):
+            if "CVSS" in line or "cvss" in line:
+                m = _CVSS_SCORE_RE.search(line)
+                if m:
+                    return m.group(1)
+        # a table cell might carry it too
+        for row in (blk.rows or []):
+            for cell in row:
+                if "CVSS" in cell:
+                    m = _CVSS_SCORE_RE.search(cell)
+                    if m:
+                        return m.group(1)
+    return ""
+
+
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+           "October", "November", "December")
+
+
+def _long_date(now: str) -> str:
+    """'2026-11-13T...' -> 'November 13, 2026' (the cover's human date); pass through on any surprise."""
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", now or "")
+    if not m:
+        return now or ""
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if 1 <= mo <= 12:
+        return f"{_MONTHS[mo - 1]} {d}, {y}"
+    return now or ""
+
+
+# --------------------------------------------------------------------------------------------------
 # HTML renderer  (pure stdlib -- always available; the print-to-PDF deliverable + the PDF fallback)
 # --------------------------------------------------------------------------------------------------
 def _html_block(block: Block) -> str:
@@ -571,15 +675,76 @@ def _html_block(block: Block) -> str:
     return ""
 
 
+def _sev_pill_html(severity: str, cvss: str = "") -> str:
+    """A severity PILL: a pale-tinted rounded chip with a coloured label + an optional muted CVSS score,
+    matching the sample's findings-table / severity rows. Colours ride on inline custom props."""
+    tint = SEVERITY_TINT.get(severity, "#eef1f5")
+    txt = SEVERITY_CHIP_TEXT.get(severity, MUTED)
+    label = _html.escape(severity.capitalize())
+    score = (f'<span class="pill-score">{_html.escape(cvss)}</span>' if cvss else "")
+    return (f'<span class="sev-pill" style="--pill-bg:{tint};--pill-fg:{txt}">'
+            f'<span class="pill-label">{label}</span>{score}</span>')
+
+
+def _stat_card_html(findings: list) -> str:
+    """The findings-overview stat card: a big total + a horizontal STACKED severity bar + a legend.
+    Counts are a presentation-only tally of the findings already in the model (never re-derived)."""
+    counts = severity_counts(findings)
+    total = sum(counts.values())
+    present = [(s, counts[s]) for s in SEVERITIES if counts[s] > 0]
+    segs = "".join(
+        f'<span class="seg" style="flex:{c};background:{SEVERITY_COLOR[s]}" '
+        f'title="{c} {s}"></span>' for s, c in present)
+    legend = "".join(
+        f'<span class="leg"><span class="dot" style="background:{SEVERITY_COLOR[s]}"></span>'
+        f'<strong>{c}</strong>&nbsp;{s.capitalize()}</span>' for s, c in present)
+    return (
+        '<div class="statcard">'
+        f'<div class="stat-top"><span class="stat-total">{total}</span>'
+        '<span class="stat-total-label">Total validated findings</span></div>'
+        '<div class="stat-sub">Severity breakdown</div>'
+        f'<div class="stat-bar">{segs}</div>'
+        f'<div class="stat-legend">{legend}</div>'
+        '</div>')
+
+
+def _findings_index_html(findings: list) -> str:
+    """A clean findings index: # | Finding | Severity (CVSS) pill. Values re-flow the model as-is."""
+    rows = []
+    for i, sec in enumerate(findings, 1):
+        pill = _sev_pill_html(sec.severity, _finding_cvss(sec))
+        fid = (f'<span class="idx-id">{_html.escape(sec.finding_id)}</span>' if sec.finding_id else "")
+        link = f'<a href="#{sec.anchor}">{_html.escape(sec.title)}</a>'
+        rows.append(f'<tr><td class="idx-n">{i}</td><td class="idx-f">{link}{fid}</td>'
+                    f'<td class="idx-s">{pill}</td></tr>')
+    return ('<table class="findings-index"><thead><tr><th>#</th><th>Finding</th>'
+            '<th>Severity (CVSS)</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table>')
+
+
 def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None) -> str:
-    """A self-contained, branded, paginated HTML document (cover + letterhead + ToC + body).
-    Print-ready: @page margins, running page numbers (print engines) and page breaks per section."""
+    """A self-contained, branded, paginated HTML document: a dark dramatic cover, a Document-control
+    page, a ToC, a findings overview (stat card + index) and risk-ordered finding cards. Print-ready
+    (@page margins + running header/footer markers for print engines; page breaks per section)."""
     brand = brand or BrandConfig()
     now = now or _utc_now()
     toc = build_toc(model, brand.toc_max_depth)
+    findings = finding_sections(model)        # all findings -> each gets its detailed writeup card
+    counted = counted_finding_sections(model)  # excludes composite/kill-chain -> tally + numbered index
 
-    meta_rows = "".join(
-        f"<tr><th>{_html.escape(k)}</th><td>{inline_to_html(v)}</td></tr>" for k, v in model.meta.items())
+    # Document-control page -- the engagement metadata, moved OFF the cover onto a clean light table.
+    if model.meta:
+        meta_rows = "".join(
+            f'<tr><th>{_html.escape(k)}</th><td>{inline_to_html(v)}</td></tr>'
+            for k, v in model.meta.items())
+        doc_control = (
+            '<section class="docctl section-break">'
+            '<h2 class="rule-h2">Document control</h2>'
+            '<p class="lead">Engagement metadata for this report</p>'
+            f'<table class="meta-table"><tbody>{meta_rows}</tbody></table>'
+            '</section>')
+    else:
+        doc_control = ""
+
     toc_items = "".join(
         f'<li class="toc-l{e.level}"><a href="#{e.anchor}">'
         f'<span class="toc-num">{_html.escape(e.number)}</span>'
@@ -588,6 +753,7 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
         for e in toc)
 
     body_parts = []
+    overview_emitted = not counted  # inject the overview once, when there are counted (non-composite) findings
     for blk in model.preamble:
         body_parts.append(_html_block(blk))
     for sec in model.sections:
@@ -595,137 +761,181 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
         brk = " section-break" if (brand.section_page_breaks and sec.level == 2) else ""
         inner = "".join(_html_block(b) for b in sec.blocks)
         if sec.severity:
-            # a clean finding "card": a severity-tinted header band (chip + title + id) over a
-            # bordered body with a severity-coloured left accent. Colours ride on CSS custom props.
-            color = SEVERITY_COLOR.get(sec.severity, brand.primary_color)
-            tint = SEVERITY_TINT.get(sec.severity, "#f1f3f6")
+            if not overview_emitted:  # first finding -> precede the risk-ordered cards with the overview
+                body_parts.append('<section class="overview">'
+                                  '<h3 class="rule-h3">Findings overview</h3>'
+                                  + _stat_card_html(counted)
+                                  + '<h3 class="rule-h3">Vulnerabilities</h3>'
+                                  + _findings_index_html(counted) + '</section>')
+                overview_emitted = True
+            # a finding "card": a red-accent rounded header band (number + title + id + severity pill)
+            # over a bordered body. Severity colours ride on CSS custom props (--sev / --sev-tint).
+            color = SEVERITY_COLOR.get(sec.severity, brand.accent_color)
+            tint = SEVERITY_TINT.get(sec.severity, "#eef1f5")
             fid = (f'<span class="finding-id">{_html.escape(sec.finding_id)}</span>'
                    if sec.finding_id else "")
-            badge = f'<span class="sev-badge">{_html.escape(sec.severity.upper())}</span>'
-            num = f'<span class="finding-num">{_html.escape(sec.number)}</span>' if sec.number else ""
-            heading = f'{badge}<span class="finding-title">{_html.escape(sec.title)}</span>{fid}'
+            pill = _sev_pill_html(sec.severity, _finding_cvss(sec))
+            badge = f'<span class="sev-badge">{pill}</span>'
+            num = f'{_html.escape(sec.number)} ' if sec.number else ""
+            heading = f'<span class="finding-title">{num}{_html.escape(sec.title)}</span>{fid}{badge}'
             body_parts.append(
                 f'<section class="lvl{sec.level} finding{brk}" id="{sec.anchor}" '
                 f'style="--sev:{color};--sev-tint:{tint}">'
-                f'<div class="finding-head">{num}<{tag}>{heading}</{tag}></div>'
+                f'<div class="finding-head"><{tag}>{heading}</{tag}></div>'
                 f'<div class="finding-body">{inner}</div></section>')
         else:
-            num = f'<span class="sec-num">{_html.escape(sec.number)}</span>' if sec.number else ""
+            num = f'<span class="sec-num">{_html.escape(sec.number)}.</span> ' if sec.number else ""
             heading = f'{num}{_html.escape(sec.title)}'
+            hcls = "rule-h2" if sec.level == 2 else ("rule-h3" if sec.level == 3 else "")
             body_parts.append(
                 f'<section class="lvl{sec.level}{brk}" id="{sec.anchor}">'
-                f'<{tag}>{heading}</{tag}>{inner}</section>')
+                f'<{tag} class="{hcls}">{heading}</{tag}>{inner}</section>')
 
-    css = _inter_font_face_css() + _HTML_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
+    css = _inter_font_face_css() + _HTML_CSS.format(accent=brand.accent_color)
+    short_conf = "Confidential"
     return _HTML_SHELL.format(
         css=css,
         title=_html.escape(model.title),
         firm=_html.escape(brand.firm_name),
-        tagline=_html.escape(brand.firm_tagline),
+        subtitle=_html.escape(brand.firm_tagline),
         logo=_html.escape(brand.logo_text),
-        letterhead=_html.escape(brand.letterhead),
         classification=_html.escape(brand.confidentiality),
-        cover_note=_html.escape(brand.cover_note),
-        footer_note=_html.escape(brand.footer_note),
-        generated=_html.escape(now),
-        meta_rows=meta_rows,
+        short_conf=_html.escape(short_conf),
+        date=_html.escape(_long_date(now)),
+        doc_control=doc_control,
         toc_items=toc_items,
         body="".join(body_parts),
     )
 
 
 _HTML_CSS = """
-:root {{ --primary: {primary}; --accent: {accent}; --ink: #16202c; --muted: #5b6673;
-         --line: #e5e7eb; --line-soft: #eef0f3; --bg: #ffffff; --soft: #f6f7f9; }}
+:root {{ --accent: {accent}; --ink: #2f3440; --strong: #111111; --muted: #8e94a1;
+         --line: #ced1d8; --hair: #dee1e5; --bg: #ffffff; --soft: #f6f7f9; --head-fill: #f4f7fa; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
     font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
-    font-size: 10.5pt; line-height: 1.62; -webkit-font-smoothing: antialiased;
+    font-size: 10pt; line-height: 1.62; -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility; font-feature-settings: "kern" 1, "liga" 1, "calt" 1; }}
-.page {{ max-width: 860px; margin: 0 auto; padding: 28px 40px 96px; }}
+.content {{ max-width: 210mm; margin: 0 auto; padding: 26px 40px 64px; }}
 a {{ color: var(--accent); text-decoration: none; }}
 a:hover {{ text-decoration: underline; }}
 p {{ margin: 9px 0; }}
-h1, h2, h3, h4 {{ color: var(--primary); line-height: 1.25; font-weight: 600; letter-spacing: -0.012em; }}
-h2 {{ font-size: 1.5em; margin: 1.7em 0 0.7em; padding-bottom: 7px; border-bottom: 2px solid var(--accent); }}
-h3 {{ font-size: 1.14em; margin: 1.3em 0 0.5em; padding-bottom: 4px; border-bottom: 1px dashed var(--line); }}
-h4 {{ font-size: 1em; margin: 1.1em 0 0.4em; }}
-.sec-num {{ color: var(--accent); font-weight: 600; margin-right: 0.5em; }}
-strong {{ font-weight: 600; color: var(--ink); }}
+.lead {{ color: var(--muted); margin: 6px 0 14px; }}
+h1, h2, h3, h4 {{ color: var(--strong); line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; }}
+h2 {{ font-size: 1.62em; margin: 0.2em 0 0.7em; }}
+h3 {{ font-size: 1.12em; margin: 1.3em 0 0.5em; }}
+h4 {{ font-size: 0.96em; margin: 1.1em 0 0.4em; color: var(--strong); }}
+.rule-h2 {{ padding-bottom: 10px; border-bottom: 2px solid var(--accent); }}
+.rule-h3 {{ padding-bottom: 7px; border-bottom: 1px dashed var(--hair); }}
+.sec-num {{ color: var(--strong); font-weight: 600; }}
+strong {{ font-weight: 600; color: var(--strong); }}
 code {{ font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
-    background: var(--soft); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; font-size: 0.86em; }}
-pre {{ background: var(--soft); border: 1px solid var(--line); border-radius: 7px;
+    background: var(--soft); border: 1px solid var(--hair); padding: 1px 5px; border-radius: 4px; font-size: 0.85em; }}
+pre {{ background: var(--soft); border: 1px solid var(--hair); border-radius: 7px;
     padding: 12px 14px; overflow-x: auto; line-height: 1.5; }}
 pre code {{ background: none; border: 0; padding: 0; font-size: 0.84em; }}
 ul, ol {{ margin: 8px 0; padding-left: 1.4em; }}
 li {{ margin: 3px 0; }}
-table {{ border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.92em; }}
-th, td {{ border: 1px solid var(--line); padding: 8px 11px; text-align: left; vertical-align: top; }}
-thead th {{ background: var(--soft); color: var(--primary); font-weight: 600; border-bottom: 1.5px solid var(--line); }}
-tbody tr:nth-child(even) td {{ background: #fafbfc; }}
+table {{ border-collapse: separate; border-spacing: 0; width: 100%; margin: 14px 0; font-size: 0.9em;
+    border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }}
+th, td {{ border-bottom: 1px solid var(--line); border-right: 1px solid var(--line);
+    padding: 10px 13px; text-align: left; vertical-align: top; color: var(--ink); }}
+th:last-child, td:last-child {{ border-right: 0; }}
+tbody tr:last-child td {{ border-bottom: 0; }}
+thead th {{ background: var(--head-fill); color: var(--strong); font-weight: 600; }}
+.meta-table th {{ background: var(--head-fill); color: var(--strong); font-weight: 600; width: 34%; }}
 blockquote {{ margin: 12px 0; padding: 10px 16px; border-left: 3px solid var(--accent);
     background: var(--soft); color: var(--muted); border-radius: 0 6px 6px 0; }}
 blockquote p {{ margin: 0; }}
-/* severity chip */
-.sev-badge {{ display: inline-block; background: var(--sev-tint); color: var(--sev);
-    border: 1px solid var(--sev); font-weight: 700; font-size: 0.64rem; letter-spacing: .07em;
-    padding: 2px 9px; border-radius: 999px; margin-right: 10px; vertical-align: 2px;
-    white-space: nowrap; }}
-.finding-id {{ color: var(--muted); font-weight: 600; font-size: 0.72em; margin-left: 8px; letter-spacing: .02em; }}
-/* finding card */
-.finding {{ margin: 20px 0; border: 1px solid var(--line); border-left: 4px solid var(--sev);
-    border-radius: 9px; overflow: hidden; }}
-.finding .finding-head {{ background: var(--sev-tint); padding: 11px 16px; border-bottom: 1px solid var(--line); }}
-.finding .finding-head h3 {{ margin: 0; padding: 0; border: 0; font-size: 1.06em;
-    display: flex; align-items: baseline; flex-wrap: wrap; }}
-.finding .finding-num {{ color: var(--muted); font-weight: 600; font-size: 0.78em; margin-right: 8px; }}
-.finding .finding-title {{ color: var(--primary); }}
-.finding .finding-body {{ padding: 2px 16px 10px; }}
-.finding .finding-body h4 {{ color: var(--muted); text-transform: uppercase; font-size: 0.78em; letter-spacing: .05em; }}
-/* cover */
-.cover {{ min-height: 90vh; display: flex; flex-direction: column; padding-top: 6px; }}
-.cover .brandbar {{ display: flex; justify-content: space-between; align-items: center;
-    padding-bottom: 16px; border-bottom: 1px solid var(--line); }}
-.cover .logo {{ display: inline-block; border: 1px dashed var(--muted); color: var(--muted);
-    padding: 10px 18px; font-weight: 700; letter-spacing: .14em; border-radius: 6px; font-size: .9em; }}
-.cover .firm {{ text-align: right; }}
-.cover .firm .name {{ font-size: 1.15em; font-weight: 700; color: var(--primary); letter-spacing: -.01em; }}
-.cover .title-wrap {{ margin: auto 0; }}
-.cover h1 {{ font-size: 2.9em; font-weight: 700; color: var(--primary); margin: 0 0 10px;
-    letter-spacing: -.022em; line-height: 1.08; }}
-.cover .subtitle {{ color: var(--muted); font-size: 1.05em; margin: 0 0 20px; }}
-.cover .rule {{ height: 0; border-top: 1px solid var(--line); margin: 0 0 18px; max-width: 520px; }}
-.cover .meta {{ border: 1px solid var(--line); border-radius: 8px; max-width: 500px; overflow: hidden; }}
-.cover .meta table {{ margin: 0; font-size: 0.92em; }}
-.cover .meta th, .cover .meta td {{ border: 0; border-bottom: 1px solid var(--line-soft); padding: 8px 14px; }}
-.cover .meta tr:last-child th, .cover .meta tr:last-child td {{ border-bottom: 0; }}
-.cover .meta th {{ background: var(--soft); color: var(--primary); width: 38%; font-weight: 600; }}
-.cover .cover-foot {{ margin-top: 26px; }}
-.cover .classification {{ display: inline-block; border: 1.5px dashed var(--accent); color: var(--accent);
-    font-weight: 700; letter-spacing: .18em; font-size: 0.74em; padding: 7px 18px; border-radius: 5px; text-transform: uppercase; }}
-.cover .letterhead-line {{ color: var(--muted); font-size: 0.78em; margin-top: 12px; }}
-.cover .cover-note {{ color: var(--muted); font-size: 0.82em; margin-top: 14px; max-width: 580px; line-height: 1.55; }}
-.cover .generated {{ color: var(--muted); font-size: 0.8em; margin-top: 6px; }}
+/* severity pill (tinted chip + coloured label + muted CVSS score) */
+.sev-pill {{ display: inline-flex; align-items: center; gap: 6px; background: var(--pill-bg);
+    border-radius: 999px; padding: 2px 10px; font-size: 0.74em; font-weight: 600; white-space: nowrap; }}
+.sev-pill .pill-label {{ color: var(--pill-fg); }}
+.sev-pill .pill-score {{ color: var(--muted); font-weight: 600; }}
+.finding-id {{ color: var(--muted); font-weight: 600; font-size: 0.74em; letter-spacing: .02em; }}
+/* findings overview */
+.statcard {{ border: 1px solid #e3e6ea; border-radius: 12px; padding: 24px 26px; margin: 8px 0 6px; }}
+.stat-top {{ display: flex; align-items: baseline; gap: 12px; }}
+.stat-total {{ font-size: 2.9em; font-weight: 700; color: var(--strong); line-height: 1; letter-spacing: -.02em; }}
+.stat-total-label {{ color: var(--muted); font-size: 1em; }}
+.stat-sub {{ color: var(--muted); font-size: 0.84em; margin: 18px 0 8px; }}
+.stat-bar {{ display: flex; height: 12px; border-radius: 6px; overflow: hidden; gap: 2px; }}
+.stat-bar .seg {{ display: block; }}
+.stat-legend {{ display: flex; gap: 22px; margin-top: 14px; font-size: 0.86em; color: var(--ink); flex-wrap: wrap; }}
+.leg {{ display: inline-flex; align-items: center; gap: 7px; }}
+.leg .dot {{ width: 9px; height: 9px; border-radius: 50%; display: inline-block; }}
+.findings-index .idx-n {{ color: var(--muted); text-align: center; width: 42px; }}
+.findings-index .idx-f a {{ color: var(--strong); font-weight: 400; }}
+.findings-index .idx-id {{ color: var(--muted); font-size: 0.78em; margin-left: 8px; }}
+/* finding card (red-accent header band + bordered body) */
+.finding {{ margin: 22px 0; border: 1px solid var(--accent); border-radius: 10px; overflow: hidden; background: #fff; }}
+.finding .finding-head {{ background: #fdecec; padding: 12px 16px; }}
+.finding .finding-head h3 {{ margin: 0; padding: 0; border: 0; font-size: 1.05em;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
+.finding .finding-title {{ color: var(--accent); font-weight: 600; }}
+.finding .finding-head .sev-badge {{ margin-left: auto; }}
+.finding .finding-body {{ padding: 4px 16px 10px; }}
+.finding .finding-body h4 {{ color: var(--strong); font-size: 0.9em; }}
 /* toc */
-.toc h2 {{ border-bottom: 2px solid var(--accent); }}
-.toc ul {{ list-style: none; padding: 0; margin: 0; }}
-.toc li a {{ display: flex; align-items: baseline; text-decoration: none; color: var(--ink); padding: 5px 0; }}
-.toc .toc-num {{ color: var(--accent); font-weight: 600; min-width: 2.8em; }}
-.toc .toc-title {{ color: var(--ink); }}
-.toc .toc-l3 a {{ padding-left: 1.8em; font-size: 0.95em; }}
+.toc ul {{ list-style: none; padding: 0; margin: 10px 0 0; }}
+.toc li a {{ display: flex; align-items: baseline; text-decoration: none; color: var(--strong); padding: 6px 0; }}
+.toc .toc-num {{ color: var(--strong); font-weight: 400; min-width: 2.6em; }}
+.toc .toc-title {{ color: var(--strong); }}
+.toc .toc-l3 a {{ padding-left: 1.8em; font-size: 0.96em; color: var(--ink); }}
+.toc .toc-l3 .toc-num, .toc .toc-l3 .toc-title {{ color: var(--ink); font-weight: 400; }}
 .toc .toc-dots {{ flex: 1; border-bottom: 1px dotted var(--line); margin: 0 8px; transform: translateY(-3px); }}
 .toc li a::after {{ content: target-counter(attr(href url), page); color: var(--muted); }}
-.page-footer {{ position: fixed; bottom: 6mm; left: 0; right: 0; text-align: center;
-    color: var(--muted); font-size: 0.68em; letter-spacing: .02em; }}
+/* dark dramatic cover */
+.cover {{ position: relative; width: 210mm; min-height: 297mm; margin: 0 auto; background: #0b0d10;
+    color: #fff; display: flex; flex-direction: column; overflow: hidden; }}
+.cover-top {{ background: #fff; padding: 20px 0; text-align: center; }}
+.cover-brand {{ display: inline-flex; align-items: center; gap: 11px; font-weight: 700;
+    font-size: 1.35em; color: #111; letter-spacing: -.01em; }}
+.cover-mark {{ width: 26px; height: 26px; border-radius: 7px; background: var(--accent); display: inline-block;
+    box-shadow: 0 1px 4px rgba(190,30,30,.4); }}
+.cover-main {{ position: relative; flex: 1; padding: 70px 56px 56px; }}
+.cover-grid {{ position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px);
+    background-size: 30px 30px; }}
+.cover-glow {{ position: absolute; left: 50%; bottom: -18%; transform: translateX(-50%);
+    width: 150%; height: 70%;
+    background: radial-gradient(ellipse at center, rgba(190,30,30,.55) 0%, rgba(190,30,30,.12) 42%, rgba(11,13,16,0) 68%); }}
+.cover-inner {{ position: relative; }}
+.cover-title {{ font-size: 3em; font-weight: 700; line-height: 1.08; margin: 0 0 16px; color: #fff; letter-spacing: -.022em; }}
+.cover-sub {{ color: rgba(255,255,255,.86); font-size: 1.08em; margin: 0 0 22px; }}
+.cover-rule {{ border-top: 1px solid rgba(255,255,255,.22); max-width: 520px; margin: 0 0 18px; }}
+.cover-by {{ color: #fff; font-size: 1em; }}
+.cover-date {{ color: rgba(255,255,255,.8); font-size: 1em; margin-top: 2px; }}
+.cover-badge {{ position: absolute; left: 50%; bottom: 80px; transform: translateX(-50%);
+    border: 1px dashed var(--accent); color: var(--accent); font-weight: 600; letter-spacing: .22em;
+    font-size: 0.72em; padding: 11px 26px; border-radius: 4px; text-transform: uppercase; white-space: nowrap; }}
+.cover-foot {{ background: #fff; color: #6b7280; display: flex; justify-content: space-between;
+    padding: 14px 56px; border-top: 1px solid #e5e7eb; font-size: 0.78em; }}
+/* running header / footer (print engines) */
+.run {{ position: absolute; left: -9999px; font-size: 8pt; color: var(--muted); }}
+.rh-conf {{ color: var(--accent); }}
 @media print {{
-    .page {{ max-width: none; margin: 0; padding: 0; }}
+    .content {{ max-width: none; margin: 0; padding: 0; }}
     .section-break {{ break-before: page; page-break-before: always; }}
-    .cover, .toc {{ break-after: page; page-break-after: always; }}
+    .cover {{ break-after: page; page-break-after: always; width: auto; min-height: 0; height: 100%; }}
     .finding {{ break-inside: avoid; }}
-    a {{ color: var(--ink); }}
+    .statcard {{ break-inside: avoid; }}
+    a {{ color: var(--strong); }}
+    .toc li a {{ color: var(--strong); }}
+    .run {{ position: running(_rh); }}
+    .rh-l {{ position: running(_rhl); }}
+    .rh-r {{ position: running(_rhr); }}
+    .rf-l {{ position: running(_rfl); }}
 }}
-@page {{ size: A4; margin: 20mm 16mm 18mm; }}
-@page {{ @bottom-center {{ content: "Page " counter(page) " of " counter(pages); }} }}
+@page {{ size: A4; margin: 24mm 16mm 20mm;
+    @top-left {{ content: element(_rhl); }}
+    @top-right {{ content: element(_rhr); }}
+    @bottom-left {{ content: element(_rfl); }}
+    @bottom-right {{ content: counter(page); font-family: "Inter"; font-size: 8pt; color: #8e94a1; }} }}
+@page :first {{ margin: 0;
+    @top-left {{ content: none; }} @top-right {{ content: none; }}
+    @bottom-left {{ content: none; }} @bottom-right {{ content: none; }} }}
 """
 
 _HTML_SHELL = """<!doctype html>
@@ -737,30 +947,31 @@ _HTML_SHELL = """<!doctype html>
 <style>{css}</style>
 </head>
 <body>
-<div class="page">
-  <div class="page-footer">{firm} &middot; {classification} &middot; {footer_note}</div>
-  <!-- COVER -->
-  <section class="cover">
-    <div class="brandbar">
-      <div class="logo">{logo}</div>
-      <div class="firm"><div class="name">{firm}</div></div>
+<div class="run rh-l">{firm}</div>
+<div class="run rh-r">{title} <span class="rh-conf">&#124; {short_conf}</span></div>
+<div class="run rf-l">{firm}</div>
+<!-- DARK COVER -->
+<section class="cover">
+  <div class="cover-top"><span class="cover-brand"><span class="cover-mark"></span>{firm}</span></div>
+  <div class="cover-main">
+    <div class="cover-grid"></div>
+    <div class="cover-glow"></div>
+    <div class="cover-inner">
+      <h1 class="cover-title">{title}</h1>
+      <div class="cover-sub">{subtitle}</div>
+      <div class="cover-rule"></div>
+      <div class="cover-by">Created by {firm}</div>
+      <div class="cover-date">{date}</div>
     </div>
-    <div class="title-wrap">
-      <h1>{title}</h1>
-      <div class="subtitle">{tagline}</div>
-      <div class="rule"></div>
-      <div class="meta"><table><tbody>{meta_rows}</tbody></table></div>
-    </div>
-    <div class="cover-foot">
-      <div class="classification">{classification}</div>
-      <div class="letterhead-line">{letterhead}</div>
-      <p class="cover-note">{cover_note}</p>
-      <p class="generated">Generated: {generated}</p>
-    </div>
-  </section>
+    <div class="cover-badge">{classification}</div>
+  </div>
+  <div class="cover-foot"><span>&#169; {firm}</span><span>{short_conf}</span></div>
+</section>
+<div class="content">
+  {doc_control}
   <!-- TABLE OF CONTENTS -->
-  <section class="toc">
-    <h2>Table of Contents</h2>
+  <section class="toc section-break">
+    <h2 class="rule-h2">Table of Contents</h2>
     <ul>{toc_items}</ul>
   </section>
   <!-- BODY -->
@@ -821,8 +1032,8 @@ def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now
 
 
 _LETTER_CSS = """
-:root {{ --primary: {primary}; --accent: {accent}; --ink: #16202c; --muted: #5b6673;
-         --line: #e5e7eb; --bg: #ffffff; --soft: #f6f7f9; }}
+:root {{ --primary: {primary}; --accent: {accent}; --ink: #2f3440; --muted: #8e94a1;
+         --line: #ced1d8; --bg: #ffffff; --soft: #f6f7f9; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
     font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -963,9 +1174,9 @@ def _docx_table(rows: list) -> str:
         return ""
     cols = max(len(r) for r in rows)
     grid = "".join('<w:gridCol w:w="2400"/>' for _ in range(cols))
-    # light grey grid (not a heavy rule) + a touch of inner cell padding.
+    # thin cool-grey grid (not a heavy rule) + a touch of inner cell padding.
     borders = ("<w:tblBorders>"
-               + "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="E5E7EB"/>'
+               + "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="CED1D8"/>'
                          for e in ("top", "left", "bottom", "right", "insideH", "insideV"))
                + "</w:tblBorders>")
     cell_mar = ('<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/>'
@@ -980,8 +1191,8 @@ def _docx_table(rows: list) -> str:
         tcs = []
         for cell in cells:
             if ri == 0:
-                shade = '<w:shd w:val="clear" w:color="auto" w:fill="F3F4F6"/>'  # light header band
-                runs = _run(cell, bold=True, color="1F2A44")                     # dark text, bold
+                shade = '<w:shd w:val="clear" w:color="auto" w:fill="F4F7FA"/>'  # light header band
+                runs = _run(cell, bold=True, color="111111")                     # near-black text, bold
             else:
                 shade = ('<w:shd w:val="clear" w:color="auto" w:fill="FAFBFC"/>'  # subtle zebra
                          if ri % 2 == 0 else "")
@@ -1047,27 +1258,28 @@ def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str) ->
 
 
 def _docx_finding_heading(sec: "Section", style: str, pbb: bool) -> str:
-    """A finding heading as a clean 'card header': a severity-tinted shaded band with a severity-coloured
-    left accent + a coloured severity label, the section number, the title, and the finding id."""
-    sev_hex = (SEVERITY_COLOR.get(sec.severity) or "#1f2a44").lstrip("#").upper()
-    tint_hex = (SEVERITY_TINT.get(sec.severity) or "#f1f3f6").lstrip("#").upper()
+    """A finding heading as a clean 'card header': a pale-red shaded band with a red accent border, the
+    section number + title in the red accent, the finding id, and a coloured severity label."""
+    accent = "ED2626"          # red accent (matches the house-style finding card)
+    tint = "FDECEC"            # pale red band
+    sev_hex = (SEVERITY_CHIP_TEXT.get(sec.severity) or "#8e94a1").lstrip("#").upper()
     num = f"{sec.number}   " if sec.number else ""
-    runs = (_run(sec.severity.upper(), bold=True, color="#" + sev_hex)
-            + _run("    ")
-            + _run(f"{num}{sec.title}", bold=True, color="1F2A44")
-            + (_run(f"    {sec.finding_id}", color="5B6673") if sec.finding_id else ""))
+    runs = (_run(f"{num}{sec.title}", bold=True, color=accent)
+            + (_run(f"    {sec.finding_id}", color="8E94A1") if sec.finding_id else "")
+            + _run("     ")
+            + _run(sec.severity.capitalize(), bold=True, color="#" + sev_hex))
     # pPr children MUST follow the schema order: pStyle, pageBreakBefore, pBdr, shd, spacing, ind.
     ppr = (
         '<w:pPr>'
         f'<w:pStyle w:val="{style}"/>'
         + ("<w:pageBreakBefore/>" if pbb else "")
         + '<w:pBdr>'  # CT_PBdr order: top, left, bottom, right
-          '<w:top w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/>'
-          f'<w:left w:val="single" w:sz="24" w:space="8" w:color="{sev_hex}"/>'
-          '<w:bottom w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/>'
-          '<w:right w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/>'
+          f'<w:top w:val="single" w:sz="6" w:space="6" w:color="{accent}"/>'
+          f'<w:left w:val="single" w:sz="6" w:space="8" w:color="{accent}"/>'
+          f'<w:bottom w:val="single" w:sz="6" w:space="6" w:color="{accent}"/>'
+          f'<w:right w:val="single" w:sz="6" w:space="6" w:color="{accent}"/>'
           '</w:pBdr>'
-        + f'<w:shd w:val="clear" w:color="auto" w:fill="{tint_hex}"/>'
+        + f'<w:shd w:val="clear" w:color="auto" w:fill="{tint}"/>'
         + '<w:spacing w:before="220" w:after="100"/>'
         + '<w:ind w:left="130" w:right="130"/>'
         + '</w:pPr>')
@@ -1126,25 +1338,25 @@ def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: 
 _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="{_W}">
   <w:docDefaults><w:rPrDefault><w:rPr>
-    <w:rFonts w:ascii="Inter" w:hAnsi="Inter" w:cs="Inter"/><w:sz w:val="21"/>
+    <w:rFonts w:ascii="Inter" w:hAnsi="Inter" w:cs="Inter"/><w:color w:val="2F3440"/><w:sz w:val="19"/>
   </w:rPr></w:rPrDefault></w:docDefaults>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
     <w:pPr><w:spacing w:after="140" w:line="288" w:lineRule="auto"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:spacing w:val="-6"/><w:sz w:val="52"/></w:rPr></w:style>
+    <w:rPr><w:b/><w:color w:val="111111"/><w:spacing w:val="-6"/><w:sz w:val="52"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="3" w:color="B4452E"/></w:pBdr><w:spacing w:before="260" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="32"/></w:rPr></w:style>
+    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="14" w:space="4" w:color="ED2626"/></w:pBdr><w:spacing w:before="260" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="111111"/><w:sz w:val="32"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="10" w:space="3" w:color="B4452E"/></w:pBdr><w:spacing w:before="220" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="27"/></w:rPr></w:style>
+    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="4" w:color="ED2626"/></w:pBdr><w:spacing w:before="220" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="111111"/><w:sz w:val="27"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="dashed" w:sz="4" w:space="2" w:color="D7DBE0"/></w:pBdr><w:spacing w:before="180" w:after="40"/><w:outlineLvl w:val="2"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="23"/></w:rPr></w:style>
+    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="dashed" w:sz="4" w:space="2" w:color="DEE1E5"/></w:pBdr><w:spacing w:before="180" w:after="40"/><w:outlineLvl w:val="2"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="111111"/><w:sz w:val="23"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="B4452E"/></w:pBdr><w:ind w:left="454"/></w:pPr>
-    <w:rPr><w:i/><w:color w:val="5B6673"/></w:rPr></w:style>
+    <w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="ED2626"/></w:pBdr><w:ind w:left="454"/></w:pPr>
+    <w:rPr><w:i/><w:color w:val="8E94A1"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="CodeBlock"><w:name w:val="Code Block"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F6F7F9"/><w:spacing w:after="0" w:line="252" w:lineRule="auto"/></w:pPr>
     <w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="19"/></w:rPr></w:style>
@@ -1157,7 +1369,7 @@ _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 _DOCX_FOOTER = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="{_W}">
   <w:p><w:pPr><w:jc w:val="center"/></w:pPr>
-    <w:r><w:rPr><w:color w:val="5A5A5A"/><w:sz w:val="16"/></w:rPr><w:t xml:space="preserve">Page </w:t></w:r>
+    <w:r><w:rPr><w:color w:val="8E94A1"/><w:sz w:val="16"/></w:rPr><w:t xml:space="preserve">Page </w:t></w:r>
     <w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>
     <w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
     <w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>
@@ -1268,15 +1480,18 @@ def render_pdf(model: ReportModel, out_path, brand: BrandConfig | None = None,
 
 
 def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now: str) -> None:  # pragma: no cover
-    """Native PDF via reportlab Platypus (only reached when reportlab is importable -- not in CI).
+    """Native PDF via reportlab (only reached when reportlab is importable -- not in CI). Renders the
+    clean "assessment report" house style: a dark dramatic cover, a Document-control page, a ToC, a
+    findings overview (stat card + index) and risk-ordered finding cards, with a running header/footer.
     Uses the bundled Inter family when available, degrading to Helvetica otherwise."""
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.lib import colors
     from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table,
-                                    TableStyle, Preformatted)
+                                    TableStyle, Preformatted, Flowable, KeepTogether)
     from reportlab.platypus.flowables import HRFlowable
+    from reportlab.pdfbase.pdfmetrics import stringWidth
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1288,28 +1503,35 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         BODY_F, BOLD_F, HEAD_F, _ITAL_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Helvetica-Oblique"
     MONO_F = "Courier"
 
-    primary = colors.HexColor(brand.primary_color)
     accent = colors.HexColor(brand.accent_color)
-    ink = colors.HexColor("#16202c")
-    muted = colors.HexColor("#5b6673")
-    line = colors.HexColor("#e5e7eb")
-    soft = colors.HexColor("#f6f7f9")
-    zebra = colors.HexColor("#fafbfc")
+    ink = colors.HexColor(INK)
+    strong = colors.HexColor(STRONG)
+    muted = colors.HexColor(MUTED)
+    line = colors.HexColor(TABLE_BORDER)
+    hair = colors.HexColor(HAIRLINE)
+    head_fill = colors.HexColor(TABLE_HEADER_FILL)
+    soft = colors.HexColor(SOFT)
+    cover_bg = colors.HexColor(COVER_BG)
+    W, H = A4
+    LM = RM = 16 * mm
+    CONTENT_W = W - LM - RM
 
-    body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9.5, leading=14, textColor=ink, spaceAfter=5)
+    body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9, leading=13.6, textColor=ink, spaceAfter=5)
     bodym = ParagraphStyle("BodyMuted", parent=body, textColor=muted)
-    bodyb = ParagraphStyle("BodyBold", parent=body, fontName=BOLD_F, textColor=primary)
-    h2 = ParagraphStyle("H2", fontName=HEAD_F, fontSize=15, leading=19, textColor=primary,
-                        spaceBefore=16, spaceAfter=2)
-    h3 = ParagraphStyle("H3", fontName=HEAD_F, fontSize=11.5, leading=15, textColor=primary,
-                        spaceBefore=11, spaceAfter=2)
-    titlest = ParagraphStyle("TitleBig", fontName=HEAD_F, fontSize=30, leading=34, textColor=primary,
-                             spaceAfter=4)
-    subtitle = ParagraphStyle("Subtitle", fontName=BODY_F, fontSize=12, leading=16, textColor=muted,
-                              spaceAfter=2)
+    lead = ParagraphStyle("Lead", parent=body, textColor=muted, spaceBefore=2, spaceAfter=10)
+    kvkey = ParagraphStyle("KvKey", parent=body, fontName=HEAD_F, textColor=strong)
+    thcell = ParagraphStyle("ThCell", parent=body, fontName=HEAD_F, textColor=strong)
+    h2 = ParagraphStyle("H2", fontName=HEAD_F, fontSize=16, leading=20, textColor=strong,
+                        spaceBefore=2, spaceAfter=2)
+    h3 = ParagraphStyle("H3", fontName=HEAD_F, fontSize=11.5, leading=15, textColor=strong,
+                        spaceBefore=12, spaceAfter=2)
     code = ParagraphStyle("Code", fontName=MONO_F, fontSize=8, leading=11.5, textColor=ink,
-                          backColor=soft, borderColor=line, borderWidth=0.5, borderPadding=6,
+                          backColor=soft, borderColor=hair, borderWidth=0.5, borderPadding=6,
                           spaceBefore=3, spaceAfter=6)
+    pill_st = ParagraphStyle("Pill", fontName=BODY_F, fontSize=8, leading=10)
+    toc_st = ParagraphStyle("Toc", fontName=BODY_F, fontSize=9.5, leading=17, textColor=strong)
+    toc_st3 = ParagraphStyle("Toc3", parent=toc_st, textColor=ink)
+    find_st = ParagraphStyle("FindHead", fontName=HEAD_F, fontSize=11.5, leading=15, textColor=accent)
 
     def esc(t):
         return (t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -1327,55 +1549,281 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                 out.append(esc(payload))
         return "".join(out)
 
-    def decorate(canvas, doc, first):
+    def _wrap(text, font, size, maxw):
+        lines, cur = [], ""
+        for wd in (text or "").split():
+            trial = (cur + " " + wd).strip()
+            if stringWidth(trial, font, size) <= maxw or not cur:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = wd
+        if cur:
+            lines.append(cur)
+        return lines or [""]
+
+    def _trunc(text, font, size, maxw):
+        if stringWidth(text, font, size) <= maxw:
+            return text
+        ell = "…"
+        while text and stringWidth(text + ell, font, size) > maxw:
+            text = text[:-1]
+        return (text.rstrip() + ell) if text else ell
+
+    # ------------------------------------------------------------------ cover (page 1, canvas-painted)
+    def draw_cover(canvas, doc):
         canvas.saveState()
-        w, h = A4
-        canvas.setFont(BODY_F, 7)
-        canvas.setFillColor(muted)
-        canvas.drawCentredString(w / 2.0, 10 * mm,
-                                 f"{brand.firm_name}  ·  {brand.confidentiality}  ·  Page {doc.page}")
-        if not first:  # running header on every page after the cover
-            canvas.setFont(BODY_F, 7.5)
-            canvas.setFillColor(muted)
-            canvas.drawString(doc.leftMargin, h - 12 * mm, brand.firm_name)
-            canvas.setFillColor(accent)
-            canvas.drawRightString(w - doc.rightMargin, h - 12 * mm, brand.confidentiality)
-            canvas.setStrokeColor(line)
-            canvas.setLineWidth(0.5)
-            canvas.line(doc.leftMargin, h - 13.6 * mm, w - doc.rightMargin, h - 13.6 * mm)
+        # dark panel + red radial glow rising from bottom-centre
+        canvas.radialGradient(W / 2.0, H * 0.15, W * 0.92,
+                              [colors.HexColor("#9c1a1a"), colors.HexColor("#340f10"), cover_bg],
+                              positions=[0.0, 0.42, 0.85], extend=True)
+        # faint grid texture
+        canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.05))
+        canvas.setLineWidth(0.4)
+        step = 30
+        x = 0
+        while x <= W:
+            canvas.line(x, 0, x, H)
+            x += step
+        y = 0
+        while y <= H:
+            canvas.line(0, y, W, y)
+            y += step
+        # white top strip with the centred brand (generic red mark + firm name)
+        strip_h = 74
+        canvas.setFillColor(colors.white)
+        canvas.rect(0, H - strip_h, W, strip_h, stroke=0, fill=1)
+        bx_sz, gap = 21, 11
+        canvas.setFont(HEAD_F, 15)
+        firm = brand.firm_name
+        tw = stringWidth(firm, HEAD_F, 15)
+        sx = (W - (bx_sz + gap + tw)) / 2.0
+        cy = H - strip_h / 2.0
+        canvas.setFillColor(accent)
+        canvas.roundRect(sx, cy - bx_sz / 2.0, bx_sz, bx_sz, 6, stroke=0, fill=1)
+        canvas.setFillColor(strong)
+        canvas.drawString(sx + bx_sz + gap, cy - 5.3, firm)
+        # white footer strip: copyright left, classification right
+        foot_h = 46
+        canvas.setFillColor(colors.white)
+        canvas.rect(0, 0, W, foot_h, stroke=0, fill=1)
+        canvas.setStrokeColor(colors.HexColor("#e5e7eb"))
+        canvas.setLineWidth(0.6)
+        canvas.line(0, foot_h, W, foot_h)
+        canvas.setFont(BODY_F, 8)
+        canvas.setFillColor(colors.HexColor("#6b7280"))
+        canvas.drawString(56, foot_h / 2.0 - 3, f"© {brand.firm_name}")
+        canvas.drawRightString(W - 56, foot_h / 2.0 - 3, "Confidential")
+        # title (white, left-aligned, wrapped)
+        tx = 56
+        tsize = 30
+        canvas.setFillColor(colors.white)
+        canvas.setFont(HEAD_F, tsize)
+        ty = H * 0.70
+        for ln in _wrap(model.title, HEAD_F, tsize, W - 2 * tx):
+            canvas.drawString(tx, ty, ln)
+            ty -= tsize * 1.14
+        # subtitle
+        ty -= 8
+        canvas.setFont(BODY_F, 12.5)
+        canvas.setFillColor(colors.Color(1, 1, 1, alpha=0.86))
+        canvas.drawString(tx, ty, _trunc(brand.firm_tagline, BODY_F, 12.5, W - 2 * tx))
+        # thin light rule
+        ty -= 22
+        canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.22))
+        canvas.setLineWidth(0.8)
+        canvas.line(tx, ty, tx + 360, ty)
+        # created-by + date
+        ty -= 24
+        canvas.setFont(BODY_F, 11)
+        canvas.setFillColor(colors.white)
+        canvas.drawString(tx, ty, f"Created by {brand.firm_name}")
+        ty -= 17
+        canvas.setFillColor(colors.Color(1, 1, 1, alpha=0.8))
+        canvas.drawString(tx, ty, _long_date(now))
+        # dashed red CONFIDENTIAL badge, lower-centre, letter-spaced
+        badge = brand.confidentiality.upper()
+        bsize, track = 8.5, 2.2
+        canvas.setFont(HEAD_F, bsize)
+        bw = stringWidth(badge, HEAD_F, bsize) + track * max(len(badge) - 1, 0)
+        pad_x, box_h = 24, 28
+        by = 150
+        bx = (W - (bw + 2 * pad_x)) / 2.0
+        canvas.setStrokeColor(accent)
+        canvas.setLineWidth(1)
+        canvas.setDash(3, 3)
+        canvas.roundRect(bx, by, bw + 2 * pad_x, box_h, 4, stroke=1, fill=0)
+        canvas.setDash()
+        to = canvas.beginText(bx + pad_x, by + (box_h - bsize) / 2.0 + 1)
+        to.setFont(HEAD_F, bsize)
+        to.setFillColor(accent)
+        to.setCharSpace(track)
+        to.textOut(badge)
+        canvas.drawText(to)
         canvas.restoreState()
 
-    def light_table(rows, header=True, col_widths=None):
-        data, styles = [], [
-            ("GRID", (0, 0), (-1, -1), 0.5, line),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ]
-        for ri, row in enumerate(rows):
-            style = bodyb if (header and ri == 0) else body
-            data.append([Paragraph(inline(c), style) for c in row])
-        if header:
-            styles += [("BACKGROUND", (0, 0), (-1, 0), soft),
-                       ("LINEBELOW", (0, 0), (-1, 0), 1.0, line),
-                       ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra])]
-        t = Table(data, repeatRows=1 if header else 0, colWidths=col_widths, hAlign="LEFT")
-        t.setStyle(TableStyle(styles))
+    # ------------------------------------------------------------- running header + footer (page 2..n)
+    def decorate(canvas, doc):
+        canvas.saveState()
+        hy = H - 14 * mm
+        canvas.setFont(BODY_F, 8)
+        canvas.setFillColor(muted)
+        canvas.drawString(LM, hy, _trunc(brand.firm_name, BODY_F, 8, CONTENT_W * 0.42))
+        conf = "Confidential"
+        cw = stringWidth(conf, BODY_F, 8)
+        sep = "   |   "
+        title_r = _trunc(model.title, BODY_F, 8, CONTENT_W * 0.5) + sep
+        canvas.setFillColor(accent)
+        canvas.drawRightString(W - RM, hy, conf)
+        canvas.setFillColor(muted)
+        canvas.drawRightString(W - RM - cw, hy, title_r)
+        canvas.setStrokeColor(hair)
+        canvas.setLineWidth(0.5)
+        canvas.line(LM, H - 15.6 * mm, W - RM, H - 15.6 * mm)
+        # footer: generic red mark + firm (left), page number (right)
+        fy = 12 * mm
+        canvas.setFillColor(accent)
+        canvas.roundRect(LM, fy - 3.5, 11, 11, 3, stroke=0, fill=1)
+        canvas.setFillColor(strong)
+        canvas.setFont(HEAD_F, 9)
+        canvas.drawString(LM + 16, fy - 1.5, brand.firm_name)
+        canvas.setFillColor(muted)
+        canvas.setFont(BODY_F, 8)
+        canvas.drawRightString(W - RM, fy - 1.5, f"{max(doc.page - 1, 1):02d}")
+        canvas.restoreState()
+
+    # ----------------------------------------------------------------------------- table + pill helpers
+    def _rounded(data, styles, col_widths=None, repeat=0):
+        t = Table(data, repeatRows=repeat, colWidths=col_widths, hAlign="LEFT")
+        t.setStyle(TableStyle([("ROUNDEDCORNERS", [8, 8, 8, 8])] + styles))
         return t
 
-    def finding_heading(sec):
-        sev = SEVERITY_COLOR.get(sec.severity, brand.primary_color)
-        tint = SEVERITY_TINT.get(sec.severity, "#f1f3f6")
-        st = ParagraphStyle(f"Find-{sec.severity}", fontName=HEAD_F, fontSize=11.5, leading=15,
-                            textColor=primary, backColor=colors.HexColor(tint),
-                            borderColor=colors.HexColor(sev), borderWidth=1, borderPadding=7,
-                            spaceBefore=15, spaceAfter=7)
-        num = f'<font color="{brand.accent_color}">{esc(sec.number)}</font>&nbsp;&nbsp;' if sec.number else ""
-        fid = (f'&nbsp;&nbsp;<font size="8" color="#5b6673">{esc(sec.finding_id)}</font>'
+    def md_table(rows):
+        data = [[Paragraph(inline(c), thcell if ri == 0 else body) for c in row]
+                for ri, row in enumerate(rows)]
+        styles = [
+            ("BACKGROUND", (0, 0), (-1, 0), head_fill),
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, line),
+            ("BOX", (0, 0), (-1, -1), 0.5, line),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ("LEFTPADDING", (0, 0), (-1, -1), 11), ("RIGHTPADDING", (0, 0), (-1, -1), 11),
+        ]
+        return _rounded(data, styles, repeat=1)
+
+    def kv_table(pairs):
+        data = [[Paragraph(esc(k), kvkey), Paragraph(inline(v), body)] for k, v in pairs]
+        styles = [
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, line),
+            ("BOX", (0, 0), (-1, -1), 0.5, line),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 9), ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+            ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ]
+        return _rounded(data, styles, col_widths=[CONTENT_W * 0.30, CONTENT_W * 0.70])
+
+    def pill(severity, cvss=""):
+        fg = SEVERITY_CHIP_TEXT.get(severity, MUTED)
+        tint = SEVERITY_TINT.get(severity, "#eef1f5")
+        label = severity.capitalize()
+        txt = f'<font color="{fg}"><b>{label}</b></font>'
+        plain = label
+        if cvss:
+            txt += f'&nbsp;&nbsp;<font color="{MUTED}">{esc(cvss)}</font>'
+            plain += "   " + cvss
+        wtext = stringWidth(plain, BODY_F, 8) + 20
+        t = Table([[Paragraph(txt, pill_st)]], colWidths=[wtext], hAlign="LEFT")
+        t.setStyle(TableStyle([
+            ("ROUNDEDCORNERS", [9, 9, 9, 9]),
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(tint)),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9)]))
+        return t
+
+    class _StackedBar(Flowable):
+        def __init__(self, segments, width, height=12, gap=2):
+            super().__init__()
+            self.segments, self.width, self.height, self.gap = segments, width, height, gap
+
+        def wrap(self, aw, ah):
+            self.width = min(self.width, aw)
+            return (self.width, self.height)
+
+        def draw(self):
+            total = sum(c for _, c in self.segments) or 1
+            n = len(self.segments)
+            avail = self.width - self.gap * max(n - 1, 0)
+            x = 0
+            for col, cnt in self.segments:
+                seg = max(avail * (cnt / total), 1.5)
+                self.canv.setFillColor(colors.HexColor(col))
+                self.canv.rect(x, 0, seg, self.height, stroke=0, fill=1)
+                x += seg + self.gap
+
+    def stat_card(findings):
+        counts = severity_counts(findings)
+        total = sum(counts.values())
+        present = [(SEVERITY_COLOR[s], counts[s]) for s in SEVERITIES if counts[s] > 0]
+        inner_w = CONTENT_W - 2 * 20
+        top = f'<font name="{HEAD_F}" size="30" color="{STRONG}">{total}</font>' \
+              f'&nbsp;&nbsp;<font size="11" color="{MUTED}">Total validated findings</font>'
+        legend = "&nbsp;&nbsp;&nbsp;&nbsp;".join(
+            f'<font color="{SEVERITY_COLOR[s]}">●</font>&nbsp;<b>{counts[s]}</b>&nbsp;{s.capitalize()}'
+            for s in SEVERITIES if counts[s] > 0)
+        inner = [
+            Paragraph(top, ParagraphStyle("StatTop", fontName=HEAD_F, fontSize=30, leading=32)),
+            Spacer(1, 12),
+            Paragraph("Severity breakdown", ParagraphStyle("StatSub", fontName=BODY_F, fontSize=8.5,
+                                                           textColor=muted)),
+            Spacer(1, 5),
+            _StackedBar(present, inner_w, 12),
+            Spacer(1, 11),
+            Paragraph(legend, ParagraphStyle("Leg", fontName=BODY_F, fontSize=9, textColor=ink)),
+        ]
+        card = Table([[inner]], colWidths=[CONTENT_W])
+        card.setStyle(TableStyle([
+            ("ROUNDEDCORNERS", [12, 12, 12, 12]),
+            ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#e3e6ea")),
+            ("TOPPADDING", (0, 0), (-1, -1), 20), ("BOTTOMPADDING", (0, 0), (-1, -1), 20),
+            ("LEFTPADDING", (0, 0), (-1, -1), 20), ("RIGHTPADDING", (0, 0), (-1, -1), 20)]))
+        return card
+
+    def findings_index(findings):
+        head = [Paragraph("#", thcell), Paragraph("Finding", thcell), Paragraph("Severity (CVSS)", thcell)]
+        data = [head]
+        num_st = ParagraphStyle("IdxNum", parent=body, textColor=muted, alignment=1)
+        for i, sec in enumerate(findings, 1):
+            fid = (f'&nbsp;&nbsp;<font size="7.5" color="{MUTED}">{esc(sec.finding_id)}</font>'
+                   if sec.finding_id else "")
+            data.append([Paragraph(str(i), num_st),
+                         Paragraph(f'<font color="{STRONG}">{esc(sec.title)}</font>{fid}', body),
+                         pill(sec.severity, _finding_cvss(sec))])
+        styles = [
+            ("BACKGROUND", (0, 0), (-1, 0), head_fill),
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, line),
+            ("BOX", (0, 0), (-1, -1), 0.5, line),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 9), ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+            ("LEFTPADDING", (0, 0), (-1, -1), 11), ("RIGHTPADDING", (0, 0), (-1, -1), 11),
+        ]
+        return _rounded(data, styles, col_widths=[0.09 * CONTENT_W, 0.63 * CONTENT_W, 0.28 * CONTENT_W],
+                        repeat=1)
+
+    def finding_card_heading(sec):
+        num = f"{esc(sec.number)}  " if sec.number else ""
+        fid = (f'&nbsp;&nbsp;&nbsp;<font size="8.5" color="{MUTED}">{esc(sec.finding_id)}</font>'
                if sec.finding_id else "")
-        label = (f'<font color="{sev}">{esc(sec.severity.upper())}</font>&nbsp;&nbsp;&nbsp;{num}'
-                 f'{esc(sec.title)}{fid}')
-        return Paragraph(label, st)
+        p = Paragraph(f'<b>{num}{esc(sec.title)}</b>{fid}', find_st)
+        t = Table([[p]], colWidths=[CONTENT_W], hAlign="LEFT")
+        t.setStyle(TableStyle([
+            ("ROUNDEDCORNERS", [10, 10, 10, 10]),
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fdecec")),
+            ("BOX", (0, 0), (-1, -1), 1, accent),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 11), ("BOTTOMPADDING", (0, 0), (-1, -1), 11),
+            ("LEFTPADDING", (0, 0), (-1, -1), 14), ("RIGHTPADDING", (0, 0), (-1, -1), 14)]))
+        return t
 
     flow = []
 
@@ -1393,70 +1841,78 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         elif blk.kind == "code":
             flow.append(Preformatted("\n".join(blk.lines), code))
         elif blk.kind == "table" and blk.rows:
-            flow.append(light_table(blk.rows))
+            flow.append(md_table(blk.rows))
 
-    # --- cover ---
-    flow.append(Paragraph(f'<font color="{brand.primary_color}">{esc(brand.firm_name)}</font>',
-                          ParagraphStyle("FirmTop", fontName=HEAD_F, fontSize=12, textColor=primary)))
-    flow.append(Paragraph(esc(brand.logo_text), bodym))
-    flow.append(Spacer(1, 28 * mm))
-    flow.append(Paragraph(esc(model.title), titlest))
-    flow.append(Paragraph(esc(brand.firm_tagline), subtitle))
-    flow.append(HRFlowable(width="58%", thickness=1, color=line, spaceBefore=6, spaceAfter=12, hAlign="LEFT"))
-    if model.meta:
-        flow.append(light_table([[k, v] for k, v in model.meta.items()], header=False,
-                                col_widths=[48 * mm, 112 * mm]))
-    flow.append(Spacer(1, 12 * mm))
-    from reportlab.pdfbase.pdfmetrics import stringWidth
-    _cls_w = stringWidth(brand.confidentiality, HEAD_F, 8.5) + 26  # tight badge: text + L/R padding
-    cls = Table([[Paragraph(f'<font color="{brand.accent_color}">{esc(brand.confidentiality)}</font>',
-                            ParagraphStyle("Cls", fontName=HEAD_F, fontSize=8.5, textColor=accent))]],
-                colWidths=[_cls_w], hAlign="LEFT")
-    cls.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 1, accent),
-                             ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                             ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12)]))
-    flow.append(cls)
-    flow.append(Spacer(1, 6 * mm))
-    flow.append(Paragraph(esc(brand.letterhead), bodym))
-    flow.append(Paragraph(esc(brand.cover_note), bodym))
-    flow.append(Paragraph(f"Generated: {esc(now)}", bodym))
+    def h2_heading(text):
+        flow.append(Paragraph(esc(text), h2))
+        flow.append(HRFlowable(width="100%", thickness=1.4, color=accent, spaceBefore=4, spaceAfter=9))
+
+    def h3_heading(text):
+        flow.append(Paragraph(esc(text), h3))
+        flow.append(HRFlowable(width="100%", thickness=0.6, color=hair, dash=(2, 2),
+                               spaceBefore=1, spaceAfter=7))
+
+    # page 1 stays the canvas-painted cover: keep the flow's first page visually empty.
+    flow.append(Spacer(1, 2))
     flow.append(PageBreak())
 
+    # --- Document control (engagement metadata, off the cover) ---
+    if model.meta:
+        h2_heading("Document control")
+        flow.append(Paragraph("Engagement metadata for this report", lead))
+        flow.append(kv_table(list(model.meta.items())))
+        flow.append(PageBreak())
+
     # --- table of contents ---
-    flow.append(Paragraph("Table of Contents", h2))
-    flow.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceBefore=0, spaceAfter=8))
+    h2_heading("Table of Contents")
     for e in build_toc(model, brand.toc_max_depth):
-        indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * max(e.level - 2, 0)
-        flow.append(Paragraph(
-            f'{indent}<font color="{brand.accent_color}">{esc(e.number)}</font>&nbsp;&nbsp;{esc(e.title)}', body))
+        if e.level >= 3:
+            flow.append(Paragraph(
+                f'&nbsp;&nbsp;&nbsp;&nbsp;{esc(e.number)}&nbsp;&nbsp;&nbsp;{esc(e.title)}', toc_st3))
+        else:
+            flow.append(Paragraph(f'{esc(e.number)}&nbsp;&nbsp;&nbsp;{esc(e.title)}', toc_st))
     flow.append(PageBreak())
 
     # --- body ---
+    findings = finding_sections(model)          # all findings -> each gets its detailed writeup card
+    counted = counted_finding_sections(model)   # excludes composite/kill-chain -> tally + numbered index
+    overview_emitted = not counted
+    placed_content = False  # body starts on the fresh post-ToC page; don't double-break into a blank page
     for blk in model.preamble:
         render_block(blk)
+        placed_content = True
     for sec in model.sections:
-        if brand.section_page_breaks and sec.level == 2:
+        if brand.section_page_breaks and sec.level == 2 and placed_content:
             flow.append(PageBreak())
+        placed_content = True
         if sec.severity:
-            flow.append(finding_heading(sec))
+            if not overview_emitted:  # precede the risk-ordered cards with the findings overview
+                flow.append(Paragraph("Findings overview", h3))
+                flow.append(HRFlowable(width="100%", thickness=0.6, color=hair, dash=(2, 2),
+                                       spaceBefore=1, spaceAfter=8))
+                flow.append(stat_card(counted))
+                flow.append(Spacer(1, 10))
+                flow.append(Paragraph("Vulnerabilities", h3))
+                flow.append(HRFlowable(width="100%", thickness=0.6, color=hair, dash=(2, 2),
+                                       spaceBefore=1, spaceAfter=8))
+                flow.append(findings_index(counted))
+                flow.append(Spacer(1, 6))
+                overview_emitted = True
+            flow.append(Spacer(1, 10))
+            flow.append(KeepTogether([finding_card_heading(sec), Spacer(1, 5),
+                                      pill(sec.severity, _finding_cvss(sec)), Spacer(1, 4)]))
         elif sec.level == 2:
-            flow.append(Paragraph(
-                f'<font color="{brand.accent_color}">{esc(sec.number)}</font>&nbsp;&nbsp;{esc(sec.title)}', h2))
-            flow.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceBefore=0, spaceAfter=7))
+            h2_heading(f"{sec.number}. {sec.title}" if sec.number else sec.title)
         else:
-            flow.append(Paragraph(
-                f'<font color="{brand.accent_color}">{esc(sec.number)}</font>&nbsp;&nbsp;{esc(sec.title)}', h3))
-            flow.append(HRFlowable(width="100%", thickness=0.5, color=line, dash=(2, 2),
-                                   spaceBefore=0, spaceAfter=6))
+            h3_heading(f"{sec.number} {sec.title}" if sec.number else sec.title)
         for blk in sec.blocks:
             render_block(blk)
 
     doc = SimpleDocTemplate(str(out_path), pagesize=A4,
-                            leftMargin=16 * mm, rightMargin=16 * mm,
-                            topMargin=18 * mm, bottomMargin=18 * mm,
+                            leftMargin=LM, rightMargin=RM,
+                            topMargin=24 * mm, bottomMargin=20 * mm,
                             title=model.title, author=brand.firm_name)
-    doc.build(flow, onFirstPage=lambda c, d: decorate(c, d, True),
-              onLaterPages=lambda c, d: decorate(c, d, False))
+    doc.build(flow, onFirstPage=draw_cover, onLaterPages=decorate)
 
 
 def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pragma: no cover
@@ -1484,9 +1940,9 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
 
     primary = colors.HexColor(brand.primary_color)
     accent = colors.HexColor(brand.accent_color)
-    ink = colors.HexColor("#16202c")
-    muted = colors.HexColor("#5b6673")
-    line = colors.HexColor("#e5e7eb")
+    ink = colors.HexColor(INK)
+    muted = colors.HexColor(MUTED)
+    line = colors.HexColor(TABLE_BORDER)
 
     body = ParagraphStyle("LBody", fontName=BODY_F, fontSize=10, leading=15.5, textColor=ink, spaceAfter=6)
     right = ParagraphStyle("LRight", parent=body, alignment=TA_RIGHT, textColor=muted)
