@@ -46,6 +46,7 @@ no network and no optional libs; a thin CLI wires it to an engagement.  `python 
 from __future__ import annotations
 
 import argparse
+import base64
 import html as _html
 import json
 import re
@@ -69,14 +70,126 @@ except ImportError:  # pragma: no cover - only hit under path-based loading with
 
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
-# severity -> a brand-neutral accent colour for the finding badge (placeholder palette, swap per brand).
+# severity -> a restrained accent colour (readable on white) for the finding chip + card accent.
+# A modern warm->cool ramp: critical the deepest red ... info the coolest slate. Brand-neutral
+# placeholder palette -- swap per brand. Kept AA-contrast on white so a chip/label stays legible.
 SEVERITY_COLOR = {
-    "critical": "#8b1a1a",
-    "high": "#b4452e",
-    "medium": "#c08a1e",
-    "low": "#2f6f4f",
-    "info": "#355a8b",
+    "critical": "#9f1d21",
+    "high": "#c2410c",
+    "medium": "#b45309",
+    "low": "#2563eb",
+    "info": "#475569",
 }
+# A pale tint of each severity -- the finding-card header band + the severity chip fill. Strong
+# `SEVERITY_COLOR` text stays readable on top of its own tint.
+SEVERITY_TINT = {
+    "critical": "#fbeaea",
+    "high": "#fdeee4",
+    "medium": "#fbf1e2",
+    "low": "#eaf0fd",
+    "info": "#eef1f5",
+}
+
+
+# --------------------------------------------------------------------------------------------------
+# Fonts -- bundled Inter (SIL Open Font License). Inter is the report typeface across ALL THREE outputs,
+# and every path DEGRADES GRACEFULLY so there is no hard dependency:
+#   * HTML  -- @font-face with the bundled WOFF2 base64-inlined, so the print-ready HTML renders Inter
+#              OFFLINE / self-contained. If the files are absent, no @font-face is emitted and the CSS
+#              stack falls back to the platform UI sans.
+#   * PDF   -- reportlab registers the bundled Inter TTFs; if the TTFs (or reportlab) are absent it falls
+#              back to Helvetica. reportlab stays OPTIONAL-lazy -- never imported at module load.
+#   * DOCX  -- the stylesheet NAMES "Inter"; the reader supplies the glyphs (expected for a .docx).
+# A monospace (system mono in HTML/DOCX, Courier in the PDF) is kept for code + evidence blocks.
+# --------------------------------------------------------------------------------------------------
+_FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts" / "inter"
+
+# logical face -> (ttf filename, woff2 filename, CSS weight, CSS style). Inter static instances.
+_INTER_FACES = (
+    ("regular",  "Inter-Regular.ttf",  "Inter-Regular.woff2",  "400", "normal"),
+    ("italic",   "Inter-Italic.ttf",   "Inter-Italic.woff2",   "400", "italic"),
+    ("semibold", "Inter-SemiBold.ttf", "Inter-SemiBold.woff2", "600", "normal"),
+    ("bold",     "Inter-Bold.ttf",     "Inter-Bold.woff2",     "700", "normal"),
+)
+
+# CSS stacks: Inter first, then the platform UI sans / a monospace for code.
+_SANS_STACK = ('"Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", '
+               'Helvetica, Arial, sans-serif')
+_MONO_STACK = ('"SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", '
+               '"Liberation Mono", "Courier New", monospace')
+
+
+def _font_file(name: str):
+    """Resolve a bundled font file: the committed assets dir first, then a few common system font
+    locations, so the renderer 'just works' off the bundle but can still pick up a system Inter."""
+    p = _FONT_DIR / name
+    if p.is_file():
+        return p
+    for base in (Path.home() / ".fonts", Path("/usr/share/fonts/truetype/inter"),
+                 Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
+                 Path("/Library/Fonts"), Path.home() / "Library" / "Fonts",
+                 Path("C:/Windows/Fonts")):
+        try:
+            cand = base / name
+            if cand.is_file():
+                return cand
+        except (OSError, ValueError):  # pragma: no cover - defensive against odd path errors
+            continue
+    return None
+
+
+def _inter_font_face_css() -> str:
+    """@font-face rules with the bundled WOFF2 base64-inlined (offline + self-contained). Returns '' when
+    no bundled WOFF2 is found, so the CSS font stack cleanly falls back to the platform UI sans. Never
+    raises on a missing/unreadable file (wrapped per-face)."""
+    rules = []
+    for _face, _ttf, woff2, weight, style in _INTER_FACES:
+        f = _font_file(woff2)
+        if not f:
+            continue
+        try:
+            b64 = base64.b64encode(f.read_bytes()).decode("ascii")
+        except OSError:  # pragma: no cover - defensive
+            continue
+        rules.append(
+            "@font-face{font-family:'Inter';font-style:%s;font-weight:%s;font-display:swap;"
+            "src:url(data:font/woff2;base64,%s) format('woff2');}" % (style, weight, b64))
+    return ("\n".join(rules) + "\n") if rules else ""
+
+
+def inter_available_for_html() -> bool:
+    """True when at least the Inter regular WOFF2 is bundled (so the HTML will embed real Inter)."""
+    return _font_file("Inter-Regular.woff2") is not None
+
+
+def _register_inter_reportlab():
+    """Register the bundled Inter family with reportlab and return the font names to use
+    (body / semibold / bold / italic), or None to signal the Helvetica fallback. NEVER raises -- the PDF
+    backend must degrade, not fail, when the TTFs (or reportlab) are missing."""
+    try:  # pragma: no cover - exercised only when reportlab is installed (not in CI)
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.pdfbase.pdfmetrics import registerFontFamily
+    except Exception:
+        return None
+    try:  # pragma: no cover - reportlab-only
+        faces = (("Inter", "Inter-Regular.ttf"), ("Inter-Italic", "Inter-Italic.ttf"),
+                 ("Inter-SemiBold", "Inter-SemiBold.ttf"), ("Inter-Bold", "Inter-Bold.ttf"))
+        resolved = set()
+        for name, fn in faces:
+            f = _font_file(fn)
+            if f:
+                pdfmetrics.registerFont(TTFont(name, str(f)))
+                resolved.add(name)
+        if "Inter" not in resolved:
+            return None
+        bold = "Inter-Bold" if "Inter-Bold" in resolved else "Inter"
+        italic = "Inter-Italic" if "Inter-Italic" in resolved else "Inter"
+        semibold = ("Inter-SemiBold" if "Inter-SemiBold" in resolved else bold)
+        registerFontFamily("Inter", normal="Inter", bold=bold, italic=italic, boldItalic=bold)
+        return {"body": "Inter", "bold": bold, "italic": italic, "semibold": semibold}
+    except Exception:
+        return None
 
 
 # --------------------------------------------------------------------------------------------------
@@ -480,22 +593,30 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
     for sec in model.sections:
         tag = f"h{min(sec.level, 6)}"
         brk = " section-break" if (brand.section_page_breaks and sec.level == 2) else ""
-        badge = ""
-        if sec.severity:
-            color = SEVERITY_COLOR.get(sec.severity, brand.primary_color)
-            fid = f' <span class="finding-id">{_html.escape(sec.finding_id)}</span>' if sec.finding_id else ""
-            badge = (f'<span class="sev-badge" style="background:{color}">'
-                     f'{_html.escape(sec.severity.upper())}</span>')
-            heading = f'{badge}<span class="finding-title">{_html.escape(sec.title)}</span>{fid}'
-        else:
-            num = f'<span class="sec-num">{_html.escape(sec.number)}</span> ' if sec.number else ""
-            heading = f'{num}{_html.escape(sec.title)}'
         inner = "".join(_html_block(b) for b in sec.blocks)
-        body_parts.append(
-            f'<section class="lvl{sec.level}{brk}" id="{sec.anchor}">'
-            f'<{tag}>{heading}</{tag}>{inner}</section>')
+        if sec.severity:
+            # a clean finding "card": a severity-tinted header band (chip + title + id) over a
+            # bordered body with a severity-coloured left accent. Colours ride on CSS custom props.
+            color = SEVERITY_COLOR.get(sec.severity, brand.primary_color)
+            tint = SEVERITY_TINT.get(sec.severity, "#f1f3f6")
+            fid = (f'<span class="finding-id">{_html.escape(sec.finding_id)}</span>'
+                   if sec.finding_id else "")
+            badge = f'<span class="sev-badge">{_html.escape(sec.severity.upper())}</span>'
+            num = f'<span class="finding-num">{_html.escape(sec.number)}</span>' if sec.number else ""
+            heading = f'{badge}<span class="finding-title">{_html.escape(sec.title)}</span>{fid}'
+            body_parts.append(
+                f'<section class="lvl{sec.level} finding{brk}" id="{sec.anchor}" '
+                f'style="--sev:{color};--sev-tint:{tint}">'
+                f'<div class="finding-head">{num}<{tag}>{heading}</{tag}></div>'
+                f'<div class="finding-body">{inner}</div></section>')
+        else:
+            num = f'<span class="sec-num">{_html.escape(sec.number)}</span>' if sec.number else ""
+            heading = f'{num}{_html.escape(sec.title)}'
+            body_parts.append(
+                f'<section class="lvl{sec.level}{brk}" id="{sec.anchor}">'
+                f'<{tag}>{heading}</{tag}>{inner}</section>')
 
-    css = _HTML_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
+    css = _inter_font_face_css() + _HTML_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
     return _HTML_SHELL.format(
         css=css,
         title=_html.escape(model.title),
@@ -514,64 +635,94 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
 
 
 _HTML_CSS = """
-:root {{ --primary: {primary}; --accent: {accent}; --ink: #1a1a1a; --muted: #5a5a5a;
-         --line: #d7d7d7; --bg: #ffffff; --soft: #f5f6f8; }}
+:root {{ --primary: {primary}; --accent: {accent}; --ink: #16202c; --muted: #5b6673;
+         --line: #e5e7eb; --line-soft: #eef0f3; --bg: #ffffff; --soft: #f6f7f9; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
-    font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.5; }}
-.page {{ max-width: 820px; margin: 0 auto; padding: 24px 32px 80px; }}
-a {{ color: var(--primary); }}
-h1, h2, h3, h4 {{ color: var(--primary); line-height: 1.25; }}
-h2 {{ border-bottom: 2px solid var(--primary); padding-bottom: 4px; margin-top: 1.6em; }}
-h3 {{ margin-top: 1.3em; }}
-.sec-num {{ color: var(--muted); font-weight: 600; margin-right: 6px; }}
-code {{ font-family: "Consolas", "Courier New", monospace; background: var(--soft);
-    padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }}
-pre {{ background: var(--soft); border: 1px solid var(--line); border-radius: 4px;
-    padding: 10px 12px; overflow-x: auto; }}
-pre code {{ background: none; padding: 0; }}
-table {{ border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.95em; }}
-th, td {{ border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }}
-thead th {{ background: var(--primary); color: #fff; }}
-blockquote {{ margin: 10px 0; padding: 8px 14px; border-left: 4px solid var(--accent);
-    background: var(--soft); color: var(--muted); }}
-.sev-badge {{ display: inline-block; color: #fff; font-weight: 700; font-size: 0.72em;
-    letter-spacing: .04em; padding: 2px 8px; border-radius: 3px; margin-right: 8px;
-    vertical-align: middle; }}
-.finding-id {{ color: var(--muted); font-weight: 600; font-size: 0.8em; }}
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 10.5pt; line-height: 1.62; -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility; font-feature-settings: "kern" 1, "liga" 1, "calt" 1; }}
+.page {{ max-width: 860px; margin: 0 auto; padding: 28px 40px 96px; }}
+a {{ color: var(--accent); text-decoration: none; }}
+a:hover {{ text-decoration: underline; }}
+p {{ margin: 9px 0; }}
+h1, h2, h3, h4 {{ color: var(--primary); line-height: 1.25; font-weight: 600; letter-spacing: -0.012em; }}
+h2 {{ font-size: 1.5em; margin: 1.7em 0 0.7em; padding-bottom: 7px; border-bottom: 2px solid var(--accent); }}
+h3 {{ font-size: 1.14em; margin: 1.3em 0 0.5em; padding-bottom: 4px; border-bottom: 1px dashed var(--line); }}
+h4 {{ font-size: 1em; margin: 1.1em 0 0.4em; }}
+.sec-num {{ color: var(--accent); font-weight: 600; margin-right: 0.5em; }}
+strong {{ font-weight: 600; color: var(--ink); }}
+code {{ font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
+    background: var(--soft); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; font-size: 0.86em; }}
+pre {{ background: var(--soft); border: 1px solid var(--line); border-radius: 7px;
+    padding: 12px 14px; overflow-x: auto; line-height: 1.5; }}
+pre code {{ background: none; border: 0; padding: 0; font-size: 0.84em; }}
+ul, ol {{ margin: 8px 0; padding-left: 1.4em; }}
+li {{ margin: 3px 0; }}
+table {{ border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.92em; }}
+th, td {{ border: 1px solid var(--line); padding: 8px 11px; text-align: left; vertical-align: top; }}
+thead th {{ background: var(--soft); color: var(--primary); font-weight: 600; border-bottom: 1.5px solid var(--line); }}
+tbody tr:nth-child(even) td {{ background: #fafbfc; }}
+blockquote {{ margin: 12px 0; padding: 10px 16px; border-left: 3px solid var(--accent);
+    background: var(--soft); color: var(--muted); border-radius: 0 6px 6px 0; }}
+blockquote p {{ margin: 0; }}
+/* severity chip */
+.sev-badge {{ display: inline-block; background: var(--sev-tint); color: var(--sev);
+    border: 1px solid var(--sev); font-weight: 700; font-size: 0.64rem; letter-spacing: .07em;
+    padding: 2px 9px; border-radius: 999px; margin-right: 10px; vertical-align: 2px;
+    white-space: nowrap; }}
+.finding-id {{ color: var(--muted); font-weight: 600; font-size: 0.72em; margin-left: 8px; letter-spacing: .02em; }}
+/* finding card */
+.finding {{ margin: 20px 0; border: 1px solid var(--line); border-left: 4px solid var(--sev);
+    border-radius: 9px; overflow: hidden; }}
+.finding .finding-head {{ background: var(--sev-tint); padding: 11px 16px; border-bottom: 1px solid var(--line); }}
+.finding .finding-head h3 {{ margin: 0; padding: 0; border: 0; font-size: 1.06em;
+    display: flex; align-items: baseline; flex-wrap: wrap; }}
+.finding .finding-num {{ color: var(--muted); font-weight: 600; font-size: 0.78em; margin-right: 8px; }}
+.finding .finding-title {{ color: var(--primary); }}
+.finding .finding-body {{ padding: 2px 16px 10px; }}
+.finding .finding-body h4 {{ color: var(--muted); text-transform: uppercase; font-size: 0.78em; letter-spacing: .05em; }}
 /* cover */
-.cover {{ min-height: 86vh; display: flex; flex-direction: column; }}
-.cover .letterhead {{ display: flex; justify-content: space-between; align-items: center;
-    border-bottom: 3px solid var(--primary); padding-bottom: 14px; }}
-.cover .logo {{ border: 1px dashed var(--muted); color: var(--muted); padding: 14px 20px;
-    font-weight: 700; letter-spacing: .08em; border-radius: 4px; }}
+.cover {{ min-height: 90vh; display: flex; flex-direction: column; padding-top: 6px; }}
+.cover .brandbar {{ display: flex; justify-content: space-between; align-items: center;
+    padding-bottom: 16px; border-bottom: 1px solid var(--line); }}
+.cover .logo {{ display: inline-block; border: 1px dashed var(--muted); color: var(--muted);
+    padding: 10px 18px; font-weight: 700; letter-spacing: .14em; border-radius: 6px; font-size: .9em; }}
 .cover .firm {{ text-align: right; }}
-.cover .firm .name {{ font-size: 1.3em; font-weight: 800; color: var(--primary); }}
-.cover .firm .tag {{ color: var(--muted); font-size: 0.9em; }}
+.cover .firm .name {{ font-size: 1.15em; font-weight: 700; color: var(--primary); letter-spacing: -.01em; }}
 .cover .title-wrap {{ margin: auto 0; }}
-.cover h1 {{ font-size: 2.3em; margin: 0 0 6px; }}
-.cover .classification {{ display: inline-block; background: var(--accent); color: #fff;
-    font-weight: 700; letter-spacing: .1em; padding: 4px 12px; border-radius: 3px; }}
-.cover .meta {{ margin-top: 22px; border: 1px solid var(--line); border-radius: 6px; max-width: 460px; }}
-.cover .meta th {{ background: var(--soft); color: var(--primary); width: 38%; }}
-.cover .cover-note {{ color: var(--muted); font-size: 0.86em; margin-top: 18px; max-width: 560px; }}
-.cover .letterhead-line {{ color: var(--muted); font-size: 0.82em; margin-top: 6px; }}
+.cover h1 {{ font-size: 2.9em; font-weight: 700; color: var(--primary); margin: 0 0 10px;
+    letter-spacing: -.022em; line-height: 1.08; }}
+.cover .subtitle {{ color: var(--muted); font-size: 1.05em; margin: 0 0 20px; }}
+.cover .rule {{ height: 0; border-top: 1px solid var(--line); margin: 0 0 18px; max-width: 520px; }}
+.cover .meta {{ border: 1px solid var(--line); border-radius: 8px; max-width: 500px; overflow: hidden; }}
+.cover .meta table {{ margin: 0; font-size: 0.92em; }}
+.cover .meta th, .cover .meta td {{ border: 0; border-bottom: 1px solid var(--line-soft); padding: 8px 14px; }}
+.cover .meta tr:last-child th, .cover .meta tr:last-child td {{ border-bottom: 0; }}
+.cover .meta th {{ background: var(--soft); color: var(--primary); width: 38%; font-weight: 600; }}
+.cover .cover-foot {{ margin-top: 26px; }}
+.cover .classification {{ display: inline-block; border: 1.5px dashed var(--accent); color: var(--accent);
+    font-weight: 700; letter-spacing: .18em; font-size: 0.74em; padding: 7px 18px; border-radius: 5px; text-transform: uppercase; }}
+.cover .letterhead-line {{ color: var(--muted); font-size: 0.78em; margin-top: 12px; }}
+.cover .cover-note {{ color: var(--muted); font-size: 0.82em; margin-top: 14px; max-width: 580px; line-height: 1.55; }}
+.cover .generated {{ color: var(--muted); font-size: 0.8em; margin-top: 6px; }}
 /* toc */
-.toc h2 {{ border-bottom: 2px solid var(--primary); }}
+.toc h2 {{ border-bottom: 2px solid var(--accent); }}
 .toc ul {{ list-style: none; padding: 0; margin: 0; }}
-.toc li a {{ display: flex; align-items: baseline; text-decoration: none; color: var(--ink);
-    padding: 3px 0; }}
-.toc .toc-num {{ color: var(--muted); font-weight: 600; min-width: 2.6em; }}
-.toc .toc-l3 a {{ padding-left: 1.6em; font-size: 0.95em; }}
-.toc .toc-dots {{ flex: 1; border-bottom: 1px dotted var(--line); margin: 0 6px; transform: translateY(-3px); }}
+.toc li a {{ display: flex; align-items: baseline; text-decoration: none; color: var(--ink); padding: 5px 0; }}
+.toc .toc-num {{ color: var(--accent); font-weight: 600; min-width: 2.8em; }}
+.toc .toc-title {{ color: var(--ink); }}
+.toc .toc-l3 a {{ padding-left: 1.8em; font-size: 0.95em; }}
+.toc .toc-dots {{ flex: 1; border-bottom: 1px dotted var(--line); margin: 0 8px; transform: translateY(-3px); }}
 .toc li a::after {{ content: target-counter(attr(href url), page); color: var(--muted); }}
 .page-footer {{ position: fixed; bottom: 6mm; left: 0; right: 0; text-align: center;
-    color: var(--muted); font-size: 0.72em; }}
+    color: var(--muted); font-size: 0.68em; letter-spacing: .02em; }}
 @media print {{
     .page {{ max-width: none; margin: 0; padding: 0; }}
     .section-break {{ break-before: page; page-break-before: always; }}
     .cover, .toc {{ break-after: page; page-break-after: always; }}
-    a {{ color: var(--ink); text-decoration: none; }}
+    .finding {{ break-inside: avoid; }}
+    a {{ color: var(--ink); }}
 }}
 @page {{ size: A4; margin: 20mm 16mm 18mm; }}
 @page {{ @bottom-center {{ content: "Page " counter(page) " of " counter(pages); }} }}
@@ -589,28 +740,29 @@ _HTML_SHELL = """<!doctype html>
 <div class="page">
   <div class="page-footer">{firm} &middot; {classification} &middot; {footer_note}</div>
   <!-- COVER -->
-  <div class="cover">
-    <div class="letterhead">
+  <section class="cover">
+    <div class="brandbar">
       <div class="logo">{logo}</div>
-      <div class="firm">
-        <div class="name">{firm}</div>
-        <div class="tag">{tagline}</div>
-      </div>
+      <div class="firm"><div class="name">{firm}</div></div>
     </div>
-    <div class="letterhead-line">{letterhead}</div>
     <div class="title-wrap">
-      <div class="classification">{classification}</div>
       <h1>{title}</h1>
-      <table class="meta"><tbody>{meta_rows}</tbody></table>
-      <p class="cover-note">{cover_note}</p>
-      <p class="cover-note">Generated: {generated}</p>
+      <div class="subtitle">{tagline}</div>
+      <div class="rule"></div>
+      <div class="meta"><table><tbody>{meta_rows}</tbody></table></div>
     </div>
-  </div>
+    <div class="cover-foot">
+      <div class="classification">{classification}</div>
+      <div class="letterhead-line">{letterhead}</div>
+      <p class="cover-note">{cover_note}</p>
+      <p class="generated">Generated: {generated}</p>
+    </div>
+  </section>
   <!-- TABLE OF CONTENTS -->
-  <div class="toc">
+  <section class="toc">
     <h2>Table of Contents</h2>
     <ul>{toc_items}</ul>
-  </div>
+  </section>
   <!-- BODY -->
   {body}
 </div>
@@ -651,7 +803,7 @@ def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now
     brand = brand or BrandConfig()
     now = now or _utc_now()
     spec = spec or DOC_SPECS["attestation"]
-    css = _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
+    css = _inter_font_face_css() + _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
     return _LETTER_SHELL.format(
         css=css,
         title=_html.escape(model.title or spec.title),
@@ -669,44 +821,47 @@ def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now
 
 
 _LETTER_CSS = """
-:root {{ --primary: {primary}; --accent: {accent}; --ink: #1a1a1a; --muted: #5a5a5a;
-         --line: #d7d7d7; --bg: #ffffff; --soft: #f5f6f8; }}
+:root {{ --primary: {primary}; --accent: {accent}; --ink: #16202c; --muted: #5b6673;
+         --line: #e5e7eb; --bg: #ffffff; --soft: #f6f7f9; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
-    font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.6; }}
-.page {{ max-width: 760px; margin: 0 auto; padding: 28px 40px 90px; }}
-a {{ color: var(--primary); }}
-p {{ margin: 10px 0; }}
-code {{ font-family: "Consolas", "Courier New", monospace; background: var(--soft);
-    padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }}
-table {{ border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.95em; }}
-th, td {{ border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }}
-thead th {{ background: var(--primary); color: #fff; }}
-blockquote {{ margin: 10px 0; padding: 8px 14px; border-left: 4px solid var(--accent);
-    background: var(--soft); color: var(--muted); }}
-.letterhead {{ display: flex; justify-content: space-between; align-items: flex-start;
-    border-bottom: 3px solid var(--primary); padding-bottom: 12px; }}
-.letterhead .logo {{ border: 1px dashed var(--muted); color: var(--muted); padding: 10px 16px;
-    font-weight: 700; letter-spacing: .08em; border-radius: 4px; }}
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 10.5pt; line-height: 1.65; -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility; font-feature-settings: "kern" 1, "liga" 1; }}
+.page {{ max-width: 760px; margin: 0 auto; padding: 32px 44px 96px; }}
+a {{ color: var(--accent); text-decoration: none; }}
+p {{ margin: 11px 0; }}
+strong {{ font-weight: 600; }}
+code {{ font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
+    background: var(--soft); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; font-size: 0.86em; }}
+table {{ border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.92em; }}
+th, td {{ border: 1px solid var(--line); padding: 8px 11px; text-align: left; vertical-align: top; }}
+thead th {{ background: var(--soft); color: var(--primary); font-weight: 600; }}
+blockquote {{ margin: 12px 0; padding: 10px 16px; border-left: 3px solid var(--accent);
+    background: var(--soft); color: var(--muted); border-radius: 0 6px 6px 0; }}
+.letterhead {{ display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 2px solid var(--accent); padding-bottom: 14px; }}
+.letterhead .logo {{ display: inline-block; border: 1px dashed var(--muted); color: var(--muted);
+    padding: 9px 15px; font-weight: 700; letter-spacing: .12em; border-radius: 6px; font-size: .88em; }}
 .letterhead .firm {{ text-align: right; }}
-.letterhead .firm .name {{ font-size: 1.2em; font-weight: 800; color: var(--primary); }}
-.letterhead .firm .tag {{ color: var(--muted); font-size: 0.9em; }}
-.letterhead-line {{ color: var(--muted); font-size: 0.82em; margin-top: 6px; }}
-.letter-date {{ text-align: right; color: var(--muted); margin-top: 18px; }}
-.addressee {{ margin: 14px 0 6px; white-space: pre-line; }}
-.classification {{ display: inline-block; background: var(--accent); color: #fff; font-weight: 700;
-    letter-spacing: .08em; padding: 2px 10px; border-radius: 3px; font-size: 0.76em; margin-top: 8px; }}
-.letter-title {{ color: var(--primary); font-size: 1.5em; margin: 14px 0 6px; }}
-.letter-h {{ color: var(--primary); }}
-.letter-body {{ margin-top: 6px; }}
-.signature {{ margin-top: 46px; }}
+.letterhead .firm .name {{ font-size: 1.2em; font-weight: 700; color: var(--primary); letter-spacing: -.01em; }}
+.letterhead .firm .tag {{ color: var(--muted); font-size: 0.86em; margin-top: 2px; }}
+.letterhead-line {{ color: var(--muted); font-size: 0.8em; margin-top: 8px; }}
+.letter-date {{ text-align: right; color: var(--muted); margin-top: 22px; }}
+.addressee {{ margin: 16px 0 6px; white-space: pre-line; }}
+.classification {{ display: inline-block; border: 1.5px dashed var(--accent); color: var(--accent); font-weight: 700;
+    letter-spacing: .14em; padding: 5px 13px; border-radius: 5px; font-size: 0.72em; margin-top: 10px; text-transform: uppercase; }}
+.letter-title {{ color: var(--primary); font-size: 1.6em; font-weight: 700; letter-spacing: -.02em; margin: 18px 0 8px; }}
+.letter-h {{ color: var(--primary); font-weight: 600; margin-top: 1.3em; }}
+.letter-body {{ margin-top: 8px; }}
+.signature {{ margin-top: 52px; }}
 .signature .sig-line {{ width: 280px; border-bottom: 1px solid var(--ink); height: 30px; }}
-.signature .sig-name {{ margin-top: 4px; font-weight: 600; }}
+.signature .sig-name {{ margin-top: 6px; font-weight: 600; }}
 .page-footer {{ position: fixed; bottom: 6mm; left: 0; right: 0; text-align: center;
-    color: var(--muted); font-size: 0.72em; }}
+    color: var(--muted); font-size: 0.68em; letter-spacing: .02em; }}
 @media print {{
     .page {{ max-width: none; margin: 0; padding: 0; }}
-    a {{ color: var(--ink); text-decoration: none; }}
+    a {{ color: var(--ink); }}
 }}
 @page {{ size: A4; margin: 20mm 18mm 20mm; }}
 @page {{ @bottom-center {{ content: "Page " counter(page) " of " counter(pages); }} }}
@@ -808,21 +963,32 @@ def _docx_table(rows: list) -> str:
         return ""
     cols = max(len(r) for r in rows)
     grid = "".join('<w:gridCol w:w="2400"/>' for _ in range(cols))
+    # light grey grid (not a heavy rule) + a touch of inner cell padding.
     borders = ("<w:tblBorders>"
-               + "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>'
+               + "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="E5E7EB"/>'
                          for e in ("top", "left", "bottom", "right", "insideH", "insideV"))
                + "</w:tblBorders>")
-    tbl_pr = f'<w:tblPr><w:tblW w:w="0" w:type="auto"/>{borders}</w:tblPr>'
+    cell_mar = ('<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/>'
+                '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
+    tbl_pr = f'<w:tblPr><w:tblW w:w="0" w:type="auto"/>{borders}{cell_mar}</w:tblPr>'
     out = [f"<w:tbl>{tbl_pr}<w:tblGrid>{grid}</w:tblGrid>"]
+    # compact cell paragraph (no inter-row spacing inflation from the Normal style)
+    cell_ppr = '<w:pPr><w:spacing w:before="20" w:after="20" w:line="252" w:lineRule="auto"/></w:pPr>'
     for ri, row in enumerate(rows):
         cells = list(row) + [""] * (cols - len(row))
+        tr_pr = "<w:trPr><w:tblHeader/></w:trPr>" if ri == 0 else ""
         tcs = []
         for cell in cells:
-            shade = '<w:shd w:val="clear" w:color="auto" w:fill="1F2A44"/>' if ri == 0 else ""
-            runs = (_run(cell, bold=True, color="FFFFFF") if ri == 0 else _inline_runs_docx(cell))
-            tcs.append(f"<w:tc><w:tcPr><w:tcW w:w=\"0\" w:type=\"auto\"/>{shade}</w:tcPr>"
-                       f"<w:p>{runs}</w:p></w:tc>")
-        out.append(f"<w:tr>{''.join(tcs)}</w:tr>")
+            if ri == 0:
+                shade = '<w:shd w:val="clear" w:color="auto" w:fill="F3F4F6"/>'  # light header band
+                runs = _run(cell, bold=True, color="1F2A44")                     # dark text, bold
+            else:
+                shade = ('<w:shd w:val="clear" w:color="auto" w:fill="FAFBFC"/>'  # subtle zebra
+                         if ri % 2 == 0 else "")
+                runs = _inline_runs_docx(cell)
+            tcs.append(f'<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>{shade}</w:tcPr>'
+                       f"<w:p>{cell_ppr}{runs}</w:p></w:tc>")
+        out.append(f"<w:tr>{tr_pr}{''.join(tcs)}</w:tr>")
     out.append("</w:tbl>")
     # a trailing empty paragraph keeps Word happy after a table
     out.append("<w:p/>")
@@ -871,16 +1037,41 @@ def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str) ->
         style = f"Heading{min(sec.level - 1, 3)}" if sec.level >= 2 else "Heading1"
         pbb = brand.section_page_breaks and sec.level == 2
         if sec.severity:
-            runs = (_run(f"[{sec.severity.upper()}] ", bold=True, color=SEVERITY_COLOR.get(sec.severity))
-                    + _run(sec.title, bold=True)
-                    + (_run(f"  {sec.finding_id}") if sec.finding_id else ""))
-            parts.append(_para(runs, style=style, page_break_before=pbb))
+            parts.append(_docx_finding_heading(sec, style, pbb))
         else:
             label = f"{sec.number}  {sec.title}" if sec.number else sec.title
             parts.append(_text_para(label, style=style, page_break_before=pbb))
         for blk in sec.blocks:
             parts.append(_block_to_docx(blk))
     return _docx_document(parts)
+
+
+def _docx_finding_heading(sec: "Section", style: str, pbb: bool) -> str:
+    """A finding heading as a clean 'card header': a severity-tinted shaded band with a severity-coloured
+    left accent + a coloured severity label, the section number, the title, and the finding id."""
+    sev_hex = (SEVERITY_COLOR.get(sec.severity) or "#1f2a44").lstrip("#").upper()
+    tint_hex = (SEVERITY_TINT.get(sec.severity) or "#f1f3f6").lstrip("#").upper()
+    num = f"{sec.number}   " if sec.number else ""
+    runs = (_run(sec.severity.upper(), bold=True, color="#" + sev_hex)
+            + _run("    ")
+            + _run(f"{num}{sec.title}", bold=True, color="1F2A44")
+            + (_run(f"    {sec.finding_id}", color="5B6673") if sec.finding_id else ""))
+    # pPr children MUST follow the schema order: pStyle, pageBreakBefore, pBdr, shd, spacing, ind.
+    ppr = (
+        '<w:pPr>'
+        f'<w:pStyle w:val="{style}"/>'
+        + ("<w:pageBreakBefore/>" if pbb else "")
+        + '<w:pBdr>'  # CT_PBdr order: top, left, bottom, right
+          '<w:top w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/>'
+          f'<w:left w:val="single" w:sz="24" w:space="8" w:color="{sev_hex}"/>'
+          '<w:bottom w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/>'
+          '<w:right w:val="single" w:sz="4" w:space="6" w:color="E5E7EB"/>'
+          '</w:pBdr>'
+        + f'<w:shd w:val="clear" w:color="auto" w:fill="{tint_hex}"/>'
+        + '<w:spacing w:before="220" w:after="100"/>'
+        + '<w:ind w:left="130" w:right="130"/>'
+        + '</w:pPr>')
+    return f"<w:p>{ppr}{runs}</w:p>"
 
 
 # --- section properties: footer reference (page numbers) + A4 page -- shared by every doc type ---
@@ -930,33 +1121,37 @@ def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: 
     return _docx_document(parts)
 
 
+# The DOCX names "Inter" as the document font (the reader supplies the glyphs -- expected for a .docx).
+# A monospace (Consolas) is kept for code + evidence. Heading colours track the placeholder brand primary.
 _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="{_W}">
   <w:docDefaults><w:rPrDefault><w:rPr>
-    <w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/>
+    <w:rFonts w:ascii="Inter" w:hAnsi="Inter" w:cs="Inter"/><w:sz w:val="21"/>
   </w:rPr></w:rPrDefault></w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
+    <w:pPr><w:spacing w:after="140" w:line="288" w:lineRule="auto"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="52"/></w:rPr></w:style>
+    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:spacing w:val="-6"/><w:sz w:val="52"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr>
+    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="3" w:color="B4452E"/></w:pBdr><w:spacing w:before="260" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr>
     <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="32"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:spacing w:before="200" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="26"/></w:rPr></w:style>
+    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="10" w:space="3" w:color="B4452E"/></w:pBdr><w:spacing w:before="220" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="27"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:spacing w:before="160" w:after="40"/><w:outlineLvl w:val="2"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="355A8B"/><w:sz w:val="24"/></w:rPr></w:style>
+    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="dashed" w:sz="4" w:space="2" w:color="D7DBE0"/></w:pBdr><w:spacing w:before="180" w:after="40"/><w:outlineLvl w:val="2"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="23"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:ind w:left="454"/></w:pPr><w:rPr><w:i/><w:color w:val="5A5A5A"/></w:rPr></w:style>
+    <w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="B4452E"/></w:pBdr><w:ind w:left="454"/></w:pPr>
+    <w:rPr><w:i/><w:color w:val="5B6673"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="CodeBlock"><w:name w:val="Code Block"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F5F6F8"/></w:pPr>
-    <w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="20"/></w:rPr></w:style>
+    <w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F6F7F9"/><w:spacing w:after="0" w:line="252" w:lineRule="auto"/></w:pPr>
+    <w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="19"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:ind w:left="454" w:hanging="227"/></w:pPr></w:style>
+    <w:pPr><w:spacing w:after="40"/><w:ind w:left="454" w:hanging="227"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:ind w:left="454" w:hanging="227"/></w:pPr></w:style>
+    <w:pPr><w:spacing w:after="40"/><w:ind w:left="454" w:hanging="227"/></w:pPr></w:style>
 </w:styles>'''
 
 _DOCX_FOOTER = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1073,29 +1268,51 @@ def render_pdf(model: ReportModel, out_path, brand: BrandConfig | None = None,
 
 
 def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now: str) -> None:  # pragma: no cover
-    """Native PDF via reportlab Platypus (only reached when reportlab is importable -- not in CI)."""
+    """Native PDF via reportlab Platypus (only reached when reportlab is importable -- not in CI).
+    Uses the bundled Inter family when available, degrading to Helvetica otherwise."""
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.lib import colors
     from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table,
                                     TableStyle, Preformatted)
+    from reportlab.platypus.flowables import HRFlowable
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fonts = _register_inter_reportlab()
+    if fonts:
+        BODY_F, BOLD_F, HEAD_F, _ITAL_F = fonts["body"], fonts["bold"], fonts["semibold"], fonts["italic"]
+    else:  # graceful fallback -- no bundled Inter / reportlab TTF support
+        BODY_F, BOLD_F, HEAD_F, _ITAL_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Helvetica-Oblique"
+    MONO_F = "Courier"
+
     primary = colors.HexColor(brand.primary_color)
     accent = colors.HexColor(brand.accent_color)
-    ss = getSampleStyleSheet()
-    body = ParagraphStyle("Body", parent=ss["BodyText"], fontSize=9.5, leading=13)
-    h1 = ParagraphStyle("H1", parent=ss["Heading1"], textColor=primary)
-    h2 = ParagraphStyle("H2", parent=ss["Heading2"], textColor=primary)
-    h3 = ParagraphStyle("H3", parent=ss["Heading3"], textColor=primary)
-    titlest = ParagraphStyle("TitleBig", parent=ss["Title"], textColor=primary, fontSize=26, leading=30)
-    code = ParagraphStyle("Code", parent=ss["Code"], fontSize=8, leading=10,
-                          backColor=colors.HexColor("#f5f6f8"))
+    ink = colors.HexColor("#16202c")
+    muted = colors.HexColor("#5b6673")
+    line = colors.HexColor("#e5e7eb")
+    soft = colors.HexColor("#f6f7f9")
+    zebra = colors.HexColor("#fafbfc")
+
+    body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9.5, leading=14, textColor=ink, spaceAfter=5)
+    bodym = ParagraphStyle("BodyMuted", parent=body, textColor=muted)
+    bodyb = ParagraphStyle("BodyBold", parent=body, fontName=BOLD_F, textColor=primary)
+    h2 = ParagraphStyle("H2", fontName=HEAD_F, fontSize=15, leading=19, textColor=primary,
+                        spaceBefore=16, spaceAfter=2)
+    h3 = ParagraphStyle("H3", fontName=HEAD_F, fontSize=11.5, leading=15, textColor=primary,
+                        spaceBefore=11, spaceAfter=2)
+    titlest = ParagraphStyle("TitleBig", fontName=HEAD_F, fontSize=30, leading=34, textColor=primary,
+                             spaceAfter=4)
+    subtitle = ParagraphStyle("Subtitle", fontName=BODY_F, fontSize=12, leading=16, textColor=muted,
+                              spaceAfter=2)
+    code = ParagraphStyle("Code", fontName=MONO_F, fontSize=8, leading=11.5, textColor=ink,
+                          backColor=soft, borderColor=line, borderWidth=0.5, borderPadding=6,
+                          spaceBefore=3, spaceAfter=6)
 
     def esc(t):
-        return (t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+        return (t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     def inline(t):
         out = []
@@ -1103,43 +1320,64 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             if kind == "bold":
                 out.append(f"<b>{esc(payload)}</b>")
             elif kind == "code":
-                out.append(f'<font face="Courier">{esc(payload)}</font>')
+                out.append(f'<font face="{MONO_F}">{esc(payload)}</font>')
             elif kind == "link":
-                out.append(f'<link href="{esc(href)}">{esc(payload)}</link>')
+                out.append(f'<link href="{esc(href)}" color="{brand.accent_color}">{esc(payload)}</link>')
             else:
                 out.append(esc(payload))
         return "".join(out)
 
-    def footer(canvas, doc):
+    def decorate(canvas, doc, first):
         canvas.saveState()
-        canvas.setFont("Helvetica", 7)
-        canvas.setFillColor(colors.HexColor("#5a5a5a"))
-        canvas.drawCentredString(A4[0] / 2.0, 10 * mm,
+        w, h = A4
+        canvas.setFont(BODY_F, 7)
+        canvas.setFillColor(muted)
+        canvas.drawCentredString(w / 2.0, 10 * mm,
                                  f"{brand.firm_name}  ·  {brand.confidentiality}  ·  Page {doc.page}")
+        if not first:  # running header on every page after the cover
+            canvas.setFont(BODY_F, 7.5)
+            canvas.setFillColor(muted)
+            canvas.drawString(doc.leftMargin, h - 12 * mm, brand.firm_name)
+            canvas.setFillColor(accent)
+            canvas.drawRightString(w - doc.rightMargin, h - 12 * mm, brand.confidentiality)
+            canvas.setStrokeColor(line)
+            canvas.setLineWidth(0.5)
+            canvas.line(doc.leftMargin, h - 13.6 * mm, w - doc.rightMargin, h - 13.6 * mm)
         canvas.restoreState()
 
+    def light_table(rows, header=True, col_widths=None):
+        data, styles = [], [
+            ("GRID", (0, 0), (-1, -1), 0.5, line),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ]
+        for ri, row in enumerate(rows):
+            style = bodyb if (header and ri == 0) else body
+            data.append([Paragraph(inline(c), style) for c in row])
+        if header:
+            styles += [("BACKGROUND", (0, 0), (-1, 0), soft),
+                       ("LINEBELOW", (0, 0), (-1, 0), 1.0, line),
+                       ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra])]
+        t = Table(data, repeatRows=1 if header else 0, colWidths=col_widths, hAlign="LEFT")
+        t.setStyle(TableStyle(styles))
+        return t
+
+    def finding_heading(sec):
+        sev = SEVERITY_COLOR.get(sec.severity, brand.primary_color)
+        tint = SEVERITY_TINT.get(sec.severity, "#f1f3f6")
+        st = ParagraphStyle(f"Find-{sec.severity}", fontName=HEAD_F, fontSize=11.5, leading=15,
+                            textColor=primary, backColor=colors.HexColor(tint),
+                            borderColor=colors.HexColor(sev), borderWidth=1, borderPadding=7,
+                            spaceBefore=15, spaceAfter=7)
+        num = f'<font color="{brand.accent_color}">{esc(sec.number)}</font>&nbsp;&nbsp;' if sec.number else ""
+        fid = (f'&nbsp;&nbsp;<font size="8" color="#5b6673">{esc(sec.finding_id)}</font>'
+               if sec.finding_id else "")
+        label = (f'<font color="{sev}">{esc(sec.severity.upper())}</font>&nbsp;&nbsp;&nbsp;{num}'
+                 f'{esc(sec.title)}{fid}')
+        return Paragraph(label, st)
+
     flow = []
-    flow.append(Paragraph(esc(brand.logo_text), body))
-    flow.append(Paragraph(esc(brand.firm_name), titlest))
-    flow.append(Paragraph(esc(brand.firm_tagline), body))
-    flow.append(Paragraph(esc(brand.letterhead), body))
-    flow.append(Spacer(1, 10 * mm))
-    flow.append(Paragraph(f'<b><font color="{brand.accent_color}">{esc(brand.confidentiality)}</font></b>', body))
-    flow.append(Paragraph(esc(model.title), titlest))
-    if model.meta:
-        data = [[Paragraph(f"<b>{esc(k)}</b>", body), Paragraph(inline(v), body)] for k, v in model.meta.items()]
-        t = Table(data, colWidths=[55 * mm, 110 * mm])
-        t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d7d7d7")),
-                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-        flow.append(Spacer(1, 6 * mm))
-        flow.append(t)
-    flow.append(Paragraph(esc(brand.cover_note), body))
-    flow.append(PageBreak())
-    # toc
-    flow.append(Paragraph("Table of Contents", h1))
-    for e in build_toc(model, brand.toc_max_depth):
-        flow.append(Paragraph(f"{esc(e.number)}&nbsp;&nbsp;{esc(e.title)}", body))
-    flow.append(PageBreak())
 
     def render_block(blk):
         if blk.kind == "para":
@@ -1151,34 +1389,65 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                 flow.append(Paragraph(f"{bullet}&nbsp;{inline(l)}", body))
         elif blk.kind == "blockquote":
             for l in blk.lines:
-                flow.append(Paragraph(f"<i>{inline(l)}</i>", body))
+                flow.append(Paragraph(f"<i>{inline(l)}</i>", bodym))
         elif blk.kind == "code":
             flow.append(Preformatted("\n".join(blk.lines), code))
         elif blk.kind == "table" and blk.rows:
-            data = [[Paragraph(inline(c), body) for c in row] for row in blk.rows]
-            t = Table(data, repeatRows=1)
-            t.setStyle(TableStyle([
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d7d7d7")),
-                ("BACKGROUND", (0, 0), (-1, 0), primary),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-            flow.append(t)
+            flow.append(light_table(blk.rows))
 
-    heads = {2: h2, 3: h3}
+    # --- cover ---
+    flow.append(Paragraph(f'<font color="{brand.primary_color}">{esc(brand.firm_name)}</font>',
+                          ParagraphStyle("FirmTop", fontName=HEAD_F, fontSize=12, textColor=primary)))
+    flow.append(Paragraph(esc(brand.logo_text), bodym))
+    flow.append(Spacer(1, 28 * mm))
+    flow.append(Paragraph(esc(model.title), titlest))
+    flow.append(Paragraph(esc(brand.firm_tagline), subtitle))
+    flow.append(HRFlowable(width="58%", thickness=1, color=line, spaceBefore=6, spaceAfter=12, hAlign="LEFT"))
+    if model.meta:
+        flow.append(light_table([[k, v] for k, v in model.meta.items()], header=False,
+                                col_widths=[48 * mm, 112 * mm]))
+    flow.append(Spacer(1, 12 * mm))
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    _cls_w = stringWidth(brand.confidentiality, HEAD_F, 8.5) + 26  # tight badge: text + L/R padding
+    cls = Table([[Paragraph(f'<font color="{brand.accent_color}">{esc(brand.confidentiality)}</font>',
+                            ParagraphStyle("Cls", fontName=HEAD_F, fontSize=8.5, textColor=accent))]],
+                colWidths=[_cls_w], hAlign="LEFT")
+    cls.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 1, accent),
+                             ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                             ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12)]))
+    flow.append(cls)
+    flow.append(Spacer(1, 6 * mm))
+    flow.append(Paragraph(esc(brand.letterhead), bodym))
+    flow.append(Paragraph(esc(brand.cover_note), bodym))
+    flow.append(Paragraph(f"Generated: {esc(now)}", bodym))
+    flow.append(PageBreak())
+
+    # --- table of contents ---
+    flow.append(Paragraph("Table of Contents", h2))
+    flow.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceBefore=0, spaceAfter=8))
+    for e in build_toc(model, brand.toc_max_depth):
+        indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * max(e.level - 2, 0)
+        flow.append(Paragraph(
+            f'{indent}<font color="{brand.accent_color}">{esc(e.number)}</font>&nbsp;&nbsp;{esc(e.title)}', body))
+    flow.append(PageBreak())
+
+    # --- body ---
     for blk in model.preamble:
         render_block(blk)
     for sec in model.sections:
         if brand.section_page_breaks and sec.level == 2:
             flow.append(PageBreak())
-        style = heads.get(sec.level, h3)
         if sec.severity:
-            label = (f'<b><font color="{SEVERITY_COLOR.get(sec.severity, brand.primary_color)}">'
-                     f'[{esc(sec.severity.upper())}]</font></b> {esc(sec.title)}'
-                     + (f'  <font size="8" color="#5a5a5a">{esc(sec.finding_id)}</font>'
-                        if sec.finding_id else ""))
-            flow.append(Paragraph(label, style))
+            flow.append(finding_heading(sec))
+        elif sec.level == 2:
+            flow.append(Paragraph(
+                f'<font color="{brand.accent_color}">{esc(sec.number)}</font>&nbsp;&nbsp;{esc(sec.title)}', h2))
+            flow.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceBefore=0, spaceAfter=7))
         else:
-            flow.append(Paragraph(f"{esc(sec.number)}&nbsp;&nbsp;{esc(sec.title)}", style))
+            flow.append(Paragraph(
+                f'<font color="{brand.accent_color}">{esc(sec.number)}</font>&nbsp;&nbsp;{esc(sec.title)}', h3))
+            flow.append(HRFlowable(width="100%", thickness=0.5, color=line, dash=(2, 2),
+                                   spaceBefore=0, spaceAfter=6))
         for blk in sec.blocks:
             render_block(blk)
 
@@ -1186,28 +1455,46 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                             leftMargin=16 * mm, rightMargin=16 * mm,
                             topMargin=18 * mm, bottomMargin=18 * mm,
                             title=model.title, author=brand.firm_name)
-    doc.build(flow, onFirstPage=footer, onLaterPages=footer)
+    doc.build(flow, onFirstPage=lambda c, d: decorate(c, d, True),
+              onLaterPages=lambda c, d: decorate(c, d, False))
 
 
 def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pragma: no cover
     """Native letter/attestation PDF via reportlab (only reached when reportlab is importable -- not in CI):
-    letterhead + date + addressee + body + signature block. No cover/ToC/section numbering."""
+    letterhead + date + addressee + body + signature block. No cover/ToC/section numbering. Uses the
+    bundled Inter family when available, degrading to Helvetica otherwise."""
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Preformatted)
+    from reportlab.platypus.flowables import HRFlowable
 
     spec = spec or DOC_SPECS["attestation"]
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fonts = _register_inter_reportlab()
+    if fonts:
+        BODY_F, BOLD_F, HEAD_F = fonts["body"], fonts["bold"], fonts["semibold"]
+    else:
+        BODY_F, BOLD_F, HEAD_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold"
+    MONO_F = "Courier"
+
     primary = colors.HexColor(brand.primary_color)
-    ss = getSampleStyleSheet()
-    body = ParagraphStyle("LBody", parent=ss["BodyText"], fontSize=10, leading=15)
-    right = ParagraphStyle("LRight", parent=body, alignment=TA_RIGHT, textColor=colors.HexColor("#5a5a5a"))
-    titlest = ParagraphStyle("LTitle", parent=ss["Title"], textColor=primary, fontSize=20, leading=24)
-    firmst = ParagraphStyle("LFirm", parent=ss["Title"], textColor=primary, fontSize=16, leading=19)
+    accent = colors.HexColor(brand.accent_color)
+    ink = colors.HexColor("#16202c")
+    muted = colors.HexColor("#5b6673")
+    line = colors.HexColor("#e5e7eb")
+
+    body = ParagraphStyle("LBody", fontName=BODY_F, fontSize=10, leading=15.5, textColor=ink, spaceAfter=6)
+    right = ParagraphStyle("LRight", parent=body, alignment=TA_RIGHT, textColor=muted)
+    titlest = ParagraphStyle("LTitle", fontName=HEAD_F, fontSize=20, leading=24, textColor=primary,
+                             spaceBefore=8, spaceAfter=6)
+    firmst = ParagraphStyle("LFirm", fontName=HEAD_F, fontSize=16, leading=19, textColor=primary)
+    headst = ParagraphStyle("LHead", fontName=HEAD_F, fontSize=12, leading=16, textColor=primary,
+                            spaceBefore=10, spaceAfter=2)
 
     def esc(t):
         return (t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -1218,26 +1505,27 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
             if kind == "bold":
                 out.append(f"<b>{esc(payload)}</b>")
             elif kind == "code":
-                out.append(f'<font face="Courier">{esc(payload)}</font>')
+                out.append(f'<font face="{MONO_F}">{esc(payload)}</font>')
             elif kind == "link":
-                out.append(f'<link href="{esc(href)}">{esc(payload)}</link>')
+                out.append(f'<link href="{esc(href)}" color="{brand.accent_color}">{esc(payload)}</link>')
             else:
                 out.append(esc(payload))
         return "".join(out)
 
     def footer(canvas, doc):
         canvas.saveState()
-        canvas.setFont("Helvetica", 7)
-        canvas.setFillColor(colors.HexColor("#5a5a5a"))
+        canvas.setFont(BODY_F, 7)
+        canvas.setFillColor(muted)
         canvas.drawCentredString(A4[0] / 2.0, 10 * mm,
                                  f"{brand.firm_name}  ·  {brand.confidentiality}  ·  Page {doc.page}")
         canvas.restoreState()
 
     flow = []
     flow.append(Paragraph(esc(brand.firm_name), firmst))
-    flow.append(Paragraph(esc(brand.firm_tagline), body))
-    flow.append(Paragraph(esc(brand.letterhead), body))
-    flow.append(Spacer(1, 6 * mm))
+    flow.append(Paragraph(f'<font color="#5b6673">{esc(brand.firm_tagline)}</font>', body))
+    flow.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceBefore=4, spaceAfter=6))
+    flow.append(Paragraph(f'<font color="#5b6673">{esc(brand.letterhead)}</font>', body))
+    flow.append(Spacer(1, 8 * mm))
     flow.append(Paragraph(esc(_date_only(now)), right))
     flow.append(Paragraph(esc(brand.letter_addressee), body))
     flow.append(Spacer(1, 4 * mm))
@@ -1253,28 +1541,35 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
                 flow.append(Paragraph(f"{bullet}&nbsp;{inline(l)}", body))
         elif blk.kind == "blockquote":
             for l in blk.lines:
-                flow.append(Paragraph(f"<i>{inline(l)}</i>", body))
+                flow.append(Paragraph(f'<i><font color="#5b6673">{inline(l)}</font></i>', body))
         elif blk.kind == "code":
-            flow.append(Preformatted("\n".join(blk.lines), ss["Code"]))
+            flow.append(Preformatted("\n".join(blk.lines),
+                                     ParagraphStyle("LCode", fontName=MONO_F, fontSize=8.5, leading=11,
+                                                    textColor=ink)))
         elif blk.kind == "table" and blk.rows:
-            data = [[Paragraph(inline(c), body) for c in row] for row in blk.rows]
-            t = Table(data, repeatRows=1)
-            t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#d7d7d7")),
-                                   ("BACKGROUND", (0, 0), (-1, 0), primary),
-                                   ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                                   ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+            data = []
+            for ri, row in enumerate(blk.rows):
+                st = ParagraphStyle("LTh", parent=body, fontName=BOLD_F, textColor=primary) if ri == 0 else body
+                data.append([Paragraph(inline(c), st) for c in row])
+            t = Table(data, repeatRows=1, hAlign="LEFT")
+            t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, line),
+                                   ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f6f7f9")),
+                                   ("LINEBELOW", (0, 0), (-1, 0), 1.0, line),
+                                   ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                   ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                                   ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7)]))
             flow.append(t)
 
     for blk in model.preamble:
         render_block(blk)
     for sec in model.sections:
-        flow.append(Paragraph(f"<b>{esc(sec.title)}</b>", body))
+        flow.append(Paragraph(esc(sec.title), headst))
         for blk in sec.blocks:
             render_block(blk)
     # signature block
-    flow.append(Spacer(1, 16 * mm))
-    flow.append(Paragraph("_______________________________", body))
-    flow.append(Paragraph(esc(brand.letter_signatory), body))
+    flow.append(Spacer(1, 18 * mm))
+    flow.append(HRFlowable(width=76 * mm, thickness=0.75, color=ink, spaceAfter=4, hAlign="LEFT"))
+    flow.append(Paragraph(f"<b>{esc(brand.letter_signatory)}</b>", body))
 
     doc = SimpleDocTemplate(str(out_path), pagesize=A4,
                             leftMargin=18 * mm, rightMargin=18 * mm,
@@ -1409,6 +1704,13 @@ def selftest() -> None:
     assert "<title>" in html_doc and "Table of Contents" in html_doc
     assert "sev-badge" in html_doc and "RS-2026-001" in html_doc
     assert "&lt;payload&gt;" in html_doc  # payload escaped, not an injected tag
+    # Inter is the report typeface; findings render as clean severity-tinted cards.
+    assert 'font-family: "Inter"' in html_doc
+    assert "finding-head" in html_doc and 'class="lvl3 finding' in html_doc
+    if inter_available_for_html():  # bundled Inter -> embedded offline via @font-face
+        assert "@font-face" in html_doc and "data:font/woff2;base64," in html_doc
+    import re as _re
+    assert _re.findall(r"\{[a-z_]+\}", html_doc) == []  # no leftover .format() placeholders
     # DOCX render is a valid zip with the required parts + well-formed document.xml
     import xml.dom.minidom as _md
     data = render_docx_bytes(model, BrandConfig())

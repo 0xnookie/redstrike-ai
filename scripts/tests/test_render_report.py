@@ -230,6 +230,69 @@ class BrandConfigLoad(unittest.TestCase):
         self.assertEqual(b.confidentiality, "CONFIDENTIAL")  # default kept
 
 
+class Fonts(unittest.TestCase):
+    """Inter is the report typeface across all three outputs, with a graceful fallback everywhere."""
+
+    def test_bundled_inter_files_present(self):
+        d = rr._FONT_DIR
+        for fn in ("Inter-Regular.ttf", "Inter-Italic.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf",
+                   "Inter-Regular.woff2", "Inter-Italic.woff2", "Inter-SemiBold.woff2",
+                   "Inter-Bold.woff2", "OFL.txt"):
+            self.assertTrue((d / fn).is_file(), fn)
+
+    def test_html_uses_inter_and_embeds_font_when_bundled(self):
+        doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
+        self.assertIn('font-family: "Inter"', doc)
+        if rr.inter_available_for_html():
+            self.assertIn("@font-face", doc)
+            self.assertIn("data:font/woff2;base64,", doc)
+
+    def test_letter_html_uses_inter(self):
+        doc = rr.render_letter_html(rr.parse_markdown_report(LETTER_SAMPLE), rr.BrandConfig(),
+                                    spec=rr.DOC_SPECS["attestation"])
+        self.assertIn('font-family: "Inter"', doc)
+
+    def test_docx_styles_name_inter(self):
+        data = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
+        styles = zipfile.ZipFile(io.BytesIO(data)).read("word/styles.xml").decode("utf-8")
+        self.assertIn('w:ascii="Inter"', styles)
+        self.assertIn('w:hAnsi="Inter"', styles)
+
+    def test_reportlab_registration_never_raises(self):
+        # returns a dict when reportlab (+ TTF support) is importable, None otherwise -- never raises.
+        res = rr._register_inter_reportlab()
+        self.assertTrue(res is None or isinstance(res, dict))
+
+    def test_font_face_css_is_well_formed_or_empty(self):
+        css = rr._inter_font_face_css()
+        if css:
+            self.assertEqual(css.count("@font-face"), css.count("src:url(data:font/woff2"))
+
+
+class FindingCard(unittest.TestCase):
+    """Findings render as clean severity-tinted cards (chip + title + id over a bordered body)."""
+
+    def setUp(self):
+        self.doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig(),
+                                  now="2026-01-01T00:00:00Z")
+
+    def test_finding_is_a_card(self):
+        self.assertIn('class="lvl3 finding', self.doc)
+        self.assertIn('class="finding-head"', self.doc)
+        self.assertIn('class="finding-body"', self.doc)
+
+    def test_severity_colours_ride_on_css_vars(self):
+        self.assertIn("--sev:", self.doc)
+        self.assertIn("--sev-tint:", self.doc)
+        # the chip itself no longer hard-codes a background colour -- it inherits the card's vars
+        self.assertIn('class="sev-badge"', self.doc)
+
+    def test_palette_maps_cover_every_severity(self):
+        for sev in rr.SEVERITIES:
+            self.assertIn(sev, rr.SEVERITY_COLOR)
+            self.assertIn(sev, rr.SEVERITY_TINT)
+
+
 # --- Document suite (report / roe / attestation / retest) -----------------------------------------
 
 LETTER_SAMPLE = (
