@@ -262,8 +262,15 @@ the reference deliverable does. **Narrative prose where a real request/response 
 - **Page-safety (the PDF panel does not split or wrap):** `render_report.py` renders each fenced block as ONE
   non-splittable panel and does not word-wrap, so **soft-wrap long lines** (~90 cols) and **split an oversized
   artifact into page-safe parts** (`… · part k/N`) rather than letting a block overflow a page or clip at the
-  edge. Trim a huge dump to its decisive portion with an explicit "full artifact in the sealed vault" note, but
-  **prefer completeness for the PoCs** (split them, don't truncate them).
+  edge.
+- **Be CONCISE — show the decisive excerpt, not a verbose full dump (this is a deliverable-quality bar).** A
+  clean client report embeds the DECISIVE view of each artifact, not the whole capture: cap each
+  `request_response` / `tool_output` / `log` to roughly its first ~25–30 meaningful lines (the key request +
+  response / the decisive output), and PoC scripts to ~50–60, each with an explicit
+  `… [N more lines — full artifact in the sealed evidence vault: <path>]` tail. The COMPLETE artifact always
+  lives under `evidence/` + the sealed `manifest.json`, so nothing is lost — the report just shows the
+  decisive slice. Keep the finished document near the length of a clean client deliverable (don't let embedded
+  evidence balloon it to 1.5–2× the page count); verbosity is a defect, not thoroughness.
 
 A per-engagement assembler encodes exactly this (reads each finding's `evidence[].ref` + `poc/` files, redacts,
 soft-wraps, page-chunks, and emits the fenced blocks into `report.md`); re-run it, then re-render with
