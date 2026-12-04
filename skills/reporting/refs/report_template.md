@@ -1,8 +1,9 @@
 # Report template + standards
 # CVSS scoring, evidence standards, severity table, executive-summary + per-finding structure.
 # This markdown is the SOURCE OF TRUTH; the TERMINAL deliverable is the branded professional document rendered
-# from it by scripts/render_report.py (`--engagement <dir> --format pdf,docx`) -> report/package/report.{pdf,docx,html}.
-# The deliverable is that rendered FILE (a client-grade PDF) — never a raw markdown dump, never a Claude artifact.
+# from it by scripts/render_report.py (`--engagement <dir> --format pdf`) -> report/package/report.pdf.
+# The deliverable is that rendered FILE (a client-grade PDF) — PDF ONLY (no .docx / .html delivered),
+# never a raw markdown dump, never a Claude artifact.
 
 ## Severity (CVSS 3.1 base → rating)
 | Rating | CVSS | Meaning |

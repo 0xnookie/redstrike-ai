@@ -6,6 +6,7 @@ Dockerfile  text eol=lf
 entrypoint.sh text eol=lf
 
 # Bundled report fonts are binary -- never apply line-ending conversion (would corrupt the files).
+# Covers every bundled family under scripts/assets/fonts/** (inter, sourcecodepro, reportsans, ...).
 *.ttf       binary
 *.woff2     binary
 *.woff      binary

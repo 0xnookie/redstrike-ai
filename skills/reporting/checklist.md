@@ -19,6 +19,7 @@
 - [ ] findings_consolidated.json
 - [ ] report.md
 - [ ] summary.md
+- [ ] TERMINAL deliverable packaged — `render_report.py --format pdf` → `report/package/report.pdf` (PDF ONLY; no .docx / .html delivered)
 - [ ] /REVIEW SKILL passes
 
 ## Optional (non-blocking — default off; skip cleanly when not requested)
