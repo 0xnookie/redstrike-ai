@@ -587,16 +587,24 @@ class ElementBreadth(unittest.TestCase):
                                           {"kind": "api-operation", "value": "GET /v1/pets"}])
         for s in led["surfaces"]:
             if s["value"] == "id@/a":
-                s["status"] = "tested"
+                s["status"] = "tested"               # tested BY sqli only (consumed_by records who)
+                s.setdefault("consumed_by", []).append("sqli")
         ubc = sf.untested_by_category(led)
         self.assertIn("q@/a", ubc.get("sqli", []))
-        self.assertNotIn("id@/a", ubc.get("sqli", []))          # tested -> not a breadth gap
+        self.assertNotIn("id@/a", ubc.get("sqli", []))          # sqli consumed id@/a -> not owed to sqli
+        # R2: id@/a is STILL a breadth gap for its OTHER routed classes (xss, ssrf, ...) — the first consumer
+        # (sqli) no longer closes it family-wide.
+        self.assertIn("id@/a", ubc.get("xss", []))
+        self.assertIn("id@/a", ubc.get("ssrf", []))
         self.assertIn("GET /v1/pets", ubc.get("api", []))
 
     def test_all_tested_is_no_breadth_gap(self):
         led = sf.plan_from_items("demo", [{"kind": "param", "value": "id@/a"}])
+        # R2: a breadth gap now closes per (element x class) — the element must be consumed by EVERY routed
+        # class (or element-level skipped/n-a) before there are no gaps.
         for s in led["surfaces"]:
             s["status"] = "tested"
+            s["consumed_by"] = list(s.get("routed_to") or [])
         self.assertEqual(sf.untested_by_category(led), {})
 
 

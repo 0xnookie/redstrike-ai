@@ -69,7 +69,14 @@
           "description": "this leg's coverage: attempted=the leg's executor ran; blocked=ran but demonstration blocked; skipped=deliberately not run (needs reason); pending=routed, not yet run (a gap); n/a=leg not in scope."
         },
         "reason": { "type": "string", "description": "why this leg's status — expected for blocked/skipped/n-a." },
-        "findings_count": { "type": "integer", "minimum": 0, "description": "accepted findings this leg produced." }
+        "findings_count": { "type": "integer", "minimum": 0, "description": "accepted findings this leg produced." },
+        "attempts": { "type": "integer", "minimum": 0, "description": "PER-LEG DEPTH SUBSTANCE (R4): distinct probe attempts this leg made — a zero-finding `attempted` leg must prove its OWN depth (>= the family's min_attempts) so a shallow leg can't hide behind a deep sibling in the roll-up." },
+        "variants_tried": { "type": "array", "items": { "type": "string" }, "description": "PER-LEG DEPTH SUBSTANCE (R4): distinct technique variants / escalation-ladder ids this leg tried (counted toward the leg's own min_variants)." },
+        "escalations": { "type": "array", "items": { "type": "string" }, "description": "escalation-ladder ids this leg ran (also counted as leg variants)." },
+        "depth_note": { "type": "string", "description": "PER-LEG DEPTH SUBSTANCE (R4): this leg's differential / blocker note substantiating a zero-finding clear." },
+        "differential": { "type": "string", "description": "alias for depth_note on the leg (a behavioural/response differential)." },
+        "evidence": { "type": "string", "description": "PER-LEG DEPTH SUBSTANCE (R4): an evidence pointer substantiating this leg's zero-finding clear." },
+        "depth_substantiated": { "type": "boolean", "description": "PER-LEG DEPTH SUBSTANCE (R4): computed — whether this `attempted` leg proved its own depth (a finding, or min_attempts/min_variants + a note/evidence). The family's depth_substantiated rolls up from the legs." }
       }
     }
   }

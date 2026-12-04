@@ -888,7 +888,9 @@ def _recon_depth_errors(eng: Path) -> list:
         # pass the available test identities so a host's AUTHED surface (post-login crawl + state-flow map) is
         # ALSO required when accounts are in hand — the symmetric authed partner to the discovery-rung check.
         idents = ra._identities(eng) if hasattr(ra, "_identities") else None
-        gaps = ra.recon_depth_gaps(ra._live_host_names(eng), ra._load_recon_depth(eng), idents)
+        # pass eng so a `ran:true` rung's evidence must RESOLVE to a real artifact (or carry a result count)
+        # — a self-attested free-text "evidence" string no longer satisfies the HARD close-gate.
+        gaps = ra.recon_depth_gaps(ra._live_host_names(eng), ra._load_recon_depth(eng), idents, eng)
     except Exception:  # noqa: BLE001 — a recon-depth read must never crash the completion gate
         return []
     out = []
