@@ -73,7 +73,7 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 3. De-dupe across agents — run the DETERMINISTIC engine `python scripts/dedup.py --engagement <dir> --json`: it groups findings by canonical key (asset-host + normalized endpoint/param + vuln-class), keeps the strongest as primary, and marks the rest `status:"duplicate"` (excluded from counts). Use its merge map; don't eyeball the merge (same bug from `idor`+`bola-bfla`, `ssrf-inband`+`ssrf-cloud`, `exposed-surface`+`secrets` = one entry) · `scripts/dedup.py` · `findings_consolidated.json`
 4. Normalize severity/CVSS; order Critical→Info. Findings with `composite: true` (kill chains) are listed under an **Attack Chains** section and EXCLUDED from the severity counts — non-additive, they re-state already-counted components · `refs/report_template.md` · `findings_consolidated.json`
 4b. **(OPTIONAL — config-gated, default OFF)** Stamp each consolidated finding's `compliance` block by a DETERMINISTIC lookup of its `category.cwe` in `refs/compliance_crosswalk.json` (CWE → PCI-DSS v4 / SOC2 CC / ISO 27001:2022 control IDs). This is a pure dictionary lookup, NOT a model judgement; a CWE absent from the crosswalk (or a finding with no `category.cwe`) gets NO `compliance` block (a legitimate state). When the toggle is off, skip this step entirely — findings are emitted exactly as before. See §Compliance mapping · `refs/compliance_crosswalk.json` · `findings_consolidated.json`
-5. Write per-finding sections (template) + executive summary — the summary's **risk posture is gated by §0.5** (a degraded/blocked run reports as "assessment incomplete / inconclusive," never "no issues found"). When a prior-assessment baseline is supplied, add a **"changes since last assessment"** line to the executive summary (net delta + new/fixed/unchanged/severity-changed counts) sourced from the scan-diff artifact — see §Retest / scan-diff · synth · `report.md`
+5. Write per-finding sections (template) + executive summary — the summary's **risk posture is gated by §0.5** (a degraded/blocked run reports as "assessment incomplete / inconclusive," never "no issues found"). **Render each finding's Reproduction/Evidence by EMBEDDING its real `request_response` / `tool_output` / `log` / `poc_script` artifacts (and the real reproduction commands) as FENCED code blocks** — read the actual artifact files, redact secrets, NEVER fabricate (see §Reproduction & evidence rendering). When a prior-assessment baseline is supplied, add a **"changes since last assessment"** line to the executive summary (net delta + new/fixed/unchanged/severity-changed counts) sourced from the scan-diff artifact — see §Retest / scan-diff · synth · `report.md`
 5c. **Render the Coverage & Limitations section + the Disproved-candidates appendix** (see §Coverage & Limitations). The former is built from the coverage ledger + surface ledger + diagnostics (every `skipped`/`blocked`/still-`pending` category + every `untested-surface` gap + every transport-`blocked` host, each WITH its reason) and states plainly that **absence of a finding on an untested/blocked surface is NOT proof of absence**. The latter lists the `rejected` candidates (esp. `rejection_class: false-positive` disproved WITH evidence, and every `open-proof-gap`) so the report shows what was considered and ruled out — rigor, not noise · `coverage_ledger.json` + `surface_ledger.json` + per-skill `findings.json` (rejected) · `report.md`
 6. Emit a short stats summary — INCLUDING the **measured evidence-sufficiency numbers** (see §Evidence-sufficiency): run `python scripts/evidence_score.py --engagement <dir> --aggregate` and fold its output into `summary.md` + the executive summary · `scripts/evidence_score.py` · `summary.md`
 7. **Seal the evidence vault (chain of custody)** — `python scripts/evidence_seal.py --engagement <dir>`: hashes every evidence/poc artifact into `evidence/manifest.json` and populates each finding's `evidence[].sha256`. Then self-verify — `python scripts/evidence_seal.py --engagement <dir> --verify` (exit 0 required; exit 3 = a tamper signal: an altered/missing/unsealed artifact — STOP and reconcile, do not ship a report over unverifiable evidence) · `scripts/evidence_seal.py` · `evidence/manifest.json` · §Chain of custody
@@ -214,7 +214,10 @@ python scripts/render_report.py --engagement <dir> --format pdf,docx [--brand br
 What it produces: a **cover page**, a **letterhead PLACEHOLDER** (configurable — no real brand is hard-coded;
 override `firm_name` / `letterhead` / colours via `--brand brand.json` or the `BrandConfig` defaults), a
 **table of contents**, the **risk-ordered finding writeups with evidence**, and the **Coverage/Limitations +
-disproved-candidates appendix** — all carried through verbatim from the markdown, re-flowed and paginated.
+disproved-candidates appendix** — all carried through verbatim from the markdown, re-flowed and paginated. Any
+**fenced code block** in `report.md` renders as a **dark "command window"** (green `$` prompt + header-bar label);
+this is how each finding's embedded real request/response + PoC artifacts appear (see §Reproduction & evidence
+rendering).
 
 The SAME renderer packages the full **engagement-docs professional document suite** — the Rules of Engagement,
 the formal report, the attestation LETTER, and the retest template — via `--doc-type report|roe|attestation|
@@ -230,6 +233,42 @@ retest` (or `--doc-type all`). See engagement-docs §Document packaging.
     still exits 0 — CI never installs the heavy lib, so only the fallback branch runs there.
 - **Additive + non-destructive:** `report.md` + `findings_consolidated.json` are unchanged; packaging only
   reads them. Default `--format` is `html,docx` (both stdlib); add `pdf` for native PDF when reportlab is on.
+
+## Reproduction & evidence rendering  (EMBED the real artifacts as fenced code blocks — the dark command window)
+A finding's **Reproduction** and **Evidence** are proven by the REAL artifacts the executors captured, not by
+prose that paraphrases them. When you write each finding's writeup, **EMBED those real artifacts as fenced
+code blocks** (triple-backtick ``` ```` ```` ```). `scripts/render_report.py` paints every fenced block as a dark
+"command window" (near-black panel, light monospace, a green leading shell `$`, and the fence info-string as the
+panel's header bar) — so the report shows the actual captured request/response, tool output and PoC the same way
+the reference deliverable does. **Narrative prose where a real request/response or PoC exists is a defect.**
+
+- **Each `evidence[]` of type `request_response` / `tool_output` / `log`** → resolve its `ref` (relative to the
+  engagement dir — try `<ref>` then `<class>/<ref>`), **READ the real file**, and emit its content inside a
+  fenced block. Put a short human label on the fence line (e.g. ```` ```Captured request / response · 01_endpoint_differential.txt ````)
+  — it renders as the panel's header bar.
+- **Each `poc_script` evidence, and each real `<class>/poc/*.sh,*.py` tied to the finding** → embed the ACTUAL
+  script content in a fenced block (label it `Proof-of-concept · <file>`). These are the real exploit PoCs.
+- **Reproduction commands** (the real `curl` / `docker` / `http` invocations that were run) → present the command
+  sequence as a fenced block; a line beginning `$ ` renders with a green prompt. Keep any genuinely-narrative
+  step explanation as a short prose intro line, not instead of the commands.
+- **`code_citation` evidence** stays as the cited `file:line` reference (a short fenced snippet of the cited
+  source is fine — it IS real source).
+- **HARD RULE — only REAL artifacts, read from disk. NEVER fabricate a request/response, tool output or terminal
+  session.** Invented evidence in a security report is a trust violation. If a `ref` file is **missing, SKIP it**
+  (never invent a substitute). **Redact secrets** before embedding (keep the engagement's redaction convention;
+  otherwise mask long credential-shaped tokens — access/secret keys, bearer tokens, passwords) and keep already
+  redacted secrets redacted. This is **presentation-only**: embedding evidence never changes a finding's
+  severity, verdict or facts.
+- **Page-safety (the PDF panel does not split or wrap):** `render_report.py` renders each fenced block as ONE
+  non-splittable panel and does not word-wrap, so **soft-wrap long lines** (~90 cols) and **split an oversized
+  artifact into page-safe parts** (`… · part k/N`) rather than letting a block overflow a page or clip at the
+  edge. Trim a huge dump to its decisive portion with an explicit "full artifact in the sealed vault" note, but
+  **prefer completeness for the PoCs** (split them, don't truncate them).
+
+A per-engagement assembler encodes exactly this (reads each finding's `evidence[].ref` + `poc/` files, redacts,
+soft-wraps, page-chunks, and emits the fenced blocks into `report.md`); re-run it, then re-render with
+`render_report.py`. If you assemble `report.md` by hand, follow the same contract — the fenced real-artifact
+blocks are mandatory, the fabrication ban is absolute.
 
 ## Coverage & Limitations + Disproved candidates  (empty ≠ clean — make the gaps and the ruled-outs legible)
 Two mandatory report sections render honestly what the headline finding list cannot show: what was NOT reached,
