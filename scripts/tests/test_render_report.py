@@ -303,6 +303,28 @@ class Fonts(unittest.TestCase):
         res = rr._register_inter_reportlab()
         self.assertTrue(res is None or isinstance(res, dict))
 
+    def test_wordmark_renders_in_inter_across_backends(self):
+        # The brand WORDMARK (the "Redstrike AI" logo text) is Inter specifically, while the body + headings
+        # stay Report Sans. HTML embeds Inter (@font-face) and names the Inter stack on the wordmark elements;
+        # DOCX names Inter on the wordmark runs. CI-safe: exercises only the stdlib HTML/DOCX backends.
+        self.assertTrue(rr._WORDMARK_STACK.startswith('"Inter"'))
+        self.assertEqual(rr._DOCX_WORDMARK_FONT, "Inter")
+        brand = rr.BrandConfig(firm_name="Redstrike AI")
+        html = rr.render_html(rr.parse_markdown_report(SAMPLE), brand)
+        self.assertIn("font-family: " + rr._WORDMARK_STACK, html)   # the cover-brand + running-wordmark CSS
+        self.assertIn('font-family: "Report Sans"', html)           # body/headings unchanged
+        if rr._inter_font_face_css():                               # Inter embedded when its WOFF2 is bundled
+            self.assertIn("font-family:'Inter'", html)
+            self.assertIn("data:font/woff2;base64,", html)
+        lhtml = rr.render_letter_html(rr.parse_markdown_report(LETTER_SAMPLE), brand,
+                                      spec=rr.DOC_SPECS["attestation"])
+        self.assertIn("font-family: " + rr._WORDMARK_STACK, lhtml)  # letterhead wordmark/logo
+        self.assertIn('font-family: "Report Sans"', lhtml)
+        doc_xml = zipfile.ZipFile(io.BytesIO(
+            rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), brand))).read(
+            "word/document.xml").decode("utf-8")
+        self.assertIn('w:ascii="Inter"', doc_xml)                   # wordmark runs name Inter
+
     def test_font_face_css_is_well_formed_or_empty(self):
         css = rr._inter_font_face_css()
         if css:
@@ -817,6 +839,35 @@ class ReportlabPdfPath(unittest.TestCase):
         res, out = self._render(LETTER_SAMPLE, spec=rr.DOC_SPECS["attestation"])
         self.assertTrue(res.rendered, res.message)
         self.assertEqual(out.read_bytes()[:5], b"%PDF-")
+
+    def test_attestation_opens_with_branded_cover_and_inter_wordmark(self):
+        # The attestation now opens with the SAME dark branded cover as the findings report: page 1 is the
+        # cover (document title + wordmark, NOT the letter body), page 2 begins the letterhead/letter. The
+        # cover-strip wordmark is drawn in Inter while the title stays Report Sans.
+        try:
+            import fitz  # PyMuPDF
+        except Exception:
+            self.skipTest("PyMuPDF (fitz) not available for cover inspection")
+        _res, out = self._render(LETTER_SAMPLE, spec=rr.DOC_SPECS["attestation"])
+        doc = fitz.open(str(out))
+        try:
+            self.assertGreaterEqual(doc.page_count, 2, "attestation should have a cover + letter page(s)")
+            cover = [(s["font"], s["text"].strip()) for b in doc[0].get_text("dict")["blocks"]
+                     for l in b.get("lines", []) for s in l["spans"] if s["text"].strip()]
+            cover_text = " ".join(t for _f, t in cover)
+            self.assertIn("Letter of Attestation", cover_text)        # cover carries the title
+            self.assertNotIn("To whom it may concern", cover_text)    # the letter body is NOT on the cover
+            wm_fonts = {f for f, t in cover if t in ("Redstrike", "AI")}
+            self.assertTrue(wm_fonts and all("Inter" in f for f in wm_fonts),
+                            "cover wordmark should be Inter, got %r" % (wm_fonts,))
+            title_fonts = {f for f, t in cover if "Attestation" in t}
+            self.assertTrue(any("ReportSans" in f for f in title_fonts),
+                            "cover title should be Report Sans, got %r" % (title_fonts,))
+            later = " ".join(doc[i].get_text() for i in range(1, doc.page_count))
+            self.assertIn("To whom it may concern", later)            # letter body preserved on page 2+
+            self.assertIn("Jane Tester", later)                       # signatory preserved
+        finally:
+            doc.close()
 
     def test_toc_has_leaders_subentries_and_page_numbers(self):
         try:

@@ -196,6 +196,12 @@ _DOCX_MONO_FONT = "Source Code Pro"
 _DOCX_MONO_LIGHT_FONT = _SCP_LIGHT_FAMILY
 # DOCX names the bundled grotesque as the document font (the reader supplies the glyphs, as for any .docx).
 _DOCX_SANS_FONT = _SANS_FAMILY
+# The brand WORDMARK / logo text ("Redstrike AI") is rendered in Inter specifically -- distinct from the
+# Report Sans document face -- so the mark matches across every backend. HTML embeds Inter via @font-face;
+# the PDF registers the bundled Inter bold face; DOCX names "Inter" on the wordmark runs (reader-supplied).
+_WORDMARK_STACK = ('"Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", '
+                   'Helvetica, Arial, sans-serif')
+_DOCX_WORDMARK_FONT = "Inter"
 
 
 def _font_file(name: str):
@@ -1374,8 +1380,9 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
                 f'<section class="lvl{sec.level}{brk}" id="{sec.anchor}">'
                 f'<{tag} class="{hcls}">{heading}</{tag}>{inner}</section>')
 
-    css = (_sans_font_face_css() + _mono_font_face_css()
-           + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK, mono_light=_MONO_LIGHT_STACK))
+    css = (_inter_font_face_css() + _sans_font_face_css() + _mono_font_face_css()
+           + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK, mono_light=_MONO_LIGHT_STACK,
+                              wordmark=_WORDMARK_STACK))
     short_conf = "Confidential"
     data_uri = _logo_data_uri(brand)
     if data_uri:
@@ -1507,6 +1514,7 @@ blockquote p {{ margin: 0; }}
     color: #fff; display: flex; flex-direction: column; overflow: hidden; }}
 .cover-top {{ background: #fff; padding: 20px 0; text-align: center; }}
 .cover-brand {{ display: inline-flex; align-items: center; gap: 11px; font-weight: 700;
+    font-family: {wordmark};
     font-size: 1.35em; color: #111; letter-spacing: -.01em; }}
 .cover-mark {{ width: 28px; height: 28px; border-radius: 7px; background: var(--accent); display: inline-flex;
     overflow: hidden; align-items: center; justify-content: center;
@@ -1538,7 +1546,7 @@ blockquote p {{ margin: 0; }}
 /* running header / footer (print engines) */
 .run {{ position: absolute; left: -9999px; font-size: 8pt; color: var(--muted); }}
 .rh-conf {{ color: var(--accent); }}
-.rf-wordmark {{ font-weight: 700; color: var(--strong); }}
+.rf-wordmark {{ font-weight: 700; font-family: {wordmark}; color: var(--strong); }}
 @media print {{
     .content {{ max-width: none; margin: 0; padding: 0; }}
     .section-break {{ break-before: page; page-break-before: always; }}
@@ -1638,8 +1646,9 @@ def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now
     brand = brand or BrandConfig()
     now = now or _utc_now()
     spec = spec or DOC_SPECS["attestation"]
-    css = (_sans_font_face_css() + _mono_font_face_css()
-           + _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color))
+    css = (_inter_font_face_css() + _sans_font_face_css() + _mono_font_face_css()
+           + _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color,
+                                wordmark=_WORDMARK_STACK))
     data_uri = _logo_data_uri(brand)
     if data_uri:
         logo_html = (f'<div class="logo"><span class="mark"><img src="{data_uri}" alt=""></span>'
@@ -1684,6 +1693,7 @@ blockquote {{ margin: 12px 0; padding: 10px 16px; border-left: 3px solid var(--a
 .letterhead {{ display: flex; justify-content: space-between; align-items: center;
     border-bottom: 2px solid var(--accent); padding-bottom: 14px; }}
 .letterhead .logo {{ display: inline-flex; align-items: center; gap: 10px; font-weight: 700;
+    font-family: {wordmark};
     color: var(--primary); letter-spacing: -.01em; font-size: 1.05em; }}
 .letterhead .logo .mark {{ width: 30px; height: 30px; border-radius: 7px; overflow: hidden;
     background: var(--accent); display: inline-flex; align-items: center; justify-content: center; }}
@@ -1691,7 +1701,8 @@ blockquote {{ margin: 12px 0; padding: 10px 16px; border-left: 3px solid var(--a
 .letterhead .logo.text-only {{ border: 1px dashed var(--muted); color: var(--muted);
     padding: 9px 15px; letter-spacing: .12em; border-radius: 6px; font-size: .88em; }}
 .letterhead .firm {{ text-align: right; }}
-.letterhead .firm .name {{ font-size: 1.2em; font-weight: 700; color: var(--primary); letter-spacing: -.01em; }}
+.letterhead .firm .name {{ font-size: 1.2em; font-weight: 700; font-family: {wordmark};
+    color: var(--primary); letter-spacing: -.01em; }}
 .letterhead .firm .tag {{ color: var(--muted); font-size: 0.86em; margin-top: 2px; }}
 .letterhead-line {{ color: var(--muted); font-size: 0.8em; margin-top: 8px; }}
 .letter-date {{ text-align: right; color: var(--muted); margin-top: 22px; }}
@@ -1783,13 +1794,15 @@ def _wt(text: str) -> str:
 
 
 def _run(text: str, bold: bool = False, mono: bool = False, color: str | None = None,
-         shade: str | None = None) -> str:
+         shade: str | None = None, font: str | None = None) -> str:
     rpr = []
     if bold:
         rpr.append("<w:b/>")
     if mono:
         rpr.append(f'<w:rFonts w:ascii="{_DOCX_MONO_FONT}" w:hAnsi="{_DOCX_MONO_FONT}" '
                    f'w:cs="{_DOCX_MONO_FONT}"/>')
+    elif font:  # a specific run font (e.g. the Inter brand wordmark), reader-supplied like the body font
+        rpr.append(f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/>')
     if color:
         rpr.append(f'<w:color w:val="{color.lstrip("#")}"/>')
     if shade:  # inline highlight (e.g. the light-grey inline-code pill)
@@ -1802,9 +1815,9 @@ def _wordmark_runs_docx(firm_name: str, accent: str, head_color: str | None = No
     """The firm wordmark as DOCX runs: BOLD dark head + BOLD accent trailing token (e.g. 'Redstrike ' + red
     'AI'). `head_color` colours the head explicitly; omit it to inherit the paragraph style's colour."""
     head, last = _split_wordmark(firm_name)
-    runs = _run(head, bold=True, color=head_color)
+    runs = _run(head, bold=True, color=head_color, font=_DOCX_WORDMARK_FONT)
     if last:
-        runs += _run(last, bold=True, color=accent)
+        runs += _run(last, bold=True, color=accent, font=_DOCX_WORDMARK_FONT)
     return runs
 
 
@@ -2284,6 +2297,157 @@ def render_pdf(model: ReportModel, out_path, brand: BrandConfig | None = None,
                         message=f"wrote native PDF: {out_path}")
 
 
+def _paint_cover_canvas(canvas, *, brand, title, subtitle, now, W, H, cover_bg, accent, strong,
+                        logo_reader, body_font, head_font, wordmark_font):  # pragma: no cover - reportlab-only
+    """Paint the dark branded cover page onto `canvas`. Shared by the findings-report backend
+    (`_render_pdf_reportlab`) and the letter/attestation backend (`_render_letter_pdf_reportlab`) so EVERY
+    delivered document opens with the identical cover: a dark panel + a concentrated red glow pooled at the
+    bottom-centre, a white top strip with the logo tile + firm wordmark, the document `title` + `subtitle`
+    (firm tagline) + a thin rule + 'Created by <firm>' + the long date, a dashed CONFIDENTIAL badge, and a
+    white footer strip. The title/subtitle/badge/footer text use the report typeface (`head_font` /
+    `body_font`); ONLY the firm WORDMARK uses `wordmark_font` (Inter bold)."""
+    from reportlab.lib import colors
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    def _wrap(text, font, size, maxw):
+        lines, cur = [], ""
+        for wd in (text or "").split():
+            trial = (cur + " " + wd).strip()
+            if stringWidth(trial, font, size) <= maxw or not cur:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = wd
+        if cur:
+            lines.append(cur)
+        return lines or [""]
+
+    def _trunc(text, font, size, maxw):
+        text = text or ""
+        if stringWidth(text, font, size) <= maxw:
+            return text
+        ell = "…"
+        while text and stringWidth(text + ell, font, size) > maxw:
+            text = text[:-1]
+        return (text.rstrip() + ell) if text else ell
+
+    def _logo_tile(x, y, size):
+        radius = size * 0.22
+        if logo_reader is not None:
+            canvas.saveState()
+            path = canvas.beginPath()
+            path.roundRect(x, y, size, size, radius)
+            canvas.clipPath(path, stroke=0, fill=0)
+            try:
+                canvas.drawImage(logo_reader, x, y, size, size, mask="auto", preserveAspectRatio=True)
+            except Exception:  # pragma: no cover - defensive against a bad image
+                canvas.setFillColor(accent)
+                canvas.roundRect(x, y, size, size, radius, stroke=0, fill=1)
+            canvas.restoreState()
+        else:
+            canvas.setFillColor(accent)
+            canvas.roundRect(x, y, size, size, radius, stroke=0, fill=1)
+
+    canvas.saveState()
+    # dark panel + a CONCENTRATED red glow pooled at the bottom-centre (tight radius + early dark cut-off
+    # so it does not bleed up the side edges -- matches the restrained reference cover).
+    canvas.radialGradient(W / 2.0, H * 0.10, W * 0.66,
+                          [colors.HexColor("#9c1a1a"), colors.HexColor("#330f10"), cover_bg],
+                          positions=[0.0, 0.33, 0.68], extend=True)
+    # faint grid texture
+    canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.05))
+    canvas.setLineWidth(0.4)
+    step = 30
+    x = 0
+    while x <= W:
+        canvas.line(x, 0, x, H)
+        x += step
+    y = 0
+    while y <= H:
+        canvas.line(0, y, W, y)
+        y += step
+    # white top strip with the centred brand (logo mark + firm wordmark)
+    strip_h = 74
+    canvas.setFillColor(colors.white)
+    canvas.rect(0, H - strip_h, W, strip_h, stroke=0, fill=1)
+    bx_sz, gap = 26, 12
+    # the wordmark: dark head + accent trailing token (e.g. "Redstrike " dark + "AI" red), in Inter bold.
+    wm_head, wm_last = _split_wordmark(brand.firm_name)
+    canvas.setFont(wordmark_font, 16)
+    tw = stringWidth(wm_head + wm_last, wordmark_font, 16)
+    sx = (W - (bx_sz + gap + tw)) / 2.0
+    cy = H - strip_h / 2.0
+    _logo_tile(sx, cy - bx_sz / 2.0, bx_sz)
+    wx = sx + bx_sz + gap
+    canvas.setFont(wordmark_font, 16)
+    canvas.setFillColor(strong)
+    canvas.drawString(wx, cy - 5.7, wm_head)
+    if wm_last:
+        canvas.setFillColor(accent)
+        canvas.drawString(wx + stringWidth(wm_head, wordmark_font, 16), cy - 5.7, wm_last)
+    # white footer strip: copyright left, classification right
+    foot_h = 46
+    canvas.setFillColor(colors.white)
+    canvas.rect(0, 0, W, foot_h, stroke=0, fill=1)
+    canvas.setStrokeColor(colors.HexColor("#e5e7eb"))
+    canvas.setLineWidth(0.6)
+    canvas.line(0, foot_h, W, foot_h)
+    canvas.setFont(body_font, 8)
+    canvas.setFillColor(colors.HexColor("#6b7280"))
+    canvas.drawString(56, foot_h / 2.0 - 3, f"© {brand.firm_name}")
+    canvas.drawRightString(W - 56, foot_h / 2.0 - 3, "Confidential")
+    # title (white, left-aligned, wrapped)
+    tx = 56
+    tsize = 30
+    canvas.setFillColor(colors.white)
+    canvas.setFont(head_font, tsize)
+    ty = H * 0.70
+    for ln in _wrap(title, head_font, tsize, W - 2 * tx):
+        canvas.drawString(tx, ty, ln)
+        ty -= tsize * 1.14
+    # subtitle
+    ty -= 8
+    canvas.setFont(body_font, 12.5)
+    canvas.setFillColor(colors.Color(1, 1, 1, alpha=0.86))
+    canvas.drawString(tx, ty, _trunc(subtitle, body_font, 12.5, W - 2 * tx))
+    # thin light rule
+    ty -= 22
+    canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.22))
+    canvas.setLineWidth(0.8)
+    canvas.line(tx, ty, tx + 360, ty)
+    # created-by + date
+    ty -= 24
+    canvas.setFont(body_font, 11)
+    canvas.setFillColor(colors.white)
+    canvas.drawString(tx, ty, f"Created by {brand.firm_name}")
+    ty -= 17
+    canvas.setFillColor(colors.Color(1, 1, 1, alpha=0.8))
+    canvas.drawString(tx, ty, _long_date(now))
+    # dashed CONFIDENTIAL badge, lower-centre, letter-spaced (a brightened accent reads over the dark glow).
+    def _bright(c):
+        return c + (1.0 - c) * 0.52
+    badge_col = colors.Color(_bright(accent.red), _bright(accent.green), _bright(accent.blue))
+    badge = brand.confidentiality.upper()
+    bsize, track = 8.5, 2.2
+    canvas.setFont(head_font, bsize)
+    bw = stringWidth(badge, head_font, bsize) + track * max(len(badge) - 1, 0)
+    pad_x, box_h = 24, 28
+    by = 186
+    bx = (W - (bw + 2 * pad_x)) / 2.0
+    canvas.setStrokeColor(badge_col)
+    canvas.setLineWidth(1.1)
+    canvas.setDash(3, 3)
+    canvas.roundRect(bx, by, bw + 2 * pad_x, box_h, 4, stroke=1, fill=0)
+    canvas.setDash()
+    to = canvas.beginText(bx + pad_x, by + (box_h - bsize) / 2.0 + 1)
+    to.setFont(head_font, bsize)
+    to.setFillColor(badge_col)
+    to.setCharSpace(track)
+    to.textOut(badge)
+    canvas.drawText(to)
+    canvas.restoreState()
+
+
 def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now: str) -> None:  # pragma: no cover
     """Native PDF via reportlab (only reached when reportlab is importable -- not in CI). Renders the
     clean "assessment report" house style: a dark dramatic cover, a Document-control page, a ToC, a
@@ -2310,6 +2474,11 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     else:  # graceful fallback -- no bundled Report Sans / reportlab TTF support
         BODY_F, BOLD_F, HEAD_F, _ITAL_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Helvetica-Oblique"
         MED_F = "Helvetica-Bold"
+    # The brand WORDMARK ("Redstrike AI") is drawn in Inter bold specifically -- distinct from the Report
+    # Sans document face -- so the logo mark reads consistently across backends. Degrades to the bold
+    # document face when the bundled Inter TTFs (or reportlab TTF support) are absent.
+    _inter_fonts = _register_inter_reportlab()
+    WORDMARK_F = _inter_fonts["bold"] if _inter_fonts else BOLD_F
     # Clean monospace (Source Code Pro) for EVERY code rendering -- inline pills, the dark terminal panels,
     # and the CVSS-vector / mono table cells -- degrading to Courier only when the bundle/reportlab is absent.
     _mono_fonts = _register_scp_reportlab()
@@ -2480,107 +2649,12 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
 
     # ------------------------------------------------------------------ cover (page 1, canvas-painted)
     def draw_cover(canvas, doc):
-        canvas.saveState()
-        # dark panel + a CONCENTRATED red glow pooled at the bottom-centre (tight radius +
-        # early dark cut-off so it does not bleed up the side edges — matches the restrained
-        # reference cover, which stays near-black above the bottom third).
-        canvas.radialGradient(W / 2.0, H * 0.10, W * 0.66,
-                              [colors.HexColor("#9c1a1a"), colors.HexColor("#330f10"), cover_bg],
-                              positions=[0.0, 0.33, 0.68], extend=True)
-        # faint grid texture
-        canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.05))
-        canvas.setLineWidth(0.4)
-        step = 30
-        x = 0
-        while x <= W:
-            canvas.line(x, 0, x, H)
-            x += step
-        y = 0
-        while y <= H:
-            canvas.line(0, y, W, y)
-            y += step
-        # white top strip with the centred brand (logo mark + firm wordmark)
-        strip_h = 74
-        canvas.setFillColor(colors.white)
-        canvas.rect(0, H - strip_h, W, strip_h, stroke=0, fill=1)
-        bx_sz, gap = 26, 12
-        # BOLD wordmark: dark head + accent trailing token (e.g. "Redstrike " dark + "AI" red).
-        wm_head, wm_last = _split_wordmark(brand.firm_name)
-        canvas.setFont(BOLD_F, 16)
-        tw = stringWidth(wm_head + wm_last, BOLD_F, 16)
-        sx = (W - (bx_sz + gap + tw)) / 2.0
-        cy = H - strip_h / 2.0
-        draw_logo_tile(canvas, sx, cy - bx_sz / 2.0, bx_sz)
-        wx = sx + bx_sz + gap
-        canvas.setFont(BOLD_F, 16)
-        canvas.setFillColor(strong)
-        canvas.drawString(wx, cy - 5.7, wm_head)
-        if wm_last:
-            canvas.setFillColor(accent)
-            canvas.drawString(wx + stringWidth(wm_head, BOLD_F, 16), cy - 5.7, wm_last)
-        # white footer strip: copyright left, classification right
-        foot_h = 46
-        canvas.setFillColor(colors.white)
-        canvas.rect(0, 0, W, foot_h, stroke=0, fill=1)
-        canvas.setStrokeColor(colors.HexColor("#e5e7eb"))
-        canvas.setLineWidth(0.6)
-        canvas.line(0, foot_h, W, foot_h)
-        canvas.setFont(BODY_F, 8)
-        canvas.setFillColor(colors.HexColor("#6b7280"))
-        canvas.drawString(56, foot_h / 2.0 - 3, f"© {brand.firm_name}")
-        canvas.drawRightString(W - 56, foot_h / 2.0 - 3, "Confidential")
-        # title (white, left-aligned, wrapped)
-        tx = 56
-        tsize = 30
-        canvas.setFillColor(colors.white)
-        canvas.setFont(HEAD_F, tsize)
-        ty = H * 0.70
-        for ln in _wrap(model.title, HEAD_F, tsize, W - 2 * tx):
-            canvas.drawString(tx, ty, ln)
-            ty -= tsize * 1.14
-        # subtitle
-        ty -= 8
-        canvas.setFont(BODY_F, 12.5)
-        canvas.setFillColor(colors.Color(1, 1, 1, alpha=0.86))
-        canvas.drawString(tx, ty, _trunc(brand.firm_tagline, BODY_F, 12.5, W - 2 * tx))
-        # thin light rule
-        ty -= 22
-        canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.22))
-        canvas.setLineWidth(0.8)
-        canvas.line(tx, ty, tx + 360, ty)
-        # created-by + date
-        ty -= 24
-        canvas.setFont(BODY_F, 11)
-        canvas.setFillColor(colors.white)
-        canvas.drawString(tx, ty, f"Created by {brand.firm_name}")
-        ty -= 17
-        canvas.setFillColor(colors.Color(1, 1, 1, alpha=0.8))
-        canvas.drawString(tx, ty, _long_date(now))
-        # dashed CONFIDENTIAL badge, lower-centre, letter-spaced. A BRIGHTENED accent red keeps the text +
-        # dashed border clearly legible over the dark-red cover glow (a plain accent reads too faint here);
-        # placed above the brightest part of the glow for contrast.
-        def _bright(c):  # lighten the accent toward white -> a soft coral that reads over the dark glow
-            return c + (1.0 - c) * 0.52
-        badge_col = colors.Color(_bright(accent.red), _bright(accent.green), _bright(accent.blue))
-        badge = brand.confidentiality.upper()
-        bsize, track = 8.5, 2.2
-        canvas.setFont(HEAD_F, bsize)
-        bw = stringWidth(badge, HEAD_F, bsize) + track * max(len(badge) - 1, 0)
-        pad_x, box_h = 24, 28
-        by = 186
-        bx = (W - (bw + 2 * pad_x)) / 2.0
-        canvas.setStrokeColor(badge_col)
-        canvas.setLineWidth(1.1)
-        canvas.setDash(3, 3)
-        canvas.roundRect(bx, by, bw + 2 * pad_x, box_h, 4, stroke=1, fill=0)
-        canvas.setDash()
-        to = canvas.beginText(bx + pad_x, by + (box_h - bsize) / 2.0 + 1)
-        to.setFont(HEAD_F, bsize)
-        to.setFillColor(badge_col)
-        to.setCharSpace(track)
-        to.textOut(badge)
-        canvas.drawText(to)
-        canvas.restoreState()
+        # Delegate to the shared cover painter so the findings report + the letter/attestation deliverables
+        # open with the identical cover. Only the WORDMARK uses Inter (WORDMARK_F); title/body stay Report Sans.
+        _paint_cover_canvas(canvas, brand=brand, title=model.title, subtitle=brand.firm_tagline, now=now,
+                            W=W, H=H, cover_bg=cover_bg, accent=accent, strong=strong,
+                            logo_reader=logo_reader, body_font=BODY_F, head_font=HEAD_F,
+                            wordmark_font=WORDMARK_F)
 
     # ------------------------------------------------------------- running header + footer (page 2..n)
     def decorate(canvas, doc):
@@ -2600,16 +2674,16 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         canvas.setStrokeColor(hair)
         canvas.setLineWidth(0.5)
         canvas.line(CX, H - 15.6 * mm, CR, H - 15.6 * mm)
-        # footer: brand logo mark + BOLD wordmark (dark head + accent trailing token), page number (right)
+        # footer: brand logo mark + Inter wordmark (dark head + accent trailing token), page number (right)
         fy = 12 * mm
         draw_logo_tile(canvas, CX, fy - 3.8, 13)
         fm_head, fm_last = _split_wordmark(brand.firm_name)
-        canvas.setFont(BOLD_F, 9)
+        canvas.setFont(WORDMARK_F, 9)
         canvas.setFillColor(strong)
         canvas.drawString(CX + 18, fy - 1.5, fm_head)
         if fm_last:
             canvas.setFillColor(accent)
-            canvas.drawString(CX + 18 + stringWidth(fm_head, BOLD_F, 9), fy - 1.5, fm_last)
+            canvas.drawString(CX + 18 + stringWidth(fm_head, WORDMARK_F, 9), fy - 1.5, fm_last)
         canvas.setFillColor(muted)
         canvas.setFont(BODY_F, 8)
         canvas.drawRightString(CR, fy - 1.5, f"{max(doc.page - 1, 1):02d}")
@@ -3030,18 +3104,19 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
 
 def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pragma: no cover
     """Native letter/attestation PDF via reportlab (only reached when reportlab is importable -- not in CI):
-    letterhead + date + addressee + body + signature block. No cover/ToC/section numbering (it is a LETTER),
-    but it now shares the REPORT's visual system so the engagement deliverables read as one family: the same
-    Report Sans faces, the same ~30pt content band / margins, the same muted palette + red accent rules, the
-    bold wordmark with the accent trailing token (e.g. 'Redstrike AI'), red-ruled section headings, and the
-    same running header (continuation pages) + logo/page-number footer. Degrades to Helvetica/Courier when
-    the bundled fonts / reportlab are absent."""
+    a dark branded cover (page 1, the SAME cover as the findings report) followed by the letterhead + date +
+    addressee + body + signature block. It shares the REPORT's visual system so the engagement deliverables
+    read as one family: the same cover, the same Report Sans faces, the same ~30pt content band / margins,
+    the same muted palette + red accent rules, the Inter wordmark with the accent trailing token (e.g.
+    'Redstrike AI'), red-ruled section headings, and the same running header (continuation pages) +
+    logo/page-number footer. Degrades to Helvetica/Courier when the bundled fonts / reportlab are absent."""
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
-    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Preformatted)
+    from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, NextPageTemplate,
+                                    Paragraph, Spacer, PageBreak, Table, TableStyle, Preformatted)
     from reportlab.platypus.flowables import HRFlowable
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
@@ -3054,6 +3129,10 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         BODY_F, BOLD_F, HEAD_F = fonts["body"], fonts["bold"], fonts["semibold"]
     else:
         BODY_F, BOLD_F, HEAD_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold"
+    # The brand WORDMARK ("Redstrike AI") is drawn in Inter bold (cover strip, letterhead, running footer) --
+    # distinct from the Report Sans document face -- degrading to the bold document face when Inter is absent.
+    _inter_fonts = _register_inter_reportlab()
+    WORDMARK_F = _inter_fonts["bold"] if _inter_fonts else BOLD_F
     # Clean monospace (Source Code Pro) for inline code; degrades to Courier when the bundle/reportlab is absent.
     _mono_fonts = _register_scp_reportlab()
     MONO_F = _mono_fonts["mono"] if _mono_fonts else "Courier"
@@ -3065,6 +3144,7 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
     muted = colors.HexColor(MUTED)
     hair = colors.HexColor(HAIRLINE)
     line = colors.HexColor(TABLE_BORDER)
+    cover_bg = colors.HexColor(COVER_BG)
     W, H = A4
     # Same content band as the report (30 -> 565): margin 24 + the Frame's 6pt inner padding.
     LM = RM = 24
@@ -3094,7 +3174,7 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
     litem = ParagraphStyle("LItem", parent=body, spaceAfter=4.5)
     titlest = ParagraphStyle("LTitle", fontName=HEAD_F, fontSize=20, leading=24, textColor=strong,
                              spaceBefore=8, spaceAfter=6)
-    firmst = ParagraphStyle("LFirm", fontName=BOLD_F, fontSize=16, leading=20, textColor=strong)
+    firmst = ParagraphStyle("LFirm", fontName=WORDMARK_F, fontSize=16, leading=20, textColor=strong)
     headst = ParagraphStyle("LHead", fontName=HEAD_F, fontSize=13, leading=17, textColor=strong,
                             spaceBefore=12, spaceAfter=2)
 
@@ -3141,8 +3221,16 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
             canvas.setFillColor(accent)
             canvas.roundRect(x, y, size, size, radius, stroke=0, fill=1)
 
-    # The same running header (continuation pages) + logo/page-number footer as the report. Page 1 carries
-    # the letterhead block, so the top running header is suppressed there (as the report's cover has none).
+    # The dark branded cover (page 1) -- identical to the findings report's cover, via the shared painter.
+    # The attestation's own title ("Letter of Attestation") is the cover title; the firm tagline the subtitle.
+    def draw_cover(canvas, doc):
+        _paint_cover_canvas(canvas, brand=brand, title=model.title or spec.title,
+                            subtitle=brand.firm_tagline, now=now, W=W, H=H, cover_bg=cover_bg,
+                            accent=accent, strong=strong, logo_reader=logo_reader,
+                            body_font=BODY_F, head_font=HEAD_F, wordmark_font=WORDMARK_F)
+
+    # The same running header (continuation pages) + logo/page-number footer as the report. Page 1 is the
+    # cover (painted by draw_cover), so decorate runs only on the letter pages (2..n) via the 'Later' template.
     def decorate(canvas, doc):
         canvas.saveState()
         if doc.page > 1:
@@ -3164,19 +3252,24 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         fy = 12 * mm
         draw_logo_tile(canvas, CX, fy - 3.8, 13)
         fm_head, fm_last = _split_wordmark(brand.firm_name)
-        canvas.setFont(BOLD_F, 9)
+        canvas.setFont(WORDMARK_F, 9)
         canvas.setFillColor(strong)
         canvas.drawString(CX + 18, fy - 1.5, fm_head)
         if fm_last:
             canvas.setFillColor(accent)
-            canvas.drawString(CX + 18 + stringWidth(fm_head, BOLD_F, 9), fy - 1.5, fm_last)
+            canvas.drawString(CX + 18 + stringWidth(fm_head, WORDMARK_F, 9), fy - 1.5, fm_last)
         canvas.setFillColor(muted)
         canvas.setFont(BODY_F, 8)
-        canvas.drawRightString(CR, fy - 1.5, f"{doc.page:02d}")   # a letter has no cover: page 1 -> '01'
+        canvas.drawRightString(CR, fy - 1.5, f"{max(doc.page - 1, 1):02d}")   # page 1 is the cover -> '01'
         canvas.restoreState()
 
     flow = []
-    # Letterhead: logo mark (if configured) + the BOLD wordmark (dark head + accent trailing token).
+    # Page 1 stays the canvas-painted cover: keep the flow's first page visually empty, then switch to the
+    # 'Later' template (letterhead + running header/footer) via NextPageTemplate before the first break.
+    flow.append(Spacer(1, 2))
+    flow.append(NextPageTemplate("Later"))
+    flow.append(PageBreak())
+    # Letterhead: logo mark (if configured) + the Inter wordmark (dark head + accent trailing token).
     if _logo_path:
         try:
             from reportlab.platypus import Image as _RLImage
@@ -3246,11 +3339,22 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
     flow.append(HRFlowable(width=76 * mm, thickness=0.75, color=ink, spaceAfter=4, hAlign="LEFT"))
     flow.append(Paragraph(f"<b>{esc(brand.letter_signatory)}</b>", body))
 
-    doc = SimpleDocTemplate(str(out_path), pagesize=A4,
-                            leftMargin=LM, rightMargin=RM,
-                            topMargin=24 * mm, bottomMargin=20 * mm,
-                            title=model.title or spec.title, author=brand.firm_name)
-    doc.build(flow, onFirstPage=decorate, onLaterPages=decorate)
+    # A BaseDocTemplate (not SimpleDocTemplate) so page 1 is the dark cover and pages 2+ the letter, mirroring
+    # the findings report: the 'Cover' template paints the cover, 'Later' carries the running header + footer.
+    class _LetterDoc(BaseDocTemplate):
+        def __init__(self, *a, on_cover=None, on_later=None, **kw):
+            super().__init__(*a, **kw)
+            frame = Frame(self.leftMargin, self.bottomMargin, self.width, self.height, id="normal")
+            self.addPageTemplates([
+                PageTemplate(id="Cover", frames=[frame], onPage=on_cover, pagesize=self.pagesize),
+                PageTemplate(id="Later", frames=[frame], onPage=on_later, pagesize=self.pagesize)])
+
+    doc = _LetterDoc(str(out_path), pagesize=A4,
+                     leftMargin=LM, rightMargin=RM,
+                     topMargin=24 * mm, bottomMargin=20 * mm,
+                     title=model.title or spec.title, author=brand.firm_name,
+                     on_cover=draw_cover, on_later=decorate)
+    doc.build(flow)
 
 
 # --------------------------------------------------------------------------------------------------
