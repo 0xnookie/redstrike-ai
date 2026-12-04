@@ -1408,12 +1408,12 @@ _HTML_CSS = """
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
     font-family: "Report Sans", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
-    font-size: 10pt; line-height: 1.62; -webkit-font-smoothing: antialiased;
+    font-size: 10pt; line-height: 1.5; -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility; font-feature-settings: "kern" 1, "liga" 1, "calt" 1; }}
 .content {{ max-width: 210mm; margin: 0 auto; padding: 26px 40px 64px; }}
 a {{ color: var(--accent); text-decoration: none; }}
 a:hover {{ text-decoration: underline; }}
-p {{ margin: 9px 0; }}
+p {{ margin: 0 0 12px; }}
 .lead {{ color: var(--muted); margin: 6px 0 14px; }}
 h1, h2, h3, h4 {{ color: var(--strong); line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; }}
 h2 {{ font-size: 1.62em; margin: 0.2em 0 0.7em; }}
@@ -1668,11 +1668,11 @@ _LETTER_CSS = """
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
     font-family: "Report Sans", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
-    font-size: 10.5pt; line-height: 1.65; -webkit-font-smoothing: antialiased;
+    font-size: 10.5pt; line-height: 1.5; -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility; font-feature-settings: "kern" 1, "liga" 1; }}
 .page {{ max-width: 760px; margin: 0 auto; padding: 32px 44px 96px; }}
 a {{ color: var(--accent); text-decoration: none; }}
-p {{ margin: 11px 0; }}
+p {{ margin: 0 0 12px; }}
 strong {{ font-weight: 600; }}
 code {{ font-family: "Source Code Pro", "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
     background: #edf0f2; border: 1px solid #e4e7eb; color: #2f3440; padding: 1px 5px; border-radius: 5px; font-size: 0.86em; }}
@@ -1880,12 +1880,14 @@ def _docx_table(rows: list) -> str:
 
 def _block_to_docx(block: Block) -> str:
     if block.kind == "para":
-        return "".join(_para(_inline_runs_docx(l)) for l in block.lines)
+        # Join soft-wrapped source lines into one paragraph so Word's paragraph space-after separates
+        # real paragraphs (not every wrapped line), matching the PDF/HTML rhythm.
+        return _para(_inline_runs_docx(" ".join(block.lines)))
     if block.kind in ("bullet", "ordered"):
         style = "ListBullet" if block.kind == "bullet" else "ListNumber"
         return "".join(_para(_inline_runs_docx(l), style=style) for l in block.lines)
     if block.kind == "blockquote":
-        return "".join(_para(_inline_runs_docx(l), style="Quote") for l in block.lines)
+        return _para(_inline_runs_docx(" ".join(block.lines)), style="Quote")
     if block.kind == "code":
         return _docx_dark_code(block)
     if block.kind == "table":
@@ -2121,7 +2123,7 @@ _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <w:rFonts w:ascii="{_DOCX_SANS_FONT}" w:hAnsi="{_DOCX_SANS_FONT}" w:cs="{_DOCX_SANS_FONT}"/><w:color w:val="2F3440"/><w:sz w:val="19"/>
   </w:rPr></w:rPrDefault></w:docDefaults>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
-    <w:pPr><w:spacing w:after="140" w:line="288" w:lineRule="auto"/></w:pPr></w:style>
+    <w:pPr><w:spacing w:after="240" w:line="360" w:lineRule="auto"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>
     <w:rPr><w:b/><w:color w:val="111111"/><w:spacing w:val="-6"/><w:sz w:val="52"/></w:rPr></w:style>
@@ -2348,12 +2350,21 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     CR = W - RM - _FPAD             # right edge of the body content band (~565)
     CONTENT_W = CR - CX             # ~535, so full-width tables/terminals span flush 30 -> 565
 
-    # Body = 9pt / 13.5 leading (leading ~1.5, matching the sample's clean, airy-but-tight rhythm).
-    body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9, leading=13.5, textColor=ink, spaceAfter=6)
+    # Body = 9pt / 13.5 leading (1.5x) with a 12pt paragraph space-after, matching the sample's rhythm:
+    # intra-paragraph lines sit 13.5pt apart, consecutive paragraphs 13.5 + 12 = 25.5pt apart, so each
+    # prose paragraph reads as its own visually-separated block (not an undifferentiated wall of text).
+    body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9, leading=13.5, textColor=ink,
+                          spaceBefore=0, spaceAfter=12)
     bodym = ParagraphStyle("BodyMuted", parent=body, textColor=muted)
     lead = ParagraphStyle("Lead", parent=body, textColor=muted, spaceBefore=2, spaceAfter=10)
-    kvkey = ParagraphStyle("KvKey", parent=body, fontName=HEAD_F, textColor=strong)
-    thcell = ParagraphStyle("ThCell", parent=body, fontName=HEAD_F, textColor=strong)
+    # Table-cell body: the same 9pt/13.5 face but NO paragraph space-after (cell padding handles spacing,
+    # so the 12pt prose gap never inflates table rows).
+    cell = ParagraphStyle("Cell", parent=body, spaceAfter=0)
+    # List items: tighter than inter-paragraph (single-line items sit ~18pt apart = 13.5 + 4.5), so lists
+    # stay grouped and distinct from prose paragraphs without collapsing into a wall.
+    listitem = ParagraphStyle("ListItem", parent=body, spaceAfter=4.5)
+    kvkey = ParagraphStyle("KvKey", parent=body, fontName=HEAD_F, textColor=strong, spaceAfter=0)
+    thcell = ParagraphStyle("ThCell", parent=body, fontName=HEAD_F, textColor=strong, spaceAfter=0)
     h2 = ParagraphStyle("H2", fontName=HEAD_F, fontSize=15, leading=19, textColor=strong,
                         spaceBefore=2, spaceAfter=2)
     h3 = ParagraphStyle("H3", fontName=HEAD_F, fontSize=10.5, leading=14, textColor=strong,
@@ -2611,7 +2622,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         return t
 
     def md_table(rows):
-        data = [[Paragraph(inline(c), thcell if ri == 0 else body) for c in row]
+        data = [[Paragraph(inline(c), thcell if ri == 0 else cell) for c in row]
                 for ri, row in enumerate(rows)]
         styles = [
             ("BACKGROUND", (0, 0), (-1, 0), head_fill),
@@ -2624,7 +2635,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         return _rounded(data, styles, repeat=1)
 
     def kv_table(pairs):
-        data = [[Paragraph(esc(k), kvkey), Paragraph(inline(v), body)] for k, v in pairs]
+        data = [[Paragraph(esc(k), kvkey), Paragraph(inline(v), cell)] for k, v in pairs]
         styles = [
             ("INNERGRID", (0, 0), (-1, -1), 0.5, line),
             ("BOX", (0, 0), (-1, -1), 0.5, line),
@@ -2707,7 +2718,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             elif kind == "mono":
                 vcell = Paragraph(esc(value.replace("`", "")), mono_body)
             else:
-                vcell = Paragraph(inline(value), body)
+                vcell = Paragraph(inline(value), cell)
             data.append([Paragraph(esc(label), kvkey), vcell])
         styles = [
             ("INNERGRID", (0, 0), (-1, -1), 0.5, line),
@@ -2809,12 +2820,12 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     def findings_index(findings):
         head = [Paragraph("#", thcell), Paragraph("Finding", thcell), Paragraph("Severity (CVSS)", thcell)]
         data = [head]
-        num_st = ParagraphStyle("IdxNum", parent=body, textColor=muted, alignment=1)
+        num_st = ParagraphStyle("IdxNum", parent=body, textColor=muted, alignment=1, spaceAfter=0)
         for i, sec in enumerate(findings, 1):
             fid = (f'&nbsp;&nbsp;<font size="7.5" color="{MUTED}">{esc(sec.finding_id)}</font>'
                    if sec.finding_id else "")
             data.append([Paragraph(str(i), num_st),
-                         Paragraph(f'<font color="{STRONG}">{esc(sec.title)}</font>{fid}', body),
+                         Paragraph(f'<font color="{STRONG}">{esc(sec.title)}</font>{fid}', cell),
                          pill(sec.severity, _finding_cvss(sec))])
         styles = [
             ("BACKGROUND", (0, 0), (-1, 0), head_fill),
@@ -2869,15 +2880,16 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
 
     def render_block(blk):
         if blk.kind == "para":
-            for l in blk.lines:
-                flow.append(Paragraph(inline(l), body))
+            # Join a paragraph's soft-wrapped source lines into ONE flowable so reportlab flows it as a
+            # single paragraph (lines 13.5pt apart) with one 12pt space-after -- giving a clear gap between
+            # real paragraphs instead of a uniform wall where every wrapped line looks like its own block.
+            flow.append(Paragraph(inline(" ".join(blk.lines)), body))
         elif blk.kind in ("bullet", "ordered"):
             for i, l in enumerate(blk.lines, 1):
                 bullet = "&bull;" if blk.kind == "bullet" else f"{i}."
-                flow.append(Paragraph(f"{bullet}&nbsp;{inline(l)}", body))
+                flow.append(Paragraph(f"{bullet}&nbsp;{inline(l)}", listitem))
         elif blk.kind == "blockquote":
-            for l in blk.lines:
-                flow.append(Paragraph(f"<i>{inline(l)}</i>", bodym))
+            flow.append(Paragraph(f"<i>{inline(' '.join(blk.lines))}</i>", bodym))
         elif blk.kind == "code":
             flow.append(dark_code(blk))
         elif blk.kind == "table" and blk.rows:
@@ -3071,8 +3083,15 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         except Exception:
             logo_reader = None
 
-    body = ParagraphStyle("LBody", fontName=BODY_F, fontSize=10, leading=15.5, textColor=ink, spaceAfter=6)
+    # Share the report's body rhythm across the RoE / attestation / retest letters: 9pt / 13.5 leading
+    # (1.5x) with a 12pt paragraph space-after, so every delivered document reads as one consistent style.
+    body = ParagraphStyle("LBody", fontName=BODY_F, fontSize=9, leading=13.5, textColor=ink,
+                          spaceBefore=0, spaceAfter=12)
     right = ParagraphStyle("LRight", parent=body, alignment=TA_RIGHT, textColor=muted)
+    # Table-cell body (no paragraph space-after) + list items (tighter than inter-paragraph), mirroring
+    # the main report so tables don't inflate and lists stay grouped.
+    lcell = ParagraphStyle("LCell", parent=body, spaceAfter=0)
+    litem = ParagraphStyle("LItem", parent=body, spaceAfter=4.5)
     titlest = ParagraphStyle("LTitle", fontName=HEAD_F, fontSize=20, leading=24, textColor=strong,
                              spaceBefore=8, spaceAfter=6)
     firmst = ParagraphStyle("LFirm", fontName=BOLD_F, fontSize=16, leading=20, textColor=strong)
@@ -3188,15 +3207,15 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
 
     def render_block(blk):
         if blk.kind == "para":
-            for l in blk.lines:
-                flow.append(Paragraph(inline(l), body))
+            # Join soft-wrapped source lines into one paragraph flowable (see the report renderer) so the
+            # 12pt space-after separates real paragraphs instead of every wrapped line.
+            flow.append(Paragraph(inline(" ".join(blk.lines)), body))
         elif blk.kind in ("bullet", "ordered"):
             for i, l in enumerate(blk.lines, 1):
                 bullet = "&bull;" if blk.kind == "bullet" else f"{i}."
-                flow.append(Paragraph(f"{bullet}&nbsp;{inline(l)}", body))
+                flow.append(Paragraph(f"{bullet}&nbsp;{inline(l)}", litem))
         elif blk.kind == "blockquote":
-            for l in blk.lines:
-                flow.append(Paragraph(f'<i><font color="#5b6673">{inline(l)}</font></i>', body))
+            flow.append(Paragraph(f'<i><font color="#5b6673">{inline(" ".join(blk.lines))}</font></i>', body))
         elif blk.kind == "code":
             flow.append(Preformatted("\n".join(blk.lines),
                                      ParagraphStyle("LCode", fontName=MONO_F, fontSize=8.5, leading=11,
@@ -3204,7 +3223,8 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         elif blk.kind == "table" and blk.rows:
             data = []
             for ri, row in enumerate(blk.rows):
-                st = ParagraphStyle("LTh", parent=body, fontName=HEAD_F, textColor=strong) if ri == 0 else body
+                st = (ParagraphStyle("LTh", parent=body, fontName=HEAD_F, textColor=strong, spaceAfter=0)
+                      if ri == 0 else lcell)
                 data.append([Paragraph(inline(c), st) for c in row])
             t = Table(data, repeatRows=1, hAlign="LEFT")
             t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, line),
