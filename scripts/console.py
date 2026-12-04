@@ -863,7 +863,14 @@ def make_handler(target: Path):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if not body_only:
-                self.wfile.write(data)
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    # Client (browser) closed/aborted the connection before we finished
+                    # writing — common for an auto-refreshing dashboard. The request is
+                    # already abandoned; swallow it instead of dumping a traceback.
+                    # (Matches the guard already used in console_control.py:_json.)
+                    pass
             return True
 
         def do_GET(self):
