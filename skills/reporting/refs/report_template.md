@@ -21,7 +21,8 @@ Every finding carries a CVSS vector (the reviewer recomputed it). Do not invent 
 - Headline findings (top 3–5, business impact in plain language).
 
 ## Per-finding structure
-```
+(outer fence is 4 backticks only to display the inner 3-backtick blocks literally)
+````
 ### [SEVERITY] <Title>   (RS-YYYY-NNN)
 - CVSS: <vector> (<score>)   | CWE: <id>  | WSTG: <id>  | ATT&CK: <ids>
 - Affected: <asset/endpoint>
@@ -31,13 +32,31 @@ Every finding carries a CVSS vector (the reviewer recomputed it). Do not invent 
 - Evidence: <refs into the vault — request/response, screenshot, PoC>
 - Impact: <business impact>
 - Remediation: <specific, actionable fix + references>
+- Captured evidence & proof-of-concept artifacts:     <-- EMBED the REAL artifacts, each a FENCED block
+```Reproduction · commands
+$ <the real curl/docker/http command that was run>    <-- a leading `$ ` renders as a green prompt
 ```
+```Captured request / response · <evidence file>
+<the VERBATIM contents of the request_response / tool_output / log file, read from disk>
+```
+```Proof-of-concept · <poc file>
+<the ACTUAL poc/*.sh or poc/*.py script content>
+```
+````
+
+Each fenced block renders as a DARK "command window" (green `$` prompt + a header-bar label from the fence
+info-string). EMBED the real `request_response` / `tool_output` / `log` / `poc_script` artifacts (read from disk)
+and the real reproduction commands — **never paraphrase them in prose, never fabricate a request/response or
+terminal session**. Missing ref → skip it. Redact secrets. Soft-wrap long lines (~90 cols) and split an oversized
+block into page-safe parts (`… · part k/N`) — prefer completeness for PoCs. See SKILL.md §Reproduction & evidence
+rendering.
 
 ## Rules
 - Accepted findings only (`review.verdict == accepted`). No rejected/tentative items as confirmed.
 - De-dupe: one root cause = one finding (note all agents/paths that found it).
 - Order Critical → Info.
-- Keep redacted secrets redacted; reference evidence, don't paste raw secrets.
+- Reproduction/Evidence EMBED the real captured artifacts as fenced dark-terminal blocks (read from disk); NEVER fabricate a request/response or terminal session; missing ref → skip.
+- Keep redacted secrets redacted; mask credential-shaped tokens in embedded artifacts; reference evidence, don't paste raw secrets.
 - Remediation is specific and testable (not "sanitize input").
 
 ## Coverage & Limitations (MANDATORY — absence of a finding is NOT proof of absence)

@@ -9,6 +9,7 @@
 ## Build
 - [ ] Severity/CVSS normalized; ordered Critical→Info
 - [ ] Per-finding writeups (CVSS, asset, evidence refs, reproduction, impact, remediation, CWE/WSTG/ATT&CK)
+- [ ] Reproduction/Evidence EMBED the real artifacts as FENCED code blocks (request_response/tool_output/log/poc_script read from disk + reproduction commands) → dark command window; NEVER fabricated; missing ref skipped; secrets redacted; long lines soft-wrapped + oversized blocks page-split (see SKILL §Reproduction & evidence rendering)
 - [ ] Executive summary (scope, dates, risk posture, headline findings)
 - [ ] Coverage & Limitations section rendered (skipped/blocked/pending categories + untested-surface gaps + blocked hosts; "absence ≠ assurance")
 - [ ] Disproved-candidates appendix rendered (rejected false-positive / open-proof-gap candidates, with the disproof)
