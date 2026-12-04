@@ -2271,10 +2271,12 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     # ------------------------------------------------------------------ cover (page 1, canvas-painted)
     def draw_cover(canvas, doc):
         canvas.saveState()
-        # dark panel + red radial glow rising from bottom-centre
-        canvas.radialGradient(W / 2.0, H * 0.15, W * 0.92,
-                              [colors.HexColor("#9c1a1a"), colors.HexColor("#340f10"), cover_bg],
-                              positions=[0.0, 0.42, 0.85], extend=True)
+        # dark panel + a CONCENTRATED red glow pooled at the bottom-centre (tight radius +
+        # early dark cut-off so it does not bleed up the side edges — matches the restrained
+        # reference cover, which stays near-black above the bottom third).
+        canvas.radialGradient(W / 2.0, H * 0.10, W * 0.66,
+                              [colors.HexColor("#9c1a1a"), colors.HexColor("#330f10"), cover_bg],
+                              positions=[0.0, 0.33, 0.68], extend=True)
         # faint grid texture
         canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.05))
         canvas.setLineWidth(0.4)
