@@ -114,14 +114,27 @@ _MARK_STATUSES = {"discovered", "tested", "skipped", "n/a"}
 # Coarse kind -> the category ids whose executors SHOULD consume a surface of that kind. Not the fine
 # signal routing (routing-map.json does that per-signal); this answers "did SOME relevant executor test
 # this element at all". Keep ids aligned with routing-map category ids.
+#
+# EVERY param/form/header-family consuming class must appear as a target here, or a discovered
+# param/form/header is never "owed" to it and the per-element BREADTH gate (untested_by_category ->
+# coverage.attempted_substance_gap) is BLIND to that class's gap — the leak that left ~10 param/header
+# consumers (parameter-pollution / prototype-pollution / crlf-injection / email-injection / ldap-injection /
+# cache-poisoning) with ZERO breadth enforcement. scripts/validate.py (the KIND_ROUTES drift guard) lints
+# this table against the routing map's PARAM_FORM_HEADER_SIGNALS so it can't rot as new consumers are added.
+# NOTE: endpoint:*-triggered classes (websocket / grpc) are deliberately NOT routed through the coarse
+# `endpoint` kind — that kind carries EVERY live HTTP URL, so routing them there would owe every ordinary
+# endpoint to ws/grpc and generate false breadth gaps (an un-closable re-drive). They enforce depth per
+# their own category gate, not per-element breadth over the generic endpoint surface.
 KIND_ROUTES = {
     "endpoint":      ["exposed-surface"],
-    "param":         ["xss", "sqli", "nosql-injection", "injection", "ssrf", "authz", "open-redirect", "file"],
+    "param":         ["xss", "sqli", "nosql-injection", "injection", "ssrf", "authz", "open-redirect",
+                      "file", "parameter-pollution", "prototype-pollution", "crlf-injection",
+                      "ldap-injection"],
     "identity":      ["authz", "api"],
-    "form":          ["xss", "sqli", "csrf", "auth"],
+    "form":          ["xss", "sqli", "csrf", "auth", "email-injection", "ldap-injection"],
     "api-operation": ["api", "authz"],
     "sink":          ["injection", "ssti", "command-injection", "deserialization", "xss"],
-    "header":        ["host-header", "security-headers"],
+    "header":        ["host-header", "security-headers", "crlf-injection", "cache-poisoning"],
     "upload":        ["file", "upload-rce"],
     "auth-flow":     ["auth", "jwt", "oauth"],
     # white-box / source-code audit surface — a single executor (code-audit) is the consumer that PROVES
@@ -141,6 +154,24 @@ KIND_ROUTES = {
 # `content` surface): it is REJECTED at ingest, never added to the ledger as `n/a`, where an invalid kind
 # would masquerade as an accounted-for element and a gate would read it as clean.
 VALID_KINDS = frozenset(KIND_ROUTES)
+
+# The routing-map signals whose underlying surface is a request PARAMETER, a FORM / user-input flow, or an
+# HTTP HEADER / header-reflection — i.e. the surface this per-element breadth ledger enumerates and marks.
+# Any routing-map category that TRIGGERS on one of these CONSUMES such a surface, so it MUST be a
+# KIND_ROUTES target (above) — otherwise a discovered param/form/header can never be "owed" to it and the
+# breadth gate is blind to its gap. scripts/validate.py lints KIND_ROUTES' target set against this signal
+# set (intersected with each category's triggers), mirroring the VALID_KINDS schema-enum drift guard, so a
+# newly-added param/form/header consumer can't silently escape breadth enforcement.
+PARAM_FORM_HEADER_SIGNALS = frozenset({
+    # param family (query/body/path/header params + their refinements)
+    "param:any", "param:injectable", "param:url-fetching", "param:file-path",
+    "param:redirect", "param:json", "param:search",
+    # header / response-header-reflection family
+    "sink:header-reflect",
+    # form / user-input-flow family (a form submits user input; registration/reset/email-send are forms)
+    "flow:state-change", "flow:login-form", "flow:registration",
+    "flow:email-send", "flow:password-reset",
+})
 
 
 def route_surface(kind: str) -> list:
@@ -291,21 +322,38 @@ def coverage_stats(led: dict, routed_to: str | None = None) -> dict:
             "pct": (round(100 * closed / total) if total else 100)}
 
 
+def _category_open(s: dict, cat: str) -> bool:
+    """Is `cat` still a breadth gap on surface element `s`? Per (element x CLASS), not per element:
+    the element routes to `cat`, it is NOT element-level closed-with-reason (skipped / n/a), and `cat`
+    has not yet CONSUMED it (`cat` absent from ``consumed_by``).
+
+    This is the R2 fix. Breadth used to close on an element's FIRST consumer: the moment xss marked an
+    injectable param `tested`, ``status != discovered`` dropped it for EVERY routed class, so sqli / ssrf /
+    nosql / authz read it 'covered' though none had touched it. Driving the gap off per-class ``consumed_by``
+    (already recorded on every ``--by <class>`` mark) keeps each routed class owed until IT tests the
+    element. A `discovered` element (no consumer yet) is owed to every routed class exactly as before; a
+    `tested` element is owed only to the routed classes still absent from ``consumed_by``. Pure (no I/O)."""
+    if cat not in (s.get("routed_to") or []):
+        return False
+    if s.get("status") in _NEED_REASON:   # skipped / n-a: element-level closed-with-reason, not a gap
+        return False
+    return cat not in (s.get("consumed_by") or [])
+
+
 def untested_by_category(led: dict, routed_to: str | None = None) -> dict:
-    """{category_id: [untested element values]} for every DISCOVERED (untested) routed surface element,
-    grouped by each category it routes to — the per-ELEMENT BREADTH view.
+    """{category_id: [untested element values]} for every routed surface element still owed to that category
+    PER (element x CLASS), grouped by the class — the per-ELEMENT BREADTH view.
 
     The depth-substance bar (coverage.py) counts technique VARIANTS, not BREADTH: an executor can clear 2
     variants on ONE param and mark a whole class done while 18 other routed params go untested. This surfaces
     exactly those untested elements per class, so coverage.py can require a per-element surface mark (each
     routed param/endpoint individually) before a class reads 'covered'. An element routed to several
-    categories appears under each. Pure (no I/O)."""
+    categories is a gap under EACH class that has not yet consumed it (see ``_category_open``), so the first
+    consumer no longer closes it for its siblings. Pure (no I/O)."""
     out: dict = {}
     for s in _routed_subset(led.get("surfaces", []), routed_to):
-        if s.get("status") != _OPEN_STATUS:
-            continue
         for cat in (s.get("routed_to") or []):
-            if cat:
+            if cat and _category_open(s, cat):
                 out.setdefault(cat, []).append(s.get("value"))
     return out
 
@@ -1464,19 +1512,25 @@ def selftest() -> None:
     cp = coverage_stats(part, routed_to="code-audit")
     assert cp["pct"] == 50 and cp["open_gaps"] == 1, cp
 
-    # --- per-ELEMENT breadth view (coverage threads this so a class can't clear with params untested) ---
+    # --- per-ELEMENT x per-CLASS breadth view (R2: breadth closes per class, not on the first consumer) ---
     _bl = plan_from_items("demo", [{"kind": "param", "value": "id@/a"},
                                    {"kind": "param", "value": "q@/a"},
                                    {"kind": "api-operation", "value": "GET /v1/pets"}])
     for s in _bl["surfaces"]:
         if s["value"] == "id@/a":
-            s["status"] = "tested"            # one param tested, the rest still discovered
+            s["status"] = "tested"            # id@/a was tested BY sqli only (consumed_by records who)
+            s.setdefault("consumed_by", []).append("sqli")
     ubc = untested_by_category(_bl)
-    assert "q@/a" in ubc.get("sqli", []) and "id@/a" not in ubc.get("sqli", []), ubc
+    assert "q@/a" in ubc.get("sqli", []) and "id@/a" not in ubc.get("sqli", []), ubc  # sqli consumed id@/a
+    # R2: id@/a is STILL owed to its other routed classes (xss, ssrf, ...) — the first consumer (sqli) no
+    # longer closes it for the whole family. This is exactly the leak the per-class view fixes.
+    assert "id@/a" in ubc.get("xss", []) and "id@/a" in ubc.get("ssrf", []), ubc
     assert "GET /v1/pets" in ubc.get("api", []), ubc
+    # close every element for every routed class (consumed_by covers all routes) -> no breadth gaps.
     for s in _bl["surfaces"]:
         s["status"] = "tested"
-    assert untested_by_category(_bl) == {}, "all-tested -> no breadth gaps"
+        s["consumed_by"] = list(s.get("routed_to") or [])
+    assert untested_by_category(_bl) == {}, "every element consumed by every routed class -> no breadth gaps"
 
     # --- API-SPEC EXPLOSION: OpenAPI (v3 + v2) + GraphQL (SDL + introspection) ---
     _get_op = {"security": [{"oauth": ["read:pets"]}],

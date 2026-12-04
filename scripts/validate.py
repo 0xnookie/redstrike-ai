@@ -684,6 +684,41 @@ else:
             err(_dse)
         checked["depth_substance"] = checked.get("depth_substance", 0) + 1
 
+        # 7e — KIND_ROUTES route-target drift guard: surface.py's KIND_ROUTES maps each coarse surface KIND
+        # to the category ids whose executors SHOULD consume a surface of that kind, and
+        # surface.untested_by_category drives the per-element BREADTH gate off those `routed_to` targets. If a
+        # category CONSUMES a param/form/header-family surface (its trigger is in surface.PARAM_FORM_HEADER_
+        # SIGNALS) but is NOT a KIND_ROUTES target, a discovered param/form/header is never "owed" to it, so
+        # the breadth gate is BLIND to that class's gap (the leak that left parameter-pollution /
+        # prototype-pollution / crlf-injection / email-injection / ldap-injection with ZERO breadth
+        # enforcement). This lints the table against the routing map so it can't rot — mirroring the
+        # VALID_KINDS schema-enum drift guard, but for the route TARGETS vs the routing-map triggers.
+        try:
+            import importlib.util as _ilu7e
+            _kspec = _ilu7e.spec_from_file_location("rs_surface_kindroutes", ROOT / "scripts" / "surface.py")
+            _km = _ilu7e.module_from_spec(_kspec)
+            _kspec.loader.exec_module(_km)
+            _kind_routes = getattr(_km, "KIND_ROUTES", None)
+            _pfh_signals = getattr(_km, "PARAM_FORM_HEADER_SIGNALS", None)
+        except Exception as _e7e:  # noqa: BLE001
+            _kind_routes, _pfh_signals = None, None
+            err(f"surface.py: could not load KIND_ROUTES for the route-target drift guard: {_e7e}")
+        if _kind_routes is not None and _pfh_signals:
+            _route_targets = {cat for targets in _kind_routes.values() for cat in (targets or [])}
+            _pfh = set(_pfh_signals)
+            for c in rmap.get("categories", []):
+                # capability MECHANISMS (browser-exploit/exploit-generator) own no breadth surface — the
+                # finding belongs to the invoking class — so they are not KIND_ROUTES targets by design.
+                if c.get("phase") == "capability":
+                    continue
+                _hit = set(c.get("triggers", []) or []) & _pfh
+                if _hit and c["id"] not in _route_targets:
+                    err(f"surface.py KIND_ROUTES: category '{c['id']}' consumes a param/form/header surface "
+                        f"(triggers {sorted(_hit)}) but is NOT a KIND_ROUTES target — a discovered "
+                        f"param/form/header is never owed to it, so the per-element breadth gate is blind to "
+                        f"its gap. Add '{c['id']}' to the right KIND_ROUTES kind(s) in scripts/surface.py.")
+            checked["kind_routes"] = len(_route_targets)
+
 # 8 — coverage.py routing/ledger self-test
 try:
     import importlib.util

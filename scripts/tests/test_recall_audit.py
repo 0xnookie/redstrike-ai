@@ -428,9 +428,11 @@ class ReconDepthFold(unittest.TestCase):
         eng = self._eng()
         self._hosts(eng, ["app.acme.com"])
         (eng / "content-discovery").mkdir(parents=True, exist_ok=True)
+        # R3: load_and_audit now passes eng, so a `ran:true` rung must carry a numeric result count or a
+        # resolving artifact — a free-text "evidence" string is no longer a mapped rung. Counts here.
         (eng / "content-discovery" / "recon_depth.json").write_text(json.dumps({"hosts": [
             {"host": "app.acme.com",
-             "rungs": {r: {"ran": True, "evidence": "ran"} for r in self.RUNGS}}]}), encoding="utf-8")
+             "rungs": {r: {"ran": True, "count": 9} for r in self.RUNGS}}]}), encoding="utf-8")
         res = ra.load_and_audit(eng)
         self.assertFalse(any(g["type"] == "recon-depth-incomplete" for g in res["gaps"]), res["gaps"])
 
@@ -472,8 +474,11 @@ class AuthedSurfaceGate(unittest.TestCase):
     post-login surface is where most access-control/BOLA/logic bugs live. With no identity it is not required."""
 
     def _base(self, host="app.example.com"):
+        # R3: a rung is satisfied by a numeric result count (a hard metric) — a free-text evidence string no
+        # longer suffices on the pure path. Counts keep the BASE rungs satisfied so these tests isolate the
+        # AUTHED-rung gate.
         return {"hosts": [{"host": host, "rungs":
-                {r: {"ran": True, "evidence": "ran, N hits"} for r in ra.RECON_RUNGS}}]}
+                {r: {"ran": True, "count": 7} for r in ra.RECON_RUNGS}}]}
 
     def test_identities_require_authed_rungs(self):
         gaps = ra.recon_depth_gaps(["app.example.com"], self._base(), identities=["low", "admin"])
@@ -489,7 +494,7 @@ class AuthedSurfaceGate(unittest.TestCase):
 
     def test_authed_rung_ran_or_blocked_satisfies(self):
         doc = self._base()
-        doc["hosts"][0]["rungs"]["authenticated_crawl"] = {"ran": True, "evidence": "logged in, 42 urls"}
+        doc["hosts"][0]["rungs"]["authenticated_crawl"] = {"ran": True, "count": 42}  # R3: a result count
         doc["hosts"][0]["rungs"]["state_flow_map"] = {"blocked": "checkout needs a card not provisionable in-scope"}
         self.assertEqual(ra.recon_depth_gaps(["app.example.com"], doc, identities=["low"]), [])
 

@@ -312,8 +312,11 @@ class DepthSubstanceBar(unittest.TestCase):
             led = self._flip(eng, "sqli", status="attempted", findings_count=0, attempts=6,
                              variants_tried=["derive-not-assume", "encoding-ladder", "waf-bypass"],
                              depth_note="boolean/time/union differential all negative on id")
+            # R2: p1 was tested BY sqli (consumed_by records who), so it is no longer owed to sqli; p2 is
+            # still discovered -> the lone per-(element x class) breadth gap for sqli.
             self._surface(eng, [
-                {"id": "p1", "kind": "param", "value": "id@/users", "routed_to": ["sqli"], "status": "tested"},
+                {"id": "p1", "kind": "param", "value": "id@/users", "routed_to": ["sqli"],
+                 "status": "tested", "consumed_by": ["sqli"]},
                 {"id": "p2", "kind": "param", "value": "q@/search", "routed_to": ["sqli"], "status": "discovered"}])
             ok, _lines, msgs = c.validate(eng, self.m, strict=False)
             self.assertFalse(ok)
@@ -328,8 +331,11 @@ class DepthSubstanceBar(unittest.TestCase):
             self._flip(eng, "sqli", status="attempted", findings_count=0, attempts=6,
                        variants_tried=["derive-not-assume", "encoding-ladder", "waf-bypass"],
                        depth_note="boolean/time/union differential all negative on id,q")
+            # R2: p1 tested+consumed by sqli (not owed), p2 element-level skipped-with-reason (closed) -> no
+            # per-class breadth gap remains for sqli.
             self._surface(eng, [
-                {"id": "p1", "kind": "param", "value": "id@/users", "routed_to": ["sqli"], "status": "tested"},
+                {"id": "p1", "kind": "param", "value": "id@/users", "routed_to": ["sqli"],
+                 "status": "tested", "consumed_by": ["sqli"]},
                 {"id": "p2", "kind": "param", "value": "q@/search", "routed_to": ["sqli"], "status": "skipped",
                  "reason": "same handler as id@/users, covered"}])
             ok, _lines, _msgs = c.validate(eng, self.m, strict=False)
@@ -652,17 +658,23 @@ class SubSurfaceGranularity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             eng = pathlib.Path(d)
             self._auth_open_rest_terminal(eng)
+            # R4: each zero-finding leg must now prove its OWN depth (a rubber-stamped leg can't ride a deep
+            # sibling). jwt carries a finding; auth-bypass/oauth carry per-leg attempts+variants+note.
+            _d3 = ["default-creds", "lockout-bypass", "session-fixation"]
             with redirect_stdout(io.StringIO()):
                 c.mark(eng, "auth", "attempted", subsurface="jwt", count=1, note="jwt forgery confirmed")
-                c.mark(eng, "auth", "attempted", subsurface="auth-bypass", count=0, note="battery ran")
-                rc = c.mark(eng, "auth", "attempted", subsurface="oauth", count=0, note="pkce+state ok")
+                c.mark(eng, "auth", "attempted", subsurface="auth-bypass", count=0, note="battery ran",
+                       attempts=5, variants=_d3, depth_note="all auth-bypass variants rejected across 5 tries")
+                rc = c.mark(eng, "auth", "attempted", subsurface="oauth", count=0, note="pkce+state ok",
+                            attempts=5, variants=["redirect-uri", "state-csrf", "pkce-downgrade"],
+                            depth_note="oauth redirect/state/pkce battery all rejected across 5 tries")
             self.assertEqual(rc, 0)
             auth = next(x for x in json.loads((eng / "coverage_ledger.json").read_text())["categories"]
                         if x["id"] == "auth")
             self.assertEqual(auth["status"], "attempted")
             self.assertFalse(auth.get("pending_subsurfaces"))
             self.assertEqual(auth["findings_count"], 1)                 # summed from the legs
-            self.assertTrue(auth["depth_substantiated"])               # a leg produced a finding
+            self.assertTrue(auth["depth_substantiated"])               # every leg substantiated (finding or depth)
             ok, _l, _m = c.validate(eng, self.m, strict=False)
             self.assertTrue(ok, _m)
 
@@ -735,8 +747,11 @@ class SubSurfaceGranularity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             eng = pathlib.Path(d)
             self._terminal_ledger(eng)
-            self._flip(eng, "auth", status="attempted", findings_count=1, depth_substantiated=True,
-                       subsurfaces=[{"agent": a, "status": "attempted"}
+            # R4: each attempted leg must substantiate its OWN depth (a per-leg finding OR min_attempts/
+            # min_variants+note) — a bare `attempted` leg with 0 depth is now a per-leg gap. Give each leg a
+            # finding so the family rolls up substantiated with every leg individually substantiated.
+            self._flip(eng, "auth", status="attempted", findings_count=3, depth_substantiated=True,
+                       subsurfaces=[{"agent": a, "status": "attempted", "findings_count": 1}
                                     for a in ("auth-bypass", "jwt", "oauth")])
             ok, _l, _m = c.validate(eng, self.m, strict=False)
             self.assertTrue(ok, _m)

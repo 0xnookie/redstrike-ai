@@ -246,12 +246,20 @@ def _rollup_reason(roll, leg_status, fam) -> str:
     return "family roll-up over sub-surfaces [" + "; ".join(parts) + "]"
 
 
-def _apply_subsurface(hit: dict, fam: list, agent: str, status: str, reason, count):
+def _apply_subsurface(hit: dict, fam: list, agent: str, status: str, reason, count, depth=None, m=None):
     """Set ONE family leg's (sub-surface) status inside ``hit['subsurfaces']``, materializing every other
     routing-map leg as 'pending' the first time (so an un-marked leg is VISIBLE, never silently covered),
     then DERIVE the family roll-up: top-level ``status`` (``rollup_status``), ``reason`` (names the legs),
     ``findings_count`` (sum of the legs'), and the #128 ``blocked_subsurfaces``/``pending_subsurfaces``
-    mirror so the existing gate checks keep working. Mutates ``hit`` in place. Pure w.r.t. I/O."""
+    mirror so the existing gate checks keep working. Mutates ``hit`` in place. Pure w.r.t. I/O.
+
+    PER-LEG DEPTH SUBSTANCE (R4): ``depth`` is this leg's own depth payload
+    ({attempts, variants, escalations, depth_note, evidence}) — applied to the LEG (not only the family) so
+    each `attempted` leg must PROVE its own depth (>= min_attempts / min_variants + a note/evidence) or carry
+    a per-leg finding. Each attempted leg gets its own ``depth_substantiated``, and the family depth rolls UP
+    from the legs: the family is depth-substantiated only when the aggregate clears AND every attempted leg
+    clears — so a rubber-stamped leg (e.g. xss-dom attempted, 0 variants) can no longer hide behind a deep
+    sibling. ``m`` is the routing map for the (family) thresholds; falls back to ``_safe_map()``."""
     existing = {}
     order = list(fam)
     for ss in (hit.get("subsurfaces") or []):
@@ -273,6 +281,22 @@ def _apply_subsurface(hit: dict, fam: list, agent: str, status: str, reason, cou
         tgt["reason"] = reason
     if count is not None:
         tgt["findings_count"] = count
+    # per-leg depth payload: record it ON the leg so the leg's own depth-substance can be judged (R4).
+    if depth:
+        a = depth.get("attempts")
+        if a is not None:
+            try:
+                tgt["attempts"] = max(0, int(a))
+            except (TypeError, ValueError):
+                pass
+        if depth.get("variants"):
+            tgt["variants_tried"] = _merge_list(tgt.get("variants_tried"), depth["variants"])
+        if depth.get("escalations"):
+            tgt["escalations"] = _merge_list(tgt.get("escalations"), depth["escalations"])
+        if depth.get("depth_note") is not None:
+            tgt["depth_note"] = depth["depth_note"]
+        if depth.get("evidence") is not None:
+            tgt["evidence"] = depth["evidence"]
     hit["subsurfaces"] = [existing[leg] for leg in order if leg in existing]
     leg_status = {leg: str(existing[leg].get("status") or "") for leg in existing}
     roll = rollup_status(leg_status.values())
@@ -295,9 +319,20 @@ def _apply_subsurface(hit: dict, fam: list, agent: str, status: str, reason, cou
     else:
         hit.pop("pending_subsurfaces", None)
     hit["reason"] = _rollup_reason(roll, leg_status, fam)
+    # PER-LEG DEPTH (R4): each attempted leg substantiates its OWN depth; the family depth rolls up from the
+    # legs (aggregate clears AND every attempted leg clears). The same threshold the family declares applies
+    # to each of its legs — a zero-depth attempted leg fails even when a sibling is deep.
+    thr = depth_thresholds(m or _safe_map(), str(hit.get("id") or ""))
+    legs_ok = True
+    for rec in existing.values():
+        if str(rec.get("status")) == "attempted":
+            leg_ok = attempted_substance_gap(rec, thr) is None
+            rec["depth_substantiated"] = leg_ok
+            legs_ok = legs_ok and leg_ok
+        else:
+            rec.pop("depth_substantiated", None)
     if roll == "attempted":
-        hit["depth_substantiated"] = attempted_substance_gap(
-            hit, depth_thresholds(_safe_map(), str(hit.get("id") or ""))) is None
+        hit["depth_substantiated"] = (attempted_substance_gap(hit, thr) is None) and legs_ok
     return roll
 
 
@@ -709,12 +744,17 @@ def _untested_by_category(eng: Path) -> dict:
             return sf.untested_by_category(led)
         except Exception:  # noqa: BLE001
             pass
+    # Inline fallback (surface.py unimportable): mirror surface._category_open — a breadth gap is per
+    # (element x CLASS), so a routed class still ABSENT from an element's consumed_by is owed even once the
+    # element's first consumer flipped it to `tested`. Only an element-level skipped/n-a is closed.
     out: dict = {}
     for s in (led.get("surfaces") or []):
-        if isinstance(s, dict) and s.get("status") == "discovered":
-            for cat in (s.get("routed_to") or []):
-                if cat:
-                    out.setdefault(str(cat), []).append(s.get("value"))
+        if not isinstance(s, dict) or s.get("status") in ("skipped", "n/a"):
+            continue
+        consumed = s.get("consumed_by") or []
+        for cat in (s.get("routed_to") or []):
+            if cat and str(cat) not in consumed:
+                out.setdefault(str(cat), []).append(s.get("value"))
     return out
 
 
@@ -799,10 +839,26 @@ def validate(eng: Path, m: dict, strict: bool = False):
         # status can't slip through) so the gate re-routes it instead of counting a shallow/partial pass as
         # covered.
         if st == "attempted":
-            _gap = attempted_substance_gap(c, depth_thresholds(m, cid), untested_by_cat.get(cid))
+            _thr = depth_thresholds(m, cid)
+            _gap = attempted_substance_gap(c, _thr, untested_by_cat.get(cid))
             if _gap is not None:
                 errors.append(f"'{cid}' is 'attempted' but {_gap} — a shallow/partial clear is re-drivable, "
                               "not covered")
+            # PER-LEG DEPTH SUBSTANCE (R4): the family aggregate above can read substantiated while a leg was
+            # rubber-stamped (e.g. a family with one deep finding-bearing leg and a sibling marked `attempted`
+            # with 0 attempts/0 variants). Gate EACH attempted leg on its own depth so no shallow leg hides
+            # behind a deep sibling. Re-computed from the leg's own fields (un-gameable). Only families with
+            # per-leg detail are affected; a uniform family (no subsurfaces[]) is unchanged.
+            for _leg in (c.get("subsurfaces") or []):
+                if not isinstance(_leg, dict) or str(_leg.get("status")) != "attempted":
+                    continue
+                _lgap = attempted_substance_gap(_leg, _thr)
+                if _lgap is not None:
+                    _lid = _leg.get("agent") or _leg.get("id") or "?"
+                    errors.append(f"'{cid}' leg '{_lid}' is 'attempted' but {_lgap} — a shallow leg can't "
+                                  "hide behind a deep sibling in the family aggregate; prove the leg's own "
+                                  "depth (--subsurface {leg} --attempts/--variants/--depth-note) or record "
+                                  "its finding (--count)".replace("{leg}", str(_lid)))
 
     # 3. soft cross-check against the engagement's findings — ANY layout (root / per-skill / consolidated),
     #    not just a root findings.json (the real layout is per-skill <eng>/*/findings.json, so the old
@@ -1132,7 +1188,9 @@ def mark(eng: Path, cat_id: str, status: str, count=None, note=None, as_json=Fal
                 print(f"[!] sub-surface status {status!r} on leg {subsurface!r} requires a reason — "
                       f"pass --note \"...\"")
                 return 2
-            # family-level depth payload supplied alongside the leg mark (used by the roll-up's depth check)
+            # Depth payload supplied alongside the leg mark. It is applied BOTH to the family (for the
+            # roll-up's aggregate depth check, back-compatible) AND to THIS leg (R4 per-leg depth: each
+            # attempted leg must prove its own depth, so a shallow leg can't hide behind a deep sibling).
             if escalations:
                 hit["escalations"] = _merge_list(hit.get("escalations"), escalations)
             if attempts is not None:
@@ -1146,7 +1204,10 @@ def mark(eng: Path, cat_id: str, status: str, count=None, note=None, as_json=Fal
                 hit["depth_note"] = depth_note
             if evidence is not None:
                 hit["evidence"] = evidence
-            roll = _apply_subsurface(hit, fam, subsurface, status, note, count)
+            leg_depth = {"attempts": attempts, "variants": variants, "escalations": escalations,
+                         "depth_note": depth_note, "evidence": evidence}
+            roll = _apply_subsurface(hit, fam, subsurface, status, note, count,
+                                     depth=leg_depth, m=_safe_map())
             atomic_write(ledger_path, json.dumps(led, indent=2) + "\n")
             owed = hit.get("pending_subsurfaces") or []
             if as_json:

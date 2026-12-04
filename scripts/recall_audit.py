@@ -324,14 +324,57 @@ def _recon_host_norm(h) -> str:
     return s
 
 
-def _rung_satisfied(entry) -> bool:
-    """A discovery rung is SATISFIED when it RAN with recorded evidence, OR it carries an explicit
-    blocker/skip reason (a non-empty string). A bare ``ran: true`` with NO evidence is NOT enough — a
-    crawl-only pass that merely asserts a rung ran is the exact shallow clear this floor exists to catch."""
+def _rung_result_count(entry: dict):
+    """The numeric result count a rung recorded, or None. A count is a hard metric the tool produced (urls
+    found, params mined, dirs hit), far harder to fabricate than a free-text evidence string — a count of 0
+    is an honest "ran, found nothing". Accepts a count field that is an int/float (>= 0) or a list (its
+    length). Pure."""
+    for k in ("count", "result_count", "results", "num_results", "n", "hits", "found"):
+        if k not in entry:
+            continue
+        v = entry.get(k)
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)) and v >= 0:
+            return int(v)
+        if isinstance(v, list):
+            return len(v)
+    return None
+
+
+def _rung_artifact_backed(entry: dict, eng) -> bool:
+    """True iff a rung's evidence resolves to a REAL non-empty artifact under the engagement: an audit
+    receipt id / ``evidence_ref`` / ``ref`` (reusing the objective receipt resolver), OR an ``evidence``
+    value that is itself a path to a real non-empty file under ``eng``. None eng -> cannot resolve (False)."""
+    if eng is None:
+        return False
+    if _answer_receipt_backed(entry, eng):
+        return True
+    ev = str(entry.get("evidence") or "").strip()
+    if ev:
+        try:
+            p = Path(eng) / ev
+            if p.is_file() and p.stat().st_size > 0:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+def _rung_satisfied(entry, eng=None) -> bool:
+    """A discovery rung is SATISFIED when it RAN with ARTIFACT-BOUND proof, OR it carries an explicit
+    blocker/skip reason (a non-empty string).
+
+    A bare ``ran: true`` with a FREE-TEXT evidence string (``evidence: "ran the brute-force"``) is NOT enough — that is
+    the exact self-attested shallow clear this floor exists to catch. A `ran: true` rung is only satisfied
+    when it carries (a) a numeric RESULT COUNT (a hard metric the tool produced; 0 is an honest no-hit), OR
+    (b) evidence that RESOLVES to a real non-empty artifact under the engagement (a receipt id / evidence_ref
+    / a file path). ``eng`` is the engagement dir used to resolve (b); when it is None (the pure unit path)
+    only (a) and the blocker/skip reason are available."""
     if not isinstance(entry, dict):
         return False
     if entry.get("ran") is True:
-        return bool(str(entry.get("evidence") or "").strip())
+        return _rung_result_count(entry) is not None or _rung_artifact_backed(entry, eng)
     for k in ("blocked", "skipped", "blocker", "waived", "na", "reason"):
         v = entry.get(k)
         if isinstance(v, str) and v.strip():
@@ -339,16 +382,20 @@ def _rung_satisfied(entry) -> bool:
     return False
 
 
-def recon_depth_gaps(hosts_live, recon_depth, identities=None) -> list:
-    """Discovery-completeness recall gaps (PURE — inputs injected, unit-testable, no I/O).
+def recon_depth_gaps(hosts_live, recon_depth, identities=None, eng=None) -> list:
+    """Discovery-completeness recall gaps (near-pure — only reads files to RESOLVE a rung's evidence artifact
+    when ``eng`` is given; otherwise unit-testable with injected inputs).
 
     hosts_live:  iterable of live-host names (from host_discovery.json).
     recon_depth: the parsed content-discovery recon_depth.json
-                 ({"hosts":[{"host":<name>,"rungs":{<rung>:{ran|blocked|skipped,...}}}]}), or None.
+                 ({"hosts":[{"host":<name>,"rungs":{<rung>:{ran|result_count|blocked|skipped,...}}}]}), or None.
     identities:  iterable of available test-identity labels (from authz-context/api-context). When NON-EMPTY,
                  the AUTHED-SURFACE rungs (authenticated_crawl / state_flow_map) ALSO become required per host
                  — the post-login surface is where most access-control/BOLA/logic bugs live, so an unauth-only
                  map is incomplete. With no identity there is no authed surface to map (not required).
+    eng:         the engagement dir. When given, a `ran:true` rung's evidence must RESOLVE to a real non-empty
+                 artifact under it (or carry a numeric result count) — a free-text "evidence" string no longer
+                 satisfies the floor. Omitted (pure path): only a numeric count / explicit blocker satisfies.
 
     A live host with NO declaration, or with a rung that neither ran-with-evidence nor recorded a blocker, is
     a `recon-depth-incomplete` gap (high); when identities exist, an un-mapped authed rung is a distinct
@@ -383,7 +430,7 @@ def recon_depth_gaps(hosts_live, recon_depth, identities=None) -> list:
                                     + ") for this host in content-discovery/recon_depth.json — each rung ran "
                                     "(with evidence) or an explicit blocker/skip reason")})
             continue
-        missing = [r for r in RECON_RUNGS if not _rung_satisfied(rungs.get(r))]
+        missing = [r for r in RECON_RUNGS if not _rung_satisfied(rungs.get(r), eng)]
         if missing:
             gaps.append({"category": "content-discovery", "type": "recon-depth-incomplete", "severity": "high",
                          "detail": (f"live host '{host}' recon is INCOMPLETE — discovery rung(s) "
@@ -392,7 +439,7 @@ def recon_depth_gaps(hosts_live, recon_depth, identities=None) -> list:
                          "suggested_action": ("run the rung(s) and record evidence, or record an explicit "
                                     "blocker/skip reason, for this host in content-discovery/recon_depth.json")})
         if has_ids:
-            authed_missing = [r for r in AUTHED_RUNGS if not _rung_satisfied(rungs.get(r))]
+            authed_missing = [r for r in AUTHED_RUNGS if not _rung_satisfied(rungs.get(r), eng)]
             if authed_missing:
                 gaps.append({"category": "content-discovery", "type": "authed-surface-unmapped",
                              "severity": "high",
@@ -775,7 +822,7 @@ def load_and_audit(eng: Path) -> dict:
     # content-discovery recon_depth declaration is INCOMPLETE recon — the shallow-crawl-reads-green miss.
     # Best-effort + additive, exactly like the surface-coverage fold above.
     try:
-        rdg = recon_depth_gaps(_live_host_names(eng), _load_recon_depth(eng), _identities(eng))
+        rdg = recon_depth_gaps(_live_host_names(eng), _load_recon_depth(eng), _identities(eng), eng)
     except Exception:  # noqa: BLE001 - a recon-depth read must never take the recall audit down
         rdg = []
     if rdg:
@@ -1035,11 +1082,36 @@ def selftest() -> None:
                            ladder_run=[], reason="   ")
     assert not ok and "--reason is required" in msg, msg              # blank reason
 
-    # 9) RECON-DEPTH floor (black-box discovery-completeness): a live host with every rung run (with
-    #    evidence) or explicitly blocked/skipped is MAPPED; a shallow/absent declaration is INCOMPLETE recon.
-    full_rungs = {r: {"ran": True, "evidence": "tool ran, N results"} for r in RECON_RUNGS}
+    # 9) RECON-DEPTH floor (black-box discovery-completeness): a live host with every rung run (ARTIFACT-bound
+    #    — a numeric result count or a resolving evidence file) or explicitly blocked/skipped is MAPPED; a
+    #    shallow/absent declaration, or a rung that merely self-asserts in free text, is INCOMPLETE recon.
+    #    R3: a bare `ran:true` + free-text `evidence` no longer satisfies — only a numeric result count or a
+    #    resolving artifact does. The PURE path (no eng) proves it via the numeric-count channel.
+    full_rungs = {r: {"ran": True, "count": 12} for r in RECON_RUNGS}
     rd_ok = {"hosts": [{"host": "app.example.com", "rungs": full_rungs}]}
     assert recon_depth_gaps(["app.example.com"], rd_ok) == [], recon_depth_gaps(["app.example.com"], rd_ok)
+    # a result count of 0 is an honest "ran, found nothing" and still satisfies.
+    rd_zero = {"hosts": [{"host": "app.example.com", "rungs": {r: {"ran": True, "count": 0} for r in RECON_RUNGS}}]}
+    assert recon_depth_gaps(["app.example.com"], rd_zero) == [], recon_depth_gaps(["app.example.com"], rd_zero)
+    # R3 CORE: `ran:true` with a FREE-TEXT evidence string and NO count / NO resolving file is NOT enough
+    # (the self-attested free-text "evidence: ran the brute-force" shallow clear this floor now catches).
+    free_text = {"hosts": [{"host": "ft.example.com", "rungs": {r: {"ran": True, "evidence": "ran the brute-force"}
+                                                                for r in RECON_RUNGS}}]}
+    gft = recon_depth_gaps(["ft.example.com"], free_text)
+    assert gft and gft[0]["type"] == "recon-depth-incomplete", gft
+    # R3: evidence that RESOLVES to a real non-empty artifact under eng DOES satisfy (the artifact-bound path).
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _rd:
+        _reng = Path(_rd)
+        (_reng / "content-discovery").mkdir(parents=True)
+        for _r in RECON_RUNGS:
+            (_reng / "content-discovery" / f"{_r}.txt").write_text("hit1\nhit2\n", encoding="utf-8")
+        art_ok = {"hosts": [{"host": "art.example.com", "rungs": {
+            _r: {"ran": True, "evidence": f"content-discovery/{_r}.txt"} for _r in RECON_RUNGS}}]}
+        assert recon_depth_gaps(["art.example.com"], art_ok, eng=_reng) == [], \
+            recon_depth_gaps(["art.example.com"], art_ok, eng=_reng)
+        # the SAME free-text declaration still fails even with eng (the string is not a resolvable path).
+        assert recon_depth_gaps(["ft.example.com"], free_text, eng=_reng), "free-text evidence must not resolve"
     # no live hosts -> nothing to map (silent).
     assert recon_depth_gaps([], rd_ok) == []
     # a live host with NO declaration -> an incomplete-recon gap.
@@ -1048,17 +1120,17 @@ def selftest() -> None:
     assert "NO content-discovery recon-depth declaration" in g[0]["detail"]
     # a crawl-only pass (dir-brute never ran, no blocker) -> incomplete, names the missing rung.
     shallow = {"hosts": [{"host": "app.example.com", "rungs": {
-        **{r: {"ran": True, "evidence": "ran"} for r in RECON_RUNGS if r != "dir_file_bruteforce"},
+        **{r: {"ran": True, "count": 3} for r in RECON_RUNGS if r != "dir_file_bruteforce"},
         "dir_file_bruteforce": {"ran": False}}}]}
     g2 = recon_depth_gaps(["app.example.com"], shallow)
     assert g2 and g2[0]["type"] == "recon-depth-incomplete" and "dir_file_bruteforce" in g2[0]["detail"], g2
-    # `ran:true` with NO evidence is NOT enough (the shallow assertion this floor catches).
-    no_ev = {"hosts": [{"host": "h", "rungs": {**{r: {"ran": True, "evidence": "x"} for r in RECON_RUNGS},
+    # `ran:true` with NO count and NO resolving evidence is NOT enough (the shallow assertion this floor catches).
+    no_ev = {"hosts": [{"host": "h", "rungs": {**{r: {"ran": True, "count": 3} for r in RECON_RUNGS},
                                                "param_mining": {"ran": True}}}]}
     assert any("param_mining" in x["detail"] for x in recon_depth_gaps(["h"], no_ev)), recon_depth_gaps(["h"], no_ev)
     # an explicit per-rung blocker/skip SATISFIES it (an honest "couldn't, because X").
     blocked = {"hosts": [{"host": "h", "rungs": {
-        **{r: {"ran": True, "evidence": "x"} for r in RECON_RUNGS},
+        **{r: {"ran": True, "count": 3} for r in RECON_RUNGS},
         "dir_file_bruteforce": {"blocked": "WAF blocked 100% of brute-force requests"}}}]}
     assert recon_depth_gaps(["h"], blocked) == [], recon_depth_gaps(["h"], blocked)
     # host-name normalization: a URL / host:port in the live list matches a bare-host declaration.
@@ -1075,10 +1147,10 @@ def selftest() -> None:
     # with NO identity the authed rungs are not required -> the same base-complete declaration is clean.
     assert recon_depth_gaps(["app.example.com"], rd_ok, identities=[]) == []
     assert recon_depth_gaps(["app.example.com"], rd_ok) == []          # back-compat: no identities arg
-    # an authed rung that RAN with evidence, or recorded an explicit blocker, satisfies it (honest close).
+    # an authed rung that RAN (with a result count), or recorded an explicit blocker, satisfies it.
     full_authed = {"hosts": [{"host": "app.example.com", "rungs": {
-        **{r: {"ran": True, "evidence": "ran"} for r in RECON_RUNGS},
-        "authenticated_crawl": {"ran": True, "evidence": "logged in as low-user+admin, 42 authed urls"},
+        **{r: {"ran": True, "count": 5} for r in RECON_RUNGS},
+        "authenticated_crawl": {"ran": True, "count": 42},
         "state_flow_map": {"blocked": "checkout needs a payment method not provisionable in-scope"}}}]}
     assert recon_depth_gaps(["app.example.com"], full_authed, identities=["low-user"]) == [], \
         recon_depth_gaps(["app.example.com"], full_authed, identities=["low-user"])
