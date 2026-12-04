@@ -115,6 +115,9 @@ SEVERITY_PILL_DIVIDER = {
 INK = "#2f3440"            # body text
 STRONG = "#111111"         # headings / strong emphasis
 MUTED = "#8e94a1"          # secondary / captions / metadata
+# Running-header text: matched to the reference's header — the body sans at 6.8pt in near-black STRONG
+# (firm name + document title), with the classification token alone in accent red.
+HEADER_FS = 6.8
 HAIRLINE = "#dee1e5"       # dashed sub-rules, faint separators
 TABLE_BORDER = "#ced1d8"   # table gridlines
 TABLE_HEADER_FILL = "#f4f7fa"  # table header band
@@ -2555,10 +2558,10 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     # number + title itself is re-coloured darker inline via a <font> span, so the dotted leader reads lighter
     # than the entry text (as in the reference). dotsMinLevel=0 draws a dotted leader on BOTH levels.
     TOC_LEADER = colors.HexColor("#6b7280")   # dotted leader + page-number colour (muted slate)
-    toc_lvl0 = ParagraphStyle("TOCLvl0", fontName=MED_F, fontSize=10.5, leading=20, textColor=TOC_LEADER,
-                              leftIndent=24, firstLineIndent=-24, spaceBefore=7)
-    toc_lvl1 = ParagraphStyle("TOCLvl1", fontName=BODY_F, fontSize=10, leading=18.5, textColor=TOC_LEADER,
-                              leftIndent=56, firstLineIndent=-32, spaceBefore=2)
+    toc_lvl0 = ParagraphStyle("TOCLvl0", fontName=MED_F, fontSize=10.5, leading=13, textColor=TOC_LEADER,
+                              leftIndent=24, firstLineIndent=-24, spaceBefore=8, spaceAfter=0)
+    toc_lvl1 = ParagraphStyle("TOCLvl1", fontName=BODY_F, fontSize=10, leading=13, textColor=TOC_LEADER,
+                              leftIndent=56, firstLineIndent=-32, spaceBefore=0, spaceAfter=0)
     find_st = ParagraphStyle("FindHead", fontName=HEAD_F, fontSize=10.5, leading=14, textColor=accent)
 
     def esc(t):
@@ -2660,16 +2663,16 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     def decorate(canvas, doc):
         canvas.saveState()
         hy = H - 14 * mm
-        canvas.setFont(BODY_F, 8)
-        canvas.setFillColor(muted)
-        canvas.drawString(CX, hy, _trunc(brand.firm_name, BODY_F, 8, CONTENT_W * 0.42))
+        canvas.setFont(BODY_F, HEADER_FS)
+        canvas.setFillColor(strong)
+        canvas.drawString(CX, hy, _trunc(brand.firm_name, BODY_F, HEADER_FS, CONTENT_W * 0.42))
         conf = "Confidential"
-        cw = stringWidth(conf, BODY_F, 8)
+        cw = stringWidth(conf, BODY_F, HEADER_FS)
         sep = "   |   "
-        title_r = _trunc(model.title, BODY_F, 8, CONTENT_W * 0.5) + sep
+        title_r = _trunc(model.title, BODY_F, HEADER_FS, CONTENT_W * 0.5) + sep
         canvas.setFillColor(accent)
         canvas.drawRightString(CR, hy, conf)
-        canvas.setFillColor(muted)
+        canvas.setFillColor(strong)
         canvas.drawRightString(CR - cw, hy, title_r)
         canvas.setStrokeColor(hair)
         canvas.setLineWidth(0.5)
@@ -3235,16 +3238,16 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         canvas.saveState()
         if doc.page > 1:
             hy = H - 14 * mm
-            canvas.setFont(BODY_F, 8)
-            canvas.setFillColor(muted)
-            canvas.drawString(CX, hy, _trunc(brand.firm_name, BODY_F, 8, CONTENT_W * 0.42))
+            canvas.setFont(BODY_F, HEADER_FS)
+            canvas.setFillColor(strong)
+            canvas.drawString(CX, hy, _trunc(brand.firm_name, BODY_F, HEADER_FS, CONTENT_W * 0.42))
             conf = "Confidential"
-            cw = stringWidth(conf, BODY_F, 8)
+            cw = stringWidth(conf, BODY_F, HEADER_FS)
             sep = "   |   "
-            title_r = _trunc(model.title or spec.title, BODY_F, 8, CONTENT_W * 0.5) + sep
+            title_r = _trunc(model.title or spec.title, BODY_F, HEADER_FS, CONTENT_W * 0.5) + sep
             canvas.setFillColor(accent)
             canvas.drawRightString(CR, hy, conf)
-            canvas.setFillColor(muted)
+            canvas.setFillColor(strong)
             canvas.drawRightString(CR - cw, hy, title_r)
             canvas.setStrokeColor(hair)
             canvas.setLineWidth(0.5)
