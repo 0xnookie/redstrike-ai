@@ -672,5 +672,66 @@ class Cli(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
 
 
+BUNDLED_LOGO = str(rr._REPO_ROOT / "assets" / "redstrike-app-logo.png")
+
+
+class InlineCodePill(unittest.TestCase):
+    """Inline `code` in prose renders as a light-grey pill (PDF backColor / HTML bg / DOCX shading)."""
+
+    def test_html_inline_code_is_a_grey_pill(self):
+        doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
+        self.assertIn("<code>", doc)
+        self.assertIn("#edf0f2", doc)            # the inline-code pill fill in the CSS
+
+    def test_docx_inline_code_is_shaded(self):
+        data = rr.render_docx_bytes(rr.parse_markdown_report(META_FINDING), rr.BrandConfig())
+        dx = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
+        minidom.parseString(dx)
+        self.assertIn('w:fill="EDF0F2"', dx)     # inline-code run shading
+
+
+class LogoBranding(unittest.TestCase):
+    """The logo mark is CONFIG-driven (brand-neutral): embedded only when brand.logo_image resolves,
+    else every path degrades to the text wordmark."""
+
+    def test_logo_image_is_a_brand_field(self):
+        self.assertEqual(rr.BrandConfig().logo_image, "")          # neutral default: no hard-coded logo
+        self.assertEqual(rr.BrandConfig.from_dict({"logo_image": "x.png"}).logo_image, "x.png")
+
+    def test_resolve_logo_image(self):
+        self.assertIsNone(rr._resolve_logo_image(""))
+        self.assertIsNone(rr._resolve_logo_image("does/not/exist.png"))
+        p = rr._resolve_logo_image("assets/redstrike-app-logo.png")  # repo-relative -> repo root
+        self.assertIsNotNone(p)
+        self.assertTrue(pathlib.Path(p).is_file())
+
+    def test_data_uri_empty_without_logo(self):
+        self.assertEqual(rr._logo_data_uri(rr.BrandConfig()), "")
+
+    def test_html_embeds_logo_when_configured(self):
+        doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig(logo_image=BUNDLED_LOGO))
+        self.assertIn("data:image/png;base64,", doc)
+        self.assertIn('class="cover-mark"><img', doc)
+
+    def test_html_falls_back_to_text_mark_without_logo(self):
+        doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
+        self.assertIn('<span class="cover-mark"></span>', doc)     # empty tile, no <img>
+        self.assertNotIn("data:image/png;base64,", doc)
+
+    def test_docx_embeds_logo_media_part(self):
+        data = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), rr.BrandConfig(logo_image=BUNDLED_LOGO))
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        self.assertIsNone(zf.testzip())
+        self.assertIn("word/media/logo.png", set(zf.namelist()))
+        dx = zf.read("word/document.xml").decode("utf-8")
+        minidom.parseString(dx)                                    # well-formed even with the drawing
+        self.assertIn('r:embed="rId3"', dx)
+        self.assertIn("media/logo.png", zf.read("word/_rels/document.xml.rels").decode("utf-8"))
+
+    def test_docx_without_logo_has_no_media(self):
+        data = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
+        self.assertNotIn("word/media/logo.png", set(zipfile.ZipFile(io.BytesIO(data)).namelist()))
+
+
 if __name__ == "__main__":
     unittest.main()

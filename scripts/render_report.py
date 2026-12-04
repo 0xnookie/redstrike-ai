@@ -109,6 +109,8 @@ HAIRLINE = "#dee1e5"       # dashed sub-rules, faint separators
 TABLE_BORDER = "#ced1d8"   # table gridlines
 TABLE_HEADER_FILL = "#f4f7fa"  # table header band
 SOFT = "#f6f7f9"           # code / inset background
+INLINE_CODE_BG = "#edf0f2"  # inline `code` pill fill -- a light cool grey behind mono spans in prose
+INLINE_CODE_FG = "#2f3440"  # inline `code` text colour (dark ink, legible on the pale pill)
 COVER_BG = "#0b0d10"       # near-black full-bleed cover panel
 COVER_GLOW = "#be1e1e"     # the deep-red glow rising from the cover's bottom-centre
 
@@ -215,6 +217,62 @@ def _register_inter_reportlab():
 
 
 # --------------------------------------------------------------------------------------------------
+# Logo image -- the configurable brand MARK. Brand-NEUTRAL: the renderer embeds a logo ONLY when the
+# brand config names one (BrandConfig.logo_image); nothing is hard-coded. The mark is rendered as a small
+# rounded-square tile (PDF canvas / HTML <img> / DOCX inline image) beside the `logo_text` wordmark, and
+# every path degrades to the text wordmark when no image resolves. A relative path is resolved against the
+# current working dir and the repository root, so an engagement brand.json can point at `assets/<logo>.png`.
+# --------------------------------------------------------------------------------------------------
+_REPO_ROOT = Path(__file__).resolve().parent.parent   # scripts/ -> repo root
+
+
+def _resolve_logo_image(path_str):
+    """Resolve a brand logo image path to an existing file, or None. Only a path the brand config supplies
+    is used (brand-neutral); relative paths are tried against the CWD then the repo root. Never raises --
+    returns None when nothing resolves, so the caller falls back to the text wordmark."""
+    if not path_str:
+        return None
+    try:
+        p = Path(path_str)
+    except (TypeError, ValueError):  # pragma: no cover - defensive
+        return None
+    cands = [p] if p.is_absolute() else [Path.cwd() / p, _REPO_ROOT / p]
+    for c in cands:
+        try:
+            if c.is_file():
+                return c
+        except OSError:  # pragma: no cover - defensive
+            continue
+    return None
+
+
+def _logo_image_bytes(brand: "BrandConfig"):
+    """(raw_bytes, ext) for the brand's raster logo mark, or (None, None). Only png/jpg/gif are embeddable
+    (a vector SVG is skipped -> text wordmark). Never raises."""
+    f = _resolve_logo_image(getattr(brand, "logo_image", "") or "")
+    if not f:
+        return None, None
+    ext = f.suffix.lower().lstrip(".")
+    if ext == "jpeg":
+        ext = "jpg"
+    if ext not in ("png", "jpg", "gif"):
+        return None, None
+    try:
+        return f.read_bytes(), ext
+    except OSError:  # pragma: no cover - defensive
+        return None, None
+
+
+def _logo_data_uri(brand: "BrandConfig") -> str:
+    """base64 `data:` URI for the brand logo image (offline / self-contained HTML), or '' when none."""
+    raw, ext = _logo_image_bytes(brand)
+    if not raw:
+        return ""
+    mime = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif"}.get(ext, "image/png")
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+# --------------------------------------------------------------------------------------------------
 # Document-suite registry -- one layout profile per professional document type. The markdown stays the
 # SOURCE OF TRUTH; a spec only selects packaging (layout, output stem, where to find the source markdown).
 # --------------------------------------------------------------------------------------------------
@@ -291,6 +349,7 @@ class BrandConfig:
     firm_name: str = "<SECURITY FIRM>"
     firm_tagline: str = "Offensive Security Assessment"
     logo_text: str = "[ LOGO ]"
+    logo_image: str = ""        # optional path to a square logo mark (PNG/JPG); overrides logo_text
     letterhead: str = "<LETTERHEAD -- configure firm name, address, contact>"
     primary_color: str = "#111111"
     accent_color: str = "#ed2626"
@@ -1064,12 +1123,21 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
 
     css = _inter_font_face_css() + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK)
     short_conf = "Confidential"
+    data_uri = _logo_data_uri(brand)
+    if data_uri:
+        cover_mark = f'<span class="cover-mark"><img src="{data_uri}" alt=""></span>'
+        foot_mark = f'<span class="foot-mark"><img src="{data_uri}" alt=""></span>'
+    else:
+        cover_mark = '<span class="cover-mark"></span>'
+        foot_mark = '<span class="foot-mark"></span>'
     return _HTML_SHELL.format(
         css=css,
         title=_html.escape(model.title),
         firm=_html.escape(brand.firm_name),
         subtitle=_html.escape(brand.firm_tagline),
         logo=_html.escape(brand.logo_text),
+        cover_mark=cover_mark,
+        foot_mark=foot_mark,
         classification=_html.escape(brand.confidentiality),
         short_conf=_html.escape(short_conf),
         date=_html.escape(_long_date(now)),
@@ -1101,7 +1169,7 @@ h4 {{ font-size: 0.96em; margin: 1.1em 0 0.4em; color: var(--strong); }}
 .sec-num {{ color: var(--strong); font-weight: 600; }}
 strong {{ font-weight: 600; color: var(--strong); }}
 code {{ font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
-    background: var(--soft); border: 1px solid var(--hair); padding: 1px 5px; border-radius: 4px; font-size: 0.85em; }}
+    background: #edf0f2; border: 1px solid #e4e7eb; color: #2f3440; padding: 1px 5px; border-radius: 5px; font-size: 0.85em; }}
 pre {{ background: var(--soft); border: 1px solid var(--hair); border-radius: 7px;
     padding: 12px 14px; overflow-x: auto; line-height: 1.5; }}
 pre code {{ background: none; border: 0; padding: 0; font-size: 0.84em; }}
@@ -1180,8 +1248,14 @@ blockquote p {{ margin: 0; }}
 .cover-top {{ background: #fff; padding: 20px 0; text-align: center; }}
 .cover-brand {{ display: inline-flex; align-items: center; gap: 11px; font-weight: 700;
     font-size: 1.35em; color: #111; letter-spacing: -.01em; }}
-.cover-mark {{ width: 26px; height: 26px; border-radius: 7px; background: var(--accent); display: inline-block;
-    box-shadow: 0 1px 4px rgba(190,30,30,.4); }}
+.cover-mark {{ width: 28px; height: 28px; border-radius: 7px; background: var(--accent); display: inline-flex;
+    overflow: hidden; align-items: center; justify-content: center;
+    box-shadow: 0 1px 4px rgba(0,0,0,.25); }}
+.cover-mark img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+.cover-foot .foot-brand {{ display: inline-flex; align-items: center; gap: 8px; }}
+.cover-foot .foot-mark {{ width: 15px; height: 15px; border-radius: 4px; background: var(--accent);
+    overflow: hidden; display: inline-flex; }}
+.cover-foot .foot-mark img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
 .cover-main {{ position: relative; flex: 1; padding: 70px 56px 56px; }}
 .cover-grid {{ position: absolute; inset: 0;
     background-image: linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px),
@@ -1241,7 +1315,7 @@ _HTML_SHELL = """<!doctype html>
 <div class="run rf-l">{firm}</div>
 <!-- DARK COVER -->
 <section class="cover">
-  <div class="cover-top"><span class="cover-brand"><span class="cover-mark"></span>{firm}</span></div>
+  <div class="cover-top"><span class="cover-brand">{cover_mark}{firm}</span></div>
   <div class="cover-main">
     <div class="cover-grid"></div>
     <div class="cover-glow"></div>
@@ -1254,7 +1328,7 @@ _HTML_SHELL = """<!doctype html>
     </div>
     <div class="cover-badge">{classification}</div>
   </div>
-  <div class="cover-foot"><span>&#169; {firm}</span><span>{short_conf}</span></div>
+  <div class="cover-foot"><span class="foot-brand">{foot_mark}&#169; {firm}</span><span>{short_conf}</span></div>
 </section>
 <div class="content">
   {doc_control}
@@ -1304,12 +1378,18 @@ def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now
     now = now or _utc_now()
     spec = spec or DOC_SPECS["attestation"]
     css = _inter_font_face_css() + _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
+    data_uri = _logo_data_uri(brand)
+    if data_uri:
+        logo_html = (f'<div class="logo"><span class="mark"><img src="{data_uri}" alt=""></span>'
+                     f'{_html.escape(brand.logo_text)}</div>')
+    else:
+        logo_html = f'<div class="logo text-only">{_html.escape(brand.logo_text)}</div>'
     return _LETTER_SHELL.format(
         css=css,
         title=_html.escape(model.title or spec.title),
         firm=_html.escape(brand.firm_name),
         tagline=_html.escape(brand.firm_tagline),
-        logo=_html.escape(brand.logo_text),
+        logo=logo_html,
         letterhead=_html.escape(brand.letterhead),
         classification=_html.escape(brand.confidentiality),
         footer_note=_html.escape(brand.footer_note),
@@ -1333,7 +1413,7 @@ a {{ color: var(--accent); text-decoration: none; }}
 p {{ margin: 11px 0; }}
 strong {{ font-weight: 600; }}
 code {{ font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
-    background: var(--soft); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; font-size: 0.86em; }}
+    background: #edf0f2; border: 1px solid #e4e7eb; color: #2f3440; padding: 1px 5px; border-radius: 5px; font-size: 0.86em; }}
 table {{ border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.92em; }}
 th, td {{ border: 1px solid var(--line); padding: 8px 11px; text-align: left; vertical-align: top; }}
 thead th {{ background: var(--soft); color: var(--primary); font-weight: 600; }}
@@ -1341,8 +1421,13 @@ blockquote {{ margin: 12px 0; padding: 10px 16px; border-left: 3px solid var(--a
     background: var(--soft); color: var(--muted); border-radius: 0 6px 6px 0; }}
 .letterhead {{ display: flex; justify-content: space-between; align-items: center;
     border-bottom: 2px solid var(--accent); padding-bottom: 14px; }}
-.letterhead .logo {{ display: inline-block; border: 1px dashed var(--muted); color: var(--muted);
-    padding: 9px 15px; font-weight: 700; letter-spacing: .12em; border-radius: 6px; font-size: .88em; }}
+.letterhead .logo {{ display: inline-flex; align-items: center; gap: 10px; font-weight: 700;
+    color: var(--primary); letter-spacing: -.01em; font-size: 1.05em; }}
+.letterhead .logo .mark {{ width: 30px; height: 30px; border-radius: 7px; overflow: hidden;
+    background: var(--accent); display: inline-flex; align-items: center; justify-content: center; }}
+.letterhead .logo .mark img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+.letterhead .logo.text-only {{ border: 1px dashed var(--muted); color: var(--muted);
+    padding: 9px 15px; letter-spacing: .12em; border-radius: 6px; font-size: .88em; }}
 .letterhead .firm {{ text-align: right; }}
 .letterhead .firm .name {{ font-size: 1.2em; font-weight: 700; color: var(--primary); letter-spacing: -.01em; }}
 .letterhead .firm .tag {{ color: var(--muted); font-size: 0.86em; margin-top: 2px; }}
@@ -1379,7 +1464,7 @@ _LETTER_SHELL = """<!doctype html>
 <div class="page">
   <div class="page-footer">{firm} &middot; {classification} &middot; {footer_note}</div>
   <div class="letterhead">
-    <div class="logo">{logo}</div>
+    {logo}
     <div class="firm">
       <div class="name">{firm}</div>
       <div class="tag">{tagline}</div>
@@ -1406,6 +1491,28 @@ _LETTER_SHELL = """<!doctype html>
 # --------------------------------------------------------------------------------------------------
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_DOCX_LOGO_RID = "rId3"      # relationship id for the (optional) inline brand-logo image
+
+
+def _docx_image_run(rel_id: str, size_pt: float) -> str:
+    """An inline brand-logo image run (a square, rounded-corner picture) sized `size_pt` points, referencing
+    the image relationship `rel_id`. Namespaces are declared on the drawing (wp/a/pic); r: is on the root."""
+    emu = int(round(size_pt * 12700))
+    return (
+        '<w:r><w:drawing>'
+        '<wp:inline distT="0" distB="0" distL="0" distR="0" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+        f'<wp:extent cx="{emu}" cy="{emu}"/>'
+        '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        '<wp:docPr id="1" name="Logo"/>'
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:nvPicPr><pic:cNvPr id="1" name="logo"/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<pic:blipFill><a:blip r:embed="{rel_id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{emu}" cy="{emu}"/></a:xfrm>'
+        '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 16000"/></a:avLst></a:prstGeom>'
+        '</pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
 
 
 def _wt(text: str) -> str:
@@ -1413,7 +1520,8 @@ def _wt(text: str) -> str:
     return f'<w:r><w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>'
 
 
-def _run(text: str, bold: bool = False, mono: bool = False, color: str | None = None) -> str:
+def _run(text: str, bold: bool = False, mono: bool = False, color: str | None = None,
+         shade: str | None = None) -> str:
     rpr = []
     if bold:
         rpr.append("<w:b/>")
@@ -1421,6 +1529,8 @@ def _run(text: str, bold: bool = False, mono: bool = False, color: str | None = 
         rpr.append('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>')
     if color:
         rpr.append(f'<w:color w:val="{color.lstrip("#")}"/>')
+    if shade:  # inline highlight (e.g. the light-grey inline-code pill)
+        rpr.append(f'<w:shd w:val="clear" w:color="auto" w:fill="{shade.lstrip("#").upper()}"/>')
     rpr_xml = f"<w:rPr>{''.join(rpr)}</w:rPr>" if rpr else ""
     return f'<w:r>{rpr_xml}<w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>'
 
@@ -1432,7 +1542,7 @@ def _inline_runs_docx(text: str) -> str:
         if kind == "bold":
             out.append(_run(payload, bold=True))
         elif kind == "code":
-            out.append(_run(payload, mono=True))
+            out.append(_run(payload, mono=True, color=INLINE_CODE_FG, shade=INLINE_CODE_BG))
         elif kind == "link":
             out.append(_run(f"{payload} ({href})"))
         else:
@@ -1605,11 +1715,15 @@ def _docx_finding_body(sec: "Section") -> str:
     return "".join(out)
 
 
-def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str) -> str:
+def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str,
+                            logo_rid: str | None = None) -> str:
     toc = build_toc(model, brand.toc_max_depth)
     parts = []
     # --- cover ---
-    parts.append(_text_para(brand.logo_text, jc="center"))
+    if logo_rid:
+        parts.append(_para(_docx_image_run(logo_rid, 46), jc="center"))
+    else:
+        parts.append(_text_para(brand.logo_text, jc="center"))
     parts.append(_text_para(brand.firm_name, style="Title", jc="center"))
     parts.append(_text_para(brand.firm_tagline, jc="center"))
     parts.append(_text_para(brand.letterhead, jc="center"))
@@ -1689,15 +1803,18 @@ def _docx_document(parts: list) -> str:
 
 
 def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str,
-                                   spec: "DocSpec | None" = None) -> str:
+                                   spec: "DocSpec | None" = None, logo_rid: str | None = None) -> str:
     """The attestation/letter layout as WordprocessingML: letterhead + date + addressee + body (preamble +
     any flat sections) + a signature block. No cover, no ToC, no section numbering."""
     spec = spec or DOC_SPECS["attestation"]
     parts = []
     # --- letterhead ---
+    if logo_rid:
+        parts.append(_para(_docx_image_run(logo_rid, 34)))
     parts.append(_para(_run(brand.firm_name, bold=True, color=brand.primary_color)))
     parts.append(_text_para(brand.firm_tagline))
-    parts.append(_text_para(brand.logo_text))
+    if not logo_rid:
+        parts.append(_text_para(brand.logo_text))
     parts.append(_text_para(brand.letterhead))
     # --- date (right) + addressee + classification + title ---
     parts.append(_text_para(_date_only(now), jc="right"))
@@ -1782,16 +1899,33 @@ _DOCX_DOC_RELS = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </Relationships>'''
 
 
-def _docx_package(document_xml: str) -> bytes:
-    """Zip the fixed WordprocessingML parts around one document.xml body (shared by every doc type)."""
+def _docx_package(document_xml: str, logo=None) -> bytes:
+    """Zip the fixed WordprocessingML parts around one document.xml body (shared by every doc type). When
+    `logo` is a (bytes, ext) tuple, the raster logo is added as word/media/logo.<ext> with its content-type
+    default + image relationship, so an inline image run referencing _DOCX_LOGO_RID resolves."""
+    cts, doc_rels = _DOCX_CONTENT_TYPES, _DOCX_DOC_RELS
+    if logo:
+        raw, ext = logo
+        mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+        cts = cts.replace(
+            '<Default Extension="xml" ContentType="application/xml"/>',
+            '<Default Extension="xml" ContentType="application/xml"/>\n'
+            f'  <Default Extension="{ext}" ContentType="{mime}"/>')
+        doc_rels = doc_rels.replace(
+            '</Relationships>',
+            f'  <Relationship Id="{_DOCX_LOGO_RID}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+            f'Target="media/logo.{ext}"/>\n</Relationships>')
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", _DOCX_CONTENT_TYPES)
+        z.writestr("[Content_Types].xml", cts)
         z.writestr("_rels/.rels", _DOCX_ROOT_RELS)
         z.writestr("word/document.xml", document_xml)
-        z.writestr("word/_rels/document.xml.rels", _DOCX_DOC_RELS)
+        z.writestr("word/_rels/document.xml.rels", doc_rels)
         z.writestr("word/styles.xml", _DOCX_STYLES)
         z.writestr("word/footer1.xml", _DOCX_FOOTER)
+        if logo:
+            z.writestr(f"word/media/logo.{logo[1]}", logo[0])
     return buf.getvalue()
 
 
@@ -1799,7 +1933,10 @@ def render_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now:
     """Build a minimal, valid WordprocessingML .docx (zip of XML parts) entirely with the stdlib."""
     brand = brand or BrandConfig()
     now = now or _utc_now()
-    return _docx_package(build_docx_document_xml(model, brand, now))
+    raw, ext = _logo_image_bytes(brand)
+    logo = (raw, ext) if raw else None
+    rid = _DOCX_LOGO_RID if logo else None
+    return _docx_package(build_docx_document_xml(model, brand, now, logo_rid=rid), logo=logo)
 
 
 def render_letter_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None,
@@ -1807,7 +1944,10 @@ def render_letter_docx_bytes(model: ReportModel, brand: BrandConfig | None = Non
     """Build the attestation/letter .docx (pure stdlib) -- same package, the letter document body."""
     brand = brand or BrandConfig()
     now = now or _utc_now()
-    return _docx_package(build_letter_docx_document_xml(model, brand, now, spec))
+    raw, ext = _logo_image_bytes(brand)
+    logo = (raw, ext) if raw else None
+    rid = _DOCX_LOGO_RID if logo else None
+    return _docx_package(build_letter_docx_document_xml(model, brand, now, spec, logo_rid=rid), logo=logo)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1888,6 +2028,17 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         BODY_F, BOLD_F, HEAD_F, _ITAL_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Helvetica-Oblique"
     MONO_F = "Courier"
 
+    # Brand logo mark (optional, from the config): embed it as a rounded-square tile; else fall back to a
+    # solid accent tile. Resolved once here; drawn on the cover's white strip and the running footer.
+    logo_reader = None
+    _logo_path = _resolve_logo_image(getattr(brand, "logo_image", "") or "")
+    if _logo_path:
+        try:
+            from reportlab.lib.utils import ImageReader
+            logo_reader = ImageReader(str(_logo_path))
+        except Exception:
+            logo_reader = None
+
     accent = colors.HexColor(brand.accent_color)
     ink = colors.HexColor(INK)
     strong = colors.HexColor(STRONG)
@@ -1901,15 +2052,16 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     LM = RM = 16 * mm
     CONTENT_W = W - LM - RM
 
-    body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9, leading=13.6, textColor=ink, spaceAfter=5)
+    # Body = 9pt / 13.5 leading (leading ~1.5, matching the sample's clean, airy-but-tight rhythm).
+    body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9, leading=13.5, textColor=ink, spaceAfter=6)
     bodym = ParagraphStyle("BodyMuted", parent=body, textColor=muted)
     lead = ParagraphStyle("Lead", parent=body, textColor=muted, spaceBefore=2, spaceAfter=10)
     kvkey = ParagraphStyle("KvKey", parent=body, fontName=HEAD_F, textColor=strong)
     thcell = ParagraphStyle("ThCell", parent=body, fontName=HEAD_F, textColor=strong)
-    h2 = ParagraphStyle("H2", fontName=HEAD_F, fontSize=16, leading=20, textColor=strong,
+    h2 = ParagraphStyle("H2", fontName=HEAD_F, fontSize=15, leading=19, textColor=strong,
                         spaceBefore=2, spaceAfter=2)
-    h3 = ParagraphStyle("H3", fontName=HEAD_F, fontSize=11.5, leading=15, textColor=strong,
-                        spaceBefore=12, spaceAfter=2)
+    h3 = ParagraphStyle("H3", fontName=HEAD_F, fontSize=10.5, leading=14, textColor=strong,
+                        spaceBefore=13, spaceAfter=2)
     code = ParagraphStyle("Code", fontName=MONO_F, fontSize=8, leading=11.5, textColor=ink,
                           backColor=soft, borderColor=hair, borderWidth=0.5, borderPadding=6,
                           spaceBefore=3, spaceAfter=6)
@@ -1922,7 +2074,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                                textColor=colors.HexColor("#7d8590"))
     toc_st = ParagraphStyle("Toc", fontName=BODY_F, fontSize=9.5, leading=17, textColor=strong)
     toc_st3 = ParagraphStyle("Toc3", parent=toc_st, textColor=ink)
-    find_st = ParagraphStyle("FindHead", fontName=HEAD_F, fontSize=11.5, leading=15, textColor=accent)
+    find_st = ParagraphStyle("FindHead", fontName=HEAD_F, fontSize=10.5, leading=14, textColor=accent)
 
     def esc(t):
         return (t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -1933,7 +2085,11 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             if kind == "bold":
                 out.append(f"<b>{esc(payload)}</b>")
             elif kind == "code":
-                out.append(f'<font face="{MONO_F}">{esc(payload)}</font>')
+                # inline code -> a light-grey rounded PILL: a mono span on a backColor highlight, padded
+                # with a thin space each side so the fill reads as a pill, not a tight box. (reportlab's
+                # `backColor` paints the inline highlight; block/fenced code stays the dark terminal.)
+                out.append(f'<font face="{MONO_F}" size="8.3" color="{INLINE_CODE_FG}" '
+                           f'backColor="{INLINE_CODE_BG}"> {esc(payload)} </font>')
             elif kind == "link":
                 out.append(f'<link href="{esc(href)}" color="{brand.accent_color}">{esc(payload)}</link>')
             else:
@@ -1961,6 +2117,25 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             text = text[:-1]
         return (text.rstrip() + ell) if text else ell
 
+    def draw_logo_tile(canvas, x, y, size):
+        """Draw the brand mark as a rounded-square tile at bottom-left (x, y), size x size. Uses the
+        configured logo image clipped to the rounded square; falls back to a solid accent tile."""
+        radius = size * 0.22
+        if logo_reader is not None:
+            canvas.saveState()
+            path = canvas.beginPath()
+            path.roundRect(x, y, size, size, radius)
+            canvas.clipPath(path, stroke=0, fill=0)
+            try:
+                canvas.drawImage(logo_reader, x, y, size, size, mask="auto", preserveAspectRatio=True)
+            except Exception:  # pragma: no cover - defensive against a bad image
+                canvas.setFillColor(accent)
+                canvas.roundRect(x, y, size, size, radius, stroke=0, fill=1)
+            canvas.restoreState()
+        else:
+            canvas.setFillColor(accent)
+            canvas.roundRect(x, y, size, size, radius, stroke=0, fill=1)
+
     # ------------------------------------------------------------------ cover (page 1, canvas-painted)
     def draw_cover(canvas, doc):
         canvas.saveState()
@@ -1980,20 +2155,19 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         while y <= H:
             canvas.line(0, y, W, y)
             y += step
-        # white top strip with the centred brand (generic red mark + firm name)
+        # white top strip with the centred brand (logo mark + firm wordmark)
         strip_h = 74
         canvas.setFillColor(colors.white)
         canvas.rect(0, H - strip_h, W, strip_h, stroke=0, fill=1)
-        bx_sz, gap = 21, 11
-        canvas.setFont(HEAD_F, 15)
+        bx_sz, gap = 26, 12
+        canvas.setFont(HEAD_F, 16)
         firm = brand.firm_name
-        tw = stringWidth(firm, HEAD_F, 15)
+        tw = stringWidth(firm, HEAD_F, 16)
         sx = (W - (bx_sz + gap + tw)) / 2.0
         cy = H - strip_h / 2.0
-        canvas.setFillColor(accent)
-        canvas.roundRect(sx, cy - bx_sz / 2.0, bx_sz, bx_sz, 6, stroke=0, fill=1)
+        draw_logo_tile(canvas, sx, cy - bx_sz / 2.0, bx_sz)
         canvas.setFillColor(strong)
-        canvas.drawString(sx + bx_sz + gap, cy - 5.3, firm)
+        canvas.drawString(sx + bx_sz + gap, cy - 5.7, firm)
         # white footer strip: copyright left, classification right
         foot_h = 46
         canvas.setFillColor(colors.white)
@@ -2032,22 +2206,27 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         ty -= 17
         canvas.setFillColor(colors.Color(1, 1, 1, alpha=0.8))
         canvas.drawString(tx, ty, _long_date(now))
-        # dashed red CONFIDENTIAL badge, lower-centre, letter-spaced
+        # dashed CONFIDENTIAL badge, lower-centre, letter-spaced. A BRIGHTENED accent red keeps the text +
+        # dashed border clearly legible over the dark-red cover glow (a plain accent reads too faint here);
+        # placed above the brightest part of the glow for contrast.
+        def _bright(c):  # lighten the accent toward white -> a soft coral that reads over the dark glow
+            return c + (1.0 - c) * 0.52
+        badge_col = colors.Color(_bright(accent.red), _bright(accent.green), _bright(accent.blue))
         badge = brand.confidentiality.upper()
         bsize, track = 8.5, 2.2
         canvas.setFont(HEAD_F, bsize)
         bw = stringWidth(badge, HEAD_F, bsize) + track * max(len(badge) - 1, 0)
         pad_x, box_h = 24, 28
-        by = 150
+        by = 186
         bx = (W - (bw + 2 * pad_x)) / 2.0
-        canvas.setStrokeColor(accent)
-        canvas.setLineWidth(1)
+        canvas.setStrokeColor(badge_col)
+        canvas.setLineWidth(1.1)
         canvas.setDash(3, 3)
         canvas.roundRect(bx, by, bw + 2 * pad_x, box_h, 4, stroke=1, fill=0)
         canvas.setDash()
         to = canvas.beginText(bx + pad_x, by + (box_h - bsize) / 2.0 + 1)
         to.setFont(HEAD_F, bsize)
-        to.setFillColor(accent)
+        to.setFillColor(badge_col)
         to.setCharSpace(track)
         to.textOut(badge)
         canvas.drawText(to)
@@ -2071,13 +2250,12 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         canvas.setStrokeColor(hair)
         canvas.setLineWidth(0.5)
         canvas.line(LM, H - 15.6 * mm, W - RM, H - 15.6 * mm)
-        # footer: generic red mark + firm (left), page number (right)
+        # footer: brand logo mark + firm (left), page number (right)
         fy = 12 * mm
-        canvas.setFillColor(accent)
-        canvas.roundRect(LM, fy - 3.5, 11, 11, 3, stroke=0, fill=1)
+        draw_logo_tile(canvas, LM, fy - 3.8, 13)
         canvas.setFillColor(strong)
         canvas.setFont(HEAD_F, 9)
-        canvas.drawString(LM + 16, fy - 1.5, brand.firm_name)
+        canvas.drawString(LM + 18, fy - 1.5, brand.firm_name)
         canvas.setFillColor(muted)
         canvas.setFont(BODY_F, 8)
         canvas.drawRightString(W - RM, fy - 1.5, f"{max(doc.page - 1, 1):02d}")
@@ -2471,7 +2649,8 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
             if kind == "bold":
                 out.append(f"<b>{esc(payload)}</b>")
             elif kind == "code":
-                out.append(f'<font face="{MONO_F}">{esc(payload)}</font>')
+                out.append(f'<font face="{MONO_F}" size="8.3" color="{INLINE_CODE_FG}" '
+                           f'backColor="{INLINE_CODE_BG}"> {esc(payload)} </font>')
             elif kind == "link":
                 out.append(f'<link href="{esc(href)}" color="{brand.accent_color}">{esc(payload)}</link>')
             else:
@@ -2487,6 +2666,16 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         canvas.restoreState()
 
     flow = []
+    _logo_path = _resolve_logo_image(getattr(brand, "logo_image", "") or "")
+    if _logo_path:
+        try:
+            from reportlab.platypus import Image as _RLImage
+            _img = _RLImage(str(_logo_path), width=12 * mm, height=12 * mm)
+            _img.hAlign = "LEFT"
+            flow.append(_img)
+            flow.append(Spacer(1, 3 * mm))
+        except Exception:  # pragma: no cover - defensive against a bad image
+            pass
     flow.append(Paragraph(esc(brand.firm_name), firmst))
     flow.append(Paragraph(f'<font color="#5b6673">{esc(brand.firm_tagline)}</font>', body))
     flow.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceBefore=4, spaceAfter=6))
