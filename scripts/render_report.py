@@ -116,17 +116,22 @@ COVER_GLOW = "#be1e1e"     # the deep-red glow rising from the cover's bottom-ce
 
 
 # --------------------------------------------------------------------------------------------------
-# Fonts -- bundled Inter (SIL Open Font License). Inter is the report typeface across ALL THREE outputs,
-# and every path DEGRADES GRACEFULLY so there is no hard dependency:
-#   * HTML  -- @font-face with the bundled WOFF2 base64-inlined, so the print-ready HTML renders Inter
-#              OFFLINE / self-contained. If the files are absent, no @font-face is emitted and the CSS
-#              stack falls back to the platform UI sans.
-#   * PDF   -- reportlab registers the bundled Inter TTFs; if the TTFs (or reportlab) are absent it falls
-#              back to Helvetica. reportlab stays OPTIONAL-lazy -- never imported at module load.
-#   * DOCX  -- the stylesheet NAMES "Inter"; the reader supplies the glyphs (expected for a .docx).
-# A monospace (system mono in HTML/DOCX, Courier in the PDF) is kept for code + evidence blocks.
+# Fonts -- bundled Inter (body) + Source Code Pro (code), both SIL Open Font License. Inter is the report
+# typeface and Source Code Pro is the CODE / terminal-evidence monospace, across ALL THREE outputs, and
+# every path DEGRADES GRACEFULLY so there is no hard dependency:
+#   * HTML  -- @font-face with the bundled WOFF2 base64-inlined, so the print-ready HTML renders Inter +
+#              Source Code Pro OFFLINE / self-contained. If the files are absent, no @font-face is emitted
+#              and the CSS stacks fall back to the platform UI sans / platform monospace.
+#   * PDF   -- reportlab registers the bundled Inter + Source Code Pro TTFs; if the TTFs (or reportlab) are
+#              absent it falls back to Helvetica / Courier. reportlab stays OPTIONAL-lazy -- never imported
+#              at module load.
+#   * DOCX  -- the stylesheet NAMES "Inter" / "Source Code Pro"; the reader supplies the glyphs (expected
+#              for a .docx).
+# The monospace is a CLEAN Source Code Pro (not the clunky Courier typewriter) for code + evidence blocks,
+# with Courier/Consolas only as the last-ditch fallback when the bundle/reportlab is unavailable.
 # --------------------------------------------------------------------------------------------------
 _FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts" / "inter"
+_MONO_FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts" / "sourcecodepro"
 
 # logical face -> (ttf filename, woff2 filename, CSS weight, CSS style). Inter static instances.
 _INTER_FACES = (
@@ -136,11 +141,21 @@ _INTER_FACES = (
     ("bold",     "Inter-Bold.ttf",     "Inter-Bold.woff2",     "700", "normal"),
 )
 
-# CSS stacks: Inter first, then the platform UI sans / a monospace for code.
+# logical face -> (ttf filename, woff2 filename, CSS weight, CSS style). Source Code Pro static instances
+# (the clean code/terminal monospace). Regular for body code, Medium for a slightly heavier label.
+_SCP_FACES = (
+    ("regular", "SourceCodePro-Regular.ttf", "SourceCodePro-Regular.woff2", "400", "normal"),
+    ("medium",  "SourceCodePro-Medium.ttf",  "SourceCodePro-Medium.woff2",  "500", "normal"),
+)
+
+# CSS stacks: Inter first for body, Source Code Pro first for code, each over the platform fallbacks.
 _SANS_STACK = ('"Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", '
                'Helvetica, Arial, sans-serif')
-_MONO_STACK = ('"SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", '
-               '"Liberation Mono", "Courier New", monospace')
+_MONO_STACK = ('"Source Code Pro", "SFMono-Regular", "SF Mono", Menlo, Consolas, '
+               '"DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace')
+# DOCX names a single mono font (the reader supplies the glyphs). Source Code Pro when the reader has it;
+# Word's font substitution supplies a monospace otherwise.
+_DOCX_MONO_FONT = "Source Code Pro"
 
 
 def _font_file(name: str):
@@ -150,6 +165,25 @@ def _font_file(name: str):
     if p.is_file():
         return p
     for base in (Path.home() / ".fonts", Path("/usr/share/fonts/truetype/inter"),
+                 Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
+                 Path("/Library/Fonts"), Path.home() / "Library" / "Fonts",
+                 Path("C:/Windows/Fonts")):
+        try:
+            cand = base / name
+            if cand.is_file():
+                return cand
+        except (OSError, ValueError):  # pragma: no cover - defensive against odd path errors
+            continue
+    return None
+
+
+def _mono_font_file(name: str):
+    """Resolve a bundled Source Code Pro file: the committed assets dir first, then a few common system
+    font locations, so the renderer 'just works' off the bundle but can still pick up a system copy."""
+    p = _MONO_FONT_DIR / name
+    if p.is_file():
+        return p
+    for base in (Path.home() / ".fonts", Path("/usr/share/fonts/truetype/source-code-pro"),
                  Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
                  Path("/Library/Fonts"), Path.home() / "Library" / "Fonts",
                  Path("C:/Windows/Fonts")):
@@ -181,9 +215,34 @@ def _inter_font_face_css() -> str:
     return ("\n".join(rules) + "\n") if rules else ""
 
 
+def _mono_font_face_css() -> str:
+    """@font-face rules for the bundled Source Code Pro (the code / terminal-evidence monospace), WOFF2
+    base64-inlined so the print-ready HTML renders the clean mono OFFLINE / self-contained. Returns ''
+    when no bundled WOFF2 is found, so the mono CSS stack cleanly falls back to the platform monospace.
+    Never raises on a missing/unreadable file (wrapped per-face)."""
+    rules = []
+    for _face, _ttf, woff2, weight, style in _SCP_FACES:
+        f = _mono_font_file(woff2)
+        if not f:
+            continue
+        try:
+            b64 = base64.b64encode(f.read_bytes()).decode("ascii")
+        except OSError:  # pragma: no cover - defensive
+            continue
+        rules.append(
+            "@font-face{font-family:'Source Code Pro';font-style:%s;font-weight:%s;font-display:swap;"
+            "src:url(data:font/woff2;base64,%s) format('woff2');}" % (style, weight, b64))
+    return ("\n".join(rules) + "\n") if rules else ""
+
+
 def inter_available_for_html() -> bool:
     """True when at least the Inter regular WOFF2 is bundled (so the HTML will embed real Inter)."""
     return _font_file("Inter-Regular.woff2") is not None
+
+
+def mono_available_for_html() -> bool:
+    """True when at least the Source Code Pro regular WOFF2 is bundled (HTML embeds the real clean mono)."""
+    return _mono_font_file("SourceCodePro-Regular.woff2") is not None
 
 
 def _register_inter_reportlab():
@@ -212,6 +271,37 @@ def _register_inter_reportlab():
         semibold = ("Inter-SemiBold" if "Inter-SemiBold" in resolved else bold)
         registerFontFamily("Inter", normal="Inter", bold=bold, italic=italic, boldItalic=bold)
         return {"body": "Inter", "bold": bold, "italic": italic, "semibold": semibold}
+    except Exception:
+        return None
+
+
+def _register_scp_reportlab():
+    """Register the bundled Source Code Pro mono family with reportlab and return the font names to use
+    (regular / medium), or None to signal the Courier fallback -- so EVERY code rendering (inline pills,
+    the dark terminal panels, the CVSS-vector / mono table cells) gets the clean mono when it is bundled.
+    NEVER raises -- the PDF backend must degrade (to Courier), not fail, when the TTFs (or reportlab) are
+    missing."""
+    try:  # pragma: no cover - exercised only when reportlab is installed (not in CI)
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.pdfbase.pdfmetrics import registerFontFamily
+    except Exception:
+        return None
+    try:  # pragma: no cover - reportlab-only
+        faces = (("SourceCodePro", "SourceCodePro-Regular.ttf"),
+                 ("SourceCodePro-Medium", "SourceCodePro-Medium.ttf"))
+        resolved = set()
+        for name, fn in faces:
+            f = _mono_font_file(fn)
+            if f:
+                pdfmetrics.registerFont(TTFont(name, str(f)))
+                resolved.add(name)
+        if "SourceCodePro" not in resolved:
+            return None
+        medium = "SourceCodePro-Medium" if "SourceCodePro-Medium" in resolved else "SourceCodePro"
+        registerFontFamily("SourceCodePro", normal="SourceCodePro", bold=medium,
+                           italic="SourceCodePro", boldItalic=medium)
+        return {"mono": "SourceCodePro", "mono_medium": medium}
     except Exception:
         return None
 
@@ -1121,7 +1211,8 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
                 f'<section class="lvl{sec.level}{brk}" id="{sec.anchor}">'
                 f'<{tag} class="{hcls}">{heading}</{tag}>{inner}</section>')
 
-    css = _inter_font_face_css() + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK)
+    css = (_inter_font_face_css() + _mono_font_face_css()
+           + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK))
     short_conf = "Confidential"
     data_uri = _logo_data_uri(brand)
     if data_uri:
@@ -1168,7 +1259,7 @@ h4 {{ font-size: 0.96em; margin: 1.1em 0 0.4em; color: var(--strong); }}
 .rule-h3 {{ padding-bottom: 7px; border-bottom: 1px dashed var(--hair); }}
 .sec-num {{ color: var(--strong); font-weight: 600; }}
 strong {{ font-weight: 600; color: var(--strong); }}
-code {{ font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
+code {{ font-family: {mono};
     background: #edf0f2; border: 1px solid #e4e7eb; color: #2f3440; padding: 1px 5px; border-radius: 5px; font-size: 0.85em; }}
 pre {{ background: var(--soft); border: 1px solid var(--hair); border-radius: 7px;
     padding: 12px 14px; overflow-x: auto; line-height: 1.5; }}
@@ -1227,11 +1318,12 @@ blockquote p {{ margin: 0; }}
     padding-bottom: 6px; border-bottom: 1px dashed var(--hair); }}
 /* dark "command window" code block -- fenced/block code only; INLINE `code` stays a light pill */
 .codeblock {{ margin: 14px 0; border-radius: 9px; overflow: hidden; background: #0d1014; }}
-.codeblock .code-head {{ background: #23282f; color: #7d8590; padding: 7px 14px; font-size: 0.72em;
+.codeblock .code-head {{ background: #23282f; color: #7d8590; padding: 9px 20px; font-size: 0.72em;
     font-family: {mono}; letter-spacing: .03em; }}
 .codeblock pre.code-body {{ margin: 0; border: 0; border-radius: 0; background: #0d1014; color: #e6edf3;
-    padding: 13px 16px; font-size: 0.8em; line-height: 1.55; overflow-x: auto; }}
-.codeblock pre.code-body code {{ background: none; border: 0; padding: 0; color: #e6edf3; font-size: 1em; }}
+    font-family: {mono}; padding: 16px 20px; font-size: 0.8em; line-height: 1.6; overflow-x: auto; }}
+.codeblock pre.code-body code {{ background: none; border: 0; padding: 0; color: #e6edf3;
+    font-family: {mono}; font-size: 1em; }}
 .codeblock .cmd-prompt {{ color: #7ee787; font-weight: 600; }}
 /* toc */
 .toc ul {{ list-style: none; padding: 0; margin: 10px 0 0; }}
@@ -1377,7 +1469,8 @@ def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now
     brand = brand or BrandConfig()
     now = now or _utc_now()
     spec = spec or DOC_SPECS["attestation"]
-    css = _inter_font_face_css() + _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color)
+    css = (_inter_font_face_css() + _mono_font_face_css()
+           + _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color))
     data_uri = _logo_data_uri(brand)
     if data_uri:
         logo_html = (f'<div class="logo"><span class="mark"><img src="{data_uri}" alt=""></span>'
@@ -1412,7 +1505,7 @@ html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
 a {{ color: var(--accent); text-decoration: none; }}
 p {{ margin: 11px 0; }}
 strong {{ font-weight: 600; }}
-code {{ font-family: "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
+code {{ font-family: "Source Code Pro", "SFMono-Regular", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
     background: #edf0f2; border: 1px solid #e4e7eb; color: #2f3440; padding: 1px 5px; border-radius: 5px; font-size: 0.86em; }}
 table {{ border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.92em; }}
 th, td {{ border: 1px solid var(--line); padding: 8px 11px; text-align: left; vertical-align: top; }}
@@ -1526,7 +1619,8 @@ def _run(text: str, bold: bool = False, mono: bool = False, color: str | None = 
     if bold:
         rpr.append("<w:b/>")
     if mono:
-        rpr.append('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>')
+        rpr.append(f'<w:rFonts w:ascii="{_DOCX_MONO_FONT}" w:hAnsi="{_DOCX_MONO_FONT}" '
+                   f'w:cs="{_DOCX_MONO_FONT}"/>')
     if color:
         rpr.append(f'<w:color w:val="{color.lstrip("#")}"/>')
     if shade:  # inline highlight (e.g. the light-grey inline-code pill)
@@ -1624,7 +1718,8 @@ def _codedark_run(text: str, color: str) -> str:
     """A light mono run on the dark code panel (color is a 6-hex, no '#')."""
     if not text:
         return ""
-    return (f'<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>'
+    return (f'<w:r><w:rPr><w:rFonts w:ascii="{_DOCX_MONO_FONT}" w:hAnsi="{_DOCX_MONO_FONT}" '
+            f'w:cs="{_DOCX_MONO_FONT}"/>'
             f'<w:color w:val="{color}"/><w:sz w:val="18"/></w:rPr>'
             f'<w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>')
 
@@ -1836,7 +1931,7 @@ def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: 
 
 
 # The DOCX names "Inter" as the document font (the reader supplies the glyphs -- expected for a .docx).
-# A monospace (Consolas) is kept for code + evidence. Heading colours track the placeholder brand primary.
+# A clean monospace (Source Code Pro) is named for code + evidence. Heading colours track the brand primary.
 _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="{_W}">
   <w:docDefaults><w:rPrDefault><w:rPr>
@@ -1861,7 +1956,7 @@ _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <w:rPr><w:i/><w:color w:val="8E94A1"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="CodeBlock"><w:name w:val="Code Block"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F6F7F9"/><w:spacing w:after="0" w:line="252" w:lineRule="auto"/></w:pPr>
-    <w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="19"/></w:rPr></w:style>
+    <w:rPr><w:rFonts w:ascii="{_DOCX_MONO_FONT}" w:hAnsi="{_DOCX_MONO_FONT}" w:cs="{_DOCX_MONO_FONT}"/><w:sz w:val="19"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:after="40"/><w:ind w:left="454" w:hanging="227"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/>
@@ -2026,7 +2121,10 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         BODY_F, BOLD_F, HEAD_F, _ITAL_F = fonts["body"], fonts["bold"], fonts["semibold"], fonts["italic"]
     else:  # graceful fallback -- no bundled Inter / reportlab TTF support
         BODY_F, BOLD_F, HEAD_F, _ITAL_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Helvetica-Oblique"
-    MONO_F = "Courier"
+    # Clean monospace (Source Code Pro) for EVERY code rendering -- inline pills, the dark terminal panels,
+    # and the CVSS-vector / mono table cells -- degrading to Courier only when the bundle/reportlab is absent.
+    _mono_fonts = _register_scp_reportlab()
+    MONO_F = _mono_fonts["mono"] if _mono_fonts else "Courier"
 
     # Brand logo mark (optional, from the config): embed it as a rounded-square tile; else fall back to a
     # solid accent tile. Resolved once here; drawn on the cover's white strip and the running footer.
@@ -2380,20 +2478,22 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                 return f'{indent}<font color="#7ee787">$</font>{esc(rest)}'
             return esc(indent + rest)
         text = "\n".join(markup(l) for l in (blk.lines or [""]))
+        # Comfortable internal inset so the mono text never hugs the panel edges, matching the sample's
+        # airy terminals, plus vertical breathing room between the optional header bar and the body.
         cells, st = [], [
             ("ROUNDEDCORNERS", [9, 9, 9, 9]), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 14), ("RIGHTPADDING", (0, 0), (-1, -1), 14)]
+            ("LEFTPADDING", (0, 0), (-1, -1), 20), ("RIGHTPADDING", (0, 0), (-1, -1), 20)]
         if blk.lang:
             cells.append([Paragraph(esc(blk.lang), code_head)])
             cells.append([XPreformatted(text, code_dark)])
             st += [("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#23282f")),
                    ("BACKGROUND", (0, 1), (0, 1), colors.HexColor("#0d1014")),
-                   ("TOPPADDING", (0, 0), (0, 0), 7), ("BOTTOMPADDING", (0, 0), (0, 0), 7),
-                   ("TOPPADDING", (0, 1), (0, 1), 11), ("BOTTOMPADDING", (0, 1), (0, 1), 13)]
+                   ("TOPPADDING", (0, 0), (0, 0), 9), ("BOTTOMPADDING", (0, 0), (0, 0), 9),
+                   ("TOPPADDING", (0, 1), (0, 1), 15), ("BOTTOMPADDING", (0, 1), (0, 1), 16)]
         else:
             cells.append([XPreformatted(text, code_dark)])
             st += [("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0d1014")),
-                   ("TOPPADDING", (0, 0), (-1, -1), 12), ("BOTTOMPADDING", (0, 0), (-1, -1), 13)]
+                   ("TOPPADDING", (0, 0), (-1, -1), 16), ("BOTTOMPADDING", (0, 0), (-1, -1), 16)]
         t = Table(cells, colWidths=[CONTENT_W], hAlign="LEFT")
         t.setStyle(TableStyle(st))
         return t
@@ -2624,7 +2724,9 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         BODY_F, BOLD_F, HEAD_F = fonts["body"], fonts["bold"], fonts["semibold"]
     else:
         BODY_F, BOLD_F, HEAD_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold"
-    MONO_F = "Courier"
+    # Clean monospace (Source Code Pro) for inline code; degrades to Courier when the bundle/reportlab is absent.
+    _mono_fonts = _register_scp_reportlab()
+    MONO_F = _mono_fonts["mono"] if _mono_fonts else "Courier"
 
     primary = colors.HexColor(brand.primary_color)
     accent = colors.HexColor(brand.accent_color)

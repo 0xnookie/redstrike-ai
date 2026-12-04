@@ -240,6 +240,46 @@ class Fonts(unittest.TestCase):
                    "Inter-Bold.woff2", "OFL.txt"):
             self.assertTrue((d / fn).is_file(), fn)
 
+    def test_bundled_source_code_pro_files_present(self):
+        # The clean code/terminal monospace (replacing the clunky Courier) is bundled under its own dir.
+        d = rr._MONO_FONT_DIR
+        for fn in ("SourceCodePro-Regular.ttf", "SourceCodePro-Medium.ttf",
+                   "SourceCodePro-Regular.woff2", "SourceCodePro-Medium.woff2", "OFL.txt"):
+            self.assertTrue((d / fn).is_file(), fn)
+
+    def test_mono_stack_leads_with_source_code_pro(self):
+        self.assertTrue(rr._MONO_STACK.startswith('"Source Code Pro"'))
+        self.assertEqual(rr._DOCX_MONO_FONT, "Source Code Pro")
+
+    def test_html_uses_source_code_pro_for_code_and_embeds_when_bundled(self):
+        doc = rr.render_html(rr.parse_markdown_report(CODE_SAMPLE), rr.BrandConfig())
+        # the inline-pill + dark-terminal mono CSS leads with Source Code Pro (not Courier)
+        self.assertIn('"Source Code Pro"', doc)
+        if rr.mono_available_for_html():
+            self.assertIn("@font-face", doc)
+            self.assertIn("font-family:'Source Code Pro'", doc)
+            self.assertIn("data:font/woff2;base64,", doc)
+
+    def test_scp_reportlab_registration_never_raises(self):
+        # returns a dict when reportlab (+ TTF support) is importable, None otherwise -- never raises.
+        res = rr._register_scp_reportlab()
+        self.assertTrue(res is None or (isinstance(res, dict) and res.get("mono") == "SourceCodePro"))
+
+    def test_mono_font_face_css_is_well_formed_or_empty(self):
+        css = rr._mono_font_face_css()
+        if css:
+            self.assertEqual(css.count("@font-face"), css.count("src:url(data:font/woff2"))
+            self.assertIn("Source Code Pro", css)
+
+    def test_docx_names_source_code_pro_for_mono(self):
+        # inline code + dark code blocks name the clean mono; the CodeBlock style names it too.
+        data = rr.render_docx_bytes(rr.parse_markdown_report(CODE_SAMPLE), rr.BrandConfig())
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        styles_xml = zf.read("word/styles.xml").decode("utf-8")
+        self.assertIn('w:ascii="Source Code Pro"', doc_xml)
+        self.assertIn('w:ascii="Source Code Pro"', styles_xml)
+
     def test_html_uses_inter_and_embeds_font_when_bundled(self):
         doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
         self.assertIn('font-family: "Inter"', doc)
