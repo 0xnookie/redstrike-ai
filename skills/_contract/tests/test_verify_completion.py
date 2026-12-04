@@ -605,6 +605,7 @@ class TestCoverageHardGate(unittest.TestCase):
         for s in led["surfaces"]:
             if s["status"] == "discovered":  # discovered-but-untested is the gap the gate catches
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         return led
 
     def _write_report(self, eng):
@@ -783,7 +784,9 @@ class TestReconDepthGate(unittest.TestCase):
             json.dumps({"hosts": hosts_rungs}), encoding="utf-8")
 
     def _full(self, host):
-        return {"host": host, "rungs": {r: {"ran": True, "evidence": "ran, N hits"} for r in self.RUNGS}}
+        # R3: a `ran:true` rung is satisfied by a numeric RESULT COUNT (a hard metric) or an evidence path
+        # that resolves to a real artifact — a free-text evidence string no longer counts. Counts here.
+        return {"host": host, "rungs": {r: {"ran": True, "count": 7} for r in self.RUNGS}}
 
     def test_silent_without_report(self):
         with tempfile.TemporaryDirectory() as d:
@@ -812,8 +815,8 @@ class TestReconDepthGate(unittest.TestCase):
             eng = pathlib.Path(d)
             self._report(eng)
             self._host_discovery(eng, ["app.acme.com"])
-            rungs = {r: {"ran": True, "evidence": "x"} for r in self.RUNGS}
-            rungs["dir_file_bruteforce"] = {"ran": False}  # the shallow-crawl miss
+            rungs = {r: {"ran": True, "count": 4} for r in self.RUNGS}  # R3: counts satisfy the other rungs
+            rungs["dir_file_bruteforce"] = {"ran": False}  # the shallow-crawl miss (isolated)
             self._recon_depth(eng, [{"host": "app.acme.com", "rungs": rungs}])
             errs = vc._recon_depth_errors(eng)
             self.assertTrue(errs)
@@ -832,7 +835,7 @@ class TestReconDepthGate(unittest.TestCase):
             eng = pathlib.Path(d)
             self._report(eng)
             self._host_discovery(eng, ["app.acme.com"])
-            rungs = {r: {"ran": True, "evidence": "x"} for r in self.RUNGS}
+            rungs = {r: {"ran": True, "count": 4} for r in self.RUNGS}  # R3: counts satisfy the other rungs
             rungs["dir_file_bruteforce"] = {"blocked": "WAF blocked 100% of brute-force requests"}
             self._recon_depth(eng, [{"host": "app.acme.com", "rungs": rungs}])
             self.assertEqual(vc._recon_depth_errors(eng), [])
@@ -884,7 +887,7 @@ class TestReconDepthGate(unittest.TestCase):
             self._report(eng)
             self._host_discovery(eng, ["app.acme.com"])
             rec = self._full("app.acme.com")
-            rec["rungs"]["authenticated_crawl"] = {"ran": True, "evidence": "logged in, 42 authed urls"}
+            rec["rungs"]["authenticated_crawl"] = {"ran": True, "count": 42}  # R3: a result count
             rec["rungs"]["state_flow_map"] = {"blocked": "checkout card not provisionable in-scope"}
             self._recon_depth(eng, [rec])
             self._authz_identities(eng, [{"label": "low"}])
@@ -1150,6 +1153,7 @@ class TestIndependentReviewGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete' (report-ready)
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
@@ -1263,6 +1267,7 @@ class TestVerdictFileRequiredGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete' (report-ready)
         if verdict_file is not None:
@@ -1379,6 +1384,7 @@ class TestCoordinationIntegrityGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete' (report-ready)
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
@@ -1518,6 +1524,7 @@ class TestRecallAuditGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete' (report-ready)
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
@@ -1707,6 +1714,7 @@ class TestAttackChainGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete' (report-ready)
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
@@ -1892,6 +1900,7 @@ class TestDiagnosticsZeroFindingGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete' (report-ready)
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
@@ -1986,6 +1995,7 @@ class TestDiagnosticsZeroFindingGate(unittest.TestCase):
             for s in sled["surfaces"]:
                 if s["status"] == "discovered":
                     s["status"] = "tested"
+                    s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
             (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
             write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete'
             write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative)
@@ -2028,6 +2038,7 @@ class TestDiagnosticsAutoPopulateIntegration(unittest.TestCase):
             for s in sled["surfaces"]:
                 if s["status"] == "discovered":
                     s["status"] = "tested"
+                    s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
             (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
             _write_diag(eng, _diag_doc(outcome="degraded-empty",
                                        degraded_reason="WAF blocked the engagement",
@@ -2063,6 +2074,7 @@ class TestDiagnosticsAutoPopulateIntegration(unittest.TestCase):
             for s in sled["surfaces"]:
                 if s["status"] == "discovered":
                     s["status"] = "tested"
+                    s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
             (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
             _write_diag(eng, _diag_doc(outcome=None,
                                        blocked_hosts=[("app.acme.com", 0.95, "cloudflare")]))
@@ -2107,6 +2119,7 @@ class TestDiagnosticsStaleFindingsGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_exhaustion_review(eng)  # cross-model adversary could not disprove 'complete' (report-ready)
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
@@ -2196,6 +2209,7 @@ class TestExhaustionAdversaryGate(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
         return eng
@@ -2348,6 +2362,7 @@ class TestModelDiversityVisibility(unittest.TestCase):
         for s in sled["surfaces"]:
             if s["status"] == "discovered":
                 s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])  # R2: consumed by every routed class -> breadth-clean
         (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
         write_verdicts(eng)  # Option A: the independent reviewer's id-keyed verdict file (authoritative, required)
         return eng
