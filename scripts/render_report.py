@@ -2291,9 +2291,11 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.lib import colors
-    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table,
+    from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, NextPageTemplate,
+                                    Paragraph, Spacer, PageBreak, Table,
                                     TableStyle, Preformatted, XPreformatted, Flowable, KeepTogether)
     from reportlab.platypus.flowables import HRFlowable
+    from reportlab.platypus.tableofcontents import TableOfContents
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
     out_path = Path(out_path)
@@ -2367,8 +2369,16 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                                textColor=colors.HexColor("#e6edf3"))
     code_head = ParagraphStyle("CodeHead", fontName=MONO_F, fontSize=7.5, leading=10,
                                textColor=colors.HexColor("#7d8590"))
-    toc_st = ParagraphStyle("Toc", fontName=BODY_F, fontSize=9.5, leading=17, textColor=strong)
-    toc_st3 = ParagraphStyle("Toc3", parent=toc_st, textColor=ink)
+    # Two-level ToC styles (match the reference's ToC): a top-level "N  Title" (medium grotesque, number at
+    # the content-left edge, hanging indent so wrapped lines align under the title) and an indented sub-level
+    # "N.M  Subtitle" (regular weight). The STYLE textColor is the muted dots-leader + page-number colour; the
+    # number + title itself is re-coloured darker inline via a <font> span, so the dotted leader reads lighter
+    # than the entry text (as in the reference). dotsMinLevel=0 draws a dotted leader on BOTH levels.
+    TOC_LEADER = colors.HexColor("#6b7280")   # dotted leader + page-number colour (muted slate)
+    toc_lvl0 = ParagraphStyle("TOCLvl0", fontName=MED_F, fontSize=10.5, leading=20, textColor=TOC_LEADER,
+                              leftIndent=24, firstLineIndent=-24, spaceBefore=7)
+    toc_lvl1 = ParagraphStyle("TOCLvl1", fontName=BODY_F, fontSize=10, leading=18.5, textColor=TOC_LEADER,
+                              leftIndent=56, firstLineIndent=-32, spaceBefore=2)
     find_st = ParagraphStyle("FindHead", fontName=HEAD_F, fontSize=10.5, leading=14, textColor=accent)
 
     def esc(t):
@@ -2411,6 +2421,32 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         while text and stringWidth(text + ell, font, size) > maxw:
             text = text[:-1]
         return (text.rstrip() + ell) if text else ell
+
+    def _disp_title(number, title):
+        """The heading title for display, with a redundant leading number stripped when the markdown
+        heading already carries its own (e.g. '1. Engagement overview' under computed number '1' -> just
+        'Engagement overview'), so the renderer's own number is never duplicated. Headings that do NOT
+        carry a number (the findings report's titles) pass through untouched."""
+        t = (title or "").strip()
+        if number:
+            m = re.match(r"^(\d+(?:\.\d+)*)[.)]?\s+(.*)$", t)
+            if m and m.group(1) == number:
+                return m.group(2).strip() or t
+        return t
+
+    def toc_text(level, number, title):
+        """The inline markup for one ToC entry: `N  Title` with the number + title re-coloured darker
+        (level 0 strong, level 1 ink) via a <font> span so the dotted leader + page number stay the lighter
+        leader colour. The title is truncated to keep each entry to a single line (its full form is in the
+        body), reserving room on the right for the dotted leader + the page number."""
+        tstyle = toc_lvl0 if level == 0 else toc_lvl1
+        col = STRONG if level == 0 else INK
+        first_x = tstyle.leftIndent + tstyle.firstLineIndent   # x of the number on the first line
+        gap = " "                                          # em-space between number and title
+        prefix = f"{number}{gap}"
+        avail = CONTENT_W - first_x - stringWidth(prefix, tstyle.fontName, tstyle.fontSize) - 46
+        t = _trunc(_disp_title(number, title), tstyle.fontName, tstyle.fontSize, max(avail, 90))
+        return f'<font color="{col}">{esc(prefix)}{esc(t)}</font>'
 
     def draw_logo_tile(canvas, x, y, size):
         """Draw the brand mark as a rounded-square tile at bottom-left (x, y), size x size. Uses the
@@ -2685,34 +2721,41 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
 
     def dark_code(blk):
         """A fenced/block code panel as a DARK rounded 'command window' (near-black #0d1014, light mono
-        text), an optional header bar carrying the fence label, and a green leading shell `$`."""
+        text), an optional header bar carrying the fence label, and a green leading shell `$`.
+
+        The body is laid out as ONE TABLE ROW PER LINE (all rows sharing the dark fill) rather than a single
+        tall cell, so a terminal that overruns a page SPLITS cleanly between lines (dark fill preserved on
+        both pages) instead of raising a LayoutError / clipping. KeepTogether still keeps a terminal that
+        fits on ONE page intact; it degrades to a clean multi-page split only when the content genuinely
+        exceeds a page."""
         def markup(line):
             indent, prompt, rest = _code_prompt_split(line)
             if prompt:
-                return f'{indent}<font color="#7ee787">$</font>{esc(rest)}'
-            return esc(indent + rest)
-        text = "\n".join(markup(l) for l in (blk.lines or [""]))
+                body = f'{indent}<font color="#7ee787">$</font>{esc(rest)}'
+            else:
+                body = esc(indent + rest)
+            return body or "&nbsp;"                   # keep blank lines a full line tall
+        lines = blk.lines if blk.lines else [""]
+        cells = [[XPreformatted(markup(l), code_dark)] for l in lines]
+        dark = colors.HexColor("#0d1014")
         # Comfortable internal inset so the mono text never hugs the panel edges, matching the sample's
-        # airy terminals, plus vertical breathing room between the optional header bar and the body.
-        cells, st = [], [
+        # airy terminals, plus vertical breathing room above/below the body (and the header bar).
+        st = [
             ("ROUNDEDCORNERS", [9, 9, 9, 9]), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 20), ("RIGHTPADDING", (0, 0), (-1, -1), 20)]
+            ("LEFTPADDING", (0, 0), (-1, -1), 20), ("RIGHTPADDING", (0, 0), (-1, -1), 20),
+            ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
+            ("BACKGROUND", (0, 0), (-1, -1), dark)]
         if blk.lang:
-            cells.append([Paragraph(esc(blk.lang), code_head)])
-            cells.append([XPreformatted(text, code_dark)])
+            cells.insert(0, [Paragraph(esc(blk.lang), code_head)])
             st += [("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#23282f")),
-                   ("BACKGROUND", (0, 1), (0, 1), colors.HexColor("#0d1014")),
                    ("TOPPADDING", (0, 0), (0, 0), 9), ("BOTTOMPADDING", (0, 0), (0, 0), 9),
-                   ("TOPPADDING", (0, 1), (0, 1), 15), ("BOTTOMPADDING", (0, 1), (0, 1), 16)]
+                   ("TOPPADDING", (0, 1), (0, 1), 15), ("BOTTOMPADDING", (0, -1), (0, -1), 16)]
         else:
-            cells.append([XPreformatted(text, code_dark)])
-            st += [("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0d1014")),
-                   ("TOPPADDING", (0, 0), (-1, -1), 16), ("BOTTOMPADDING", (0, 0), (-1, -1), 16)]
+            st += [("TOPPADDING", (0, 0), (0, 0), 15), ("BOTTOMPADDING", (0, -1), (0, -1), 16)]
         t = Table(cells, colWidths=[CONTENT_W], hAlign="LEFT")
         t.setStyle(TableStyle(st))
-        # Keep the header bar with its body so a terminal never splits header-from-body across a
-        # page break (which strands an orphaned label + leaves a gap). KeepTogether degrades
-        # gracefully: a panel taller than a full page still splits rather than clipping.
+        # KeepTogether keeps a one-page terminal intact; when the panel is taller than a full page it
+        # degrades to a clean split between lines (the multi-row table splits at a line boundary).
         return KeepTogether([t])
 
     class _StackedBar(Flowable):
@@ -2799,6 +2842,29 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             ("LEFTPADDING", (0, 0), (-1, -1), 14), ("RIGHTPADDING", (0, 0), (-1, -1), 14)]))
         return t
 
+    class _TocMark(Flowable):
+        """A zero-height marker that registers a ToC entry (level, text) at the page it lands on, via the
+        doc template's afterFlowable hook. Used for finding-card headings (which render as a KeepTogether
+        block, not a bare Paragraph); afterFlowable reliably fires for it even inside the KeepTogether."""
+        def __init__(self, level, text):
+            Flowable.__init__(self)
+            self.width = self.height = 0
+            self._toc_level = level
+            self._toc_text = text
+
+        def wrap(self, *_a):
+            return (0, 0)
+
+        def draw(self):
+            pass
+
+    # The two-pass table of contents: reportlab resolves real page numbers over multiBuild() passes, driven
+    # by the afterFlowable() TOCEntry notifications emitted by the tagged headings / finding markers below.
+    toc = TableOfContents()
+    toc.levelStyles = [toc_lvl0, toc_lvl1]
+    toc.dotsMinLevel = 0                                   # dotted leader on BOTH levels
+    toc.formatter = lambda p: f"{max(int(p) - 1, 1):02d}"  # physical page -> printed footer number (2-digit)
+
     flow = []
 
     def render_block(blk):
@@ -2840,17 +2906,25 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         for blk in det.trailing:
             render_block(blk)
 
-    def h2_heading(text):
-        flow.append(Paragraph(esc(text), h2))
+    def h2_heading(text, toc=None):
+        p = Paragraph(esc(text), h2)
+        if toc is not None:
+            p._toc_level, p._toc_text = toc           # afterFlowable registers this heading in the ToC
+        flow.append(p)
         flow.append(HRFlowable(width="100%", thickness=1.4, color=accent, spaceBefore=4, spaceAfter=9))
 
-    def h3_heading(text):
-        flow.append(Paragraph(esc(text), h3))
+    def h3_heading(text, toc=None):
+        p = Paragraph(esc(text), h3)
+        if toc is not None:
+            p._toc_level, p._toc_text = toc
+        flow.append(p)
         flow.append(HRFlowable(width="100%", thickness=0.6, color=hair, dash=(2, 2),
                                spaceBefore=1, spaceAfter=7))
 
-    # page 1 stays the canvas-painted cover: keep the flow's first page visually empty.
+    # page 1 stays the canvas-painted cover: keep the flow's first page visually empty. Page 2+ switch to
+    # the 'Later' template (running header + footer) via NextPageTemplate before the first break.
     flow.append(Spacer(1, 2))
+    flow.append(NextPageTemplate("Later"))
     flow.append(PageBreak())
 
     # --- Document control (engagement metadata, off the cover) ---
@@ -2860,14 +2934,10 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         flow.append(kv_table(list(model.meta.items())))
         flow.append(PageBreak())
 
-    # --- table of contents ---
+    # --- table of contents (red-ruled heading + the two-pass TableOfContents: leaders + real page numbers) ---
     h2_heading("Table of Contents")
-    for e in build_toc(model, brand.toc_max_depth):
-        if e.level >= 3:
-            flow.append(Paragraph(
-                f'&nbsp;&nbsp;&nbsp;&nbsp;{esc(e.number)}&nbsp;&nbsp;&nbsp;{esc(e.title)}', toc_st3))
-        else:
-            flow.append(Paragraph(f'{esc(e.number)}&nbsp;&nbsp;&nbsp;{esc(e.title)}', toc_st))
+    flow.append(Spacer(1, 4))
+    flow.append(toc)
     flow.append(PageBreak())
 
     # --- body ---
@@ -2899,31 +2969,61 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
             flow.append(Spacer(1, 10))
             # structured findings carry the severity in the details table, so the card header stays clean;
             # an unstructured finding keeps the severity pill under the heading.
-            header = [finding_card_heading(sec), Spacer(1, 5)]
+            header = []
+            if 2 <= sec.level <= 3:   # register the finding in the ToC (as its N.M sub-entry)
+                header.append(_TocMark(sec.level - 2, toc_text(sec.level - 2, sec.number, sec.title)))
+            header += [finding_card_heading(sec), Spacer(1, 5)]
             if not _det.structured:
                 header += [pill(sec.severity, _finding_cvss(sec)), Spacer(1, 4)]
             flow.append(KeepTogether(header))
             render_finding_detail(sec)
         elif sec.level == 2:
-            h2_heading(f"{sec.number}. {sec.title}" if sec.number else sec.title)
+            _dt = _disp_title(sec.number, sec.title)
+            h2_heading(f"{sec.number}. {_dt}" if sec.number else _dt,
+                       toc=(0, toc_text(0, sec.number, sec.title)) if sec.number else None)
             for blk in sec.blocks:
                 render_block(blk)
         else:
-            h3_heading(f"{sec.number} {sec.title}" if sec.number else sec.title)
+            _dt = _disp_title(sec.number, sec.title)
+            _toc = (1, toc_text(1, sec.number, sec.title)) if (sec.level == 3 and sec.number) else None
+            h3_heading(f"{sec.number} {_dt}" if sec.number else _dt, toc=_toc)
             for blk in sec.blocks:
                 render_block(blk)
 
-    doc = SimpleDocTemplate(str(out_path), pagesize=A4,
-                            leftMargin=LM, rightMargin=RM,
-                            topMargin=24 * mm, bottomMargin=20 * mm,
-                            title=model.title, author=brand.firm_name)
-    doc.build(flow, onFirstPage=draw_cover, onLaterPages=decorate)
+    # A BaseDocTemplate subclass (not SimpleDocTemplate) so the ToC resolves page numbers over a two-pass
+    # multiBuild(): afterFlowable() fires the TOCEntry notifications, and the cover/running-header canvas
+    # callbacks ride on the 'Cover' / 'Later' page templates (so multiBuild's repeated passes never
+    # duplicate or drop them, unlike passing onFirstPage/onLaterPages through build()).
+    class _ReportDoc(BaseDocTemplate):
+        def __init__(self, *a, on_cover=None, on_later=None, **kw):
+            super().__init__(*a, **kw)
+            frame = Frame(self.leftMargin, self.bottomMargin, self.width, self.height, id="normal")
+            self.addPageTemplates([
+                PageTemplate(id="Cover", frames=[frame], onPage=on_cover, pagesize=self.pagesize),
+                PageTemplate(id="Later", frames=[frame], onPage=on_later, pagesize=self.pagesize)])
+
+        def afterFlowable(self, flowable):
+            lvl = getattr(flowable, "_toc_level", None)
+            txt = getattr(flowable, "_toc_text", None)
+            if lvl is not None and txt:
+                self.notify("TOCEntry", (lvl, txt, self.page))
+
+    doc = _ReportDoc(str(out_path), pagesize=A4,
+                     leftMargin=LM, rightMargin=RM,
+                     topMargin=24 * mm, bottomMargin=20 * mm,
+                     title=model.title, author=brand.firm_name,
+                     on_cover=draw_cover, on_later=decorate)
+    doc.multiBuild(flow)
 
 
 def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pragma: no cover
     """Native letter/attestation PDF via reportlab (only reached when reportlab is importable -- not in CI):
-    letterhead + date + addressee + body + signature block. No cover/ToC/section numbering. Uses the
-    bundled Report Sans grotesque when available, degrading to Helvetica otherwise."""
+    letterhead + date + addressee + body + signature block. No cover/ToC/section numbering (it is a LETTER),
+    but it now shares the REPORT's visual system so the engagement deliverables read as one family: the same
+    Report Sans faces, the same ~30pt content band / margins, the same muted palette + red accent rules, the
+    bold wordmark with the accent trailing token (e.g. 'Redstrike AI'), red-ruled section headings, and the
+    same running header (continuation pages) + logo/page-number footer. Degrades to Helvetica/Courier when
+    the bundled fonts / reportlab are absent."""
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
@@ -2931,6 +3031,7 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Preformatted)
     from reportlab.platypus.flowables import HRFlowable
+    from reportlab.pdfbase.pdfmetrics import stringWidth
 
     spec = spec or DOC_SPECS["attestation"]
     out_path = Path(out_path)
@@ -2945,22 +3046,50 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
     _mono_fonts = _register_scp_reportlab()
     MONO_F = _mono_fonts["mono"] if _mono_fonts else "Courier"
 
-    primary = colors.HexColor(brand.primary_color)
+    # Shared report palette (same constants the findings report keys off -> one document family).
     accent = colors.HexColor(brand.accent_color)
     ink = colors.HexColor(INK)
+    strong = colors.HexColor(STRONG)
     muted = colors.HexColor(MUTED)
+    hair = colors.HexColor(HAIRLINE)
     line = colors.HexColor(TABLE_BORDER)
+    W, H = A4
+    # Same content band as the report (30 -> 565): margin 24 + the Frame's 6pt inner padding.
+    LM = RM = 24
+    _FPAD = 6
+    CX = LM + _FPAD
+    CR = W - RM - _FPAD
+    CONTENT_W = CR - CX
+
+    # Brand logo mark (optional) for the running footer tile; resolved once, degrades to a solid accent tile.
+    logo_reader = None
+    _logo_path = _resolve_logo_image(getattr(brand, "logo_image", "") or "")
+    if _logo_path:
+        try:
+            from reportlab.lib.utils import ImageReader
+            logo_reader = ImageReader(str(_logo_path))
+        except Exception:
+            logo_reader = None
 
     body = ParagraphStyle("LBody", fontName=BODY_F, fontSize=10, leading=15.5, textColor=ink, spaceAfter=6)
     right = ParagraphStyle("LRight", parent=body, alignment=TA_RIGHT, textColor=muted)
-    titlest = ParagraphStyle("LTitle", fontName=HEAD_F, fontSize=20, leading=24, textColor=primary,
+    titlest = ParagraphStyle("LTitle", fontName=HEAD_F, fontSize=20, leading=24, textColor=strong,
                              spaceBefore=8, spaceAfter=6)
-    firmst = ParagraphStyle("LFirm", fontName=HEAD_F, fontSize=16, leading=19, textColor=primary)
-    headst = ParagraphStyle("LHead", fontName=HEAD_F, fontSize=12, leading=16, textColor=primary,
-                            spaceBefore=10, spaceAfter=2)
+    firmst = ParagraphStyle("LFirm", fontName=BOLD_F, fontSize=16, leading=20, textColor=strong)
+    headst = ParagraphStyle("LHead", fontName=HEAD_F, fontSize=13, leading=17, textColor=strong,
+                            spaceBefore=12, spaceAfter=2)
 
     def esc(t):
         return (t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def _trunc(text, font, size, maxw):
+        if stringWidth(text or "", font, size) <= maxw:
+            return text or ""
+        ell = "…"
+        text = text or ""
+        while text and stringWidth(text + ell, font, size) > maxw:
+            text = text[:-1]
+        return (text.rstrip() + ell) if text else ell
 
     def inline(t):
         out = []
@@ -2976,16 +3105,59 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
                 out.append(esc(payload))
         return "".join(out)
 
-    def footer(canvas, doc):
+    def draw_logo_tile(canvas, x, y, size):
+        radius = size * 0.22
+        if logo_reader is not None:
+            canvas.saveState()
+            path = canvas.beginPath()
+            path.roundRect(x, y, size, size, radius)
+            canvas.clipPath(path, stroke=0, fill=0)
+            try:
+                canvas.drawImage(logo_reader, x, y, size, size, mask="auto", preserveAspectRatio=True)
+            except Exception:  # pragma: no cover - defensive against a bad image
+                canvas.setFillColor(accent)
+                canvas.roundRect(x, y, size, size, radius, stroke=0, fill=1)
+            canvas.restoreState()
+        else:
+            canvas.setFillColor(accent)
+            canvas.roundRect(x, y, size, size, radius, stroke=0, fill=1)
+
+    # The same running header (continuation pages) + logo/page-number footer as the report. Page 1 carries
+    # the letterhead block, so the top running header is suppressed there (as the report's cover has none).
+    def decorate(canvas, doc):
         canvas.saveState()
-        canvas.setFont(BODY_F, 7)
+        if doc.page > 1:
+            hy = H - 14 * mm
+            canvas.setFont(BODY_F, 8)
+            canvas.setFillColor(muted)
+            canvas.drawString(CX, hy, _trunc(brand.firm_name, BODY_F, 8, CONTENT_W * 0.42))
+            conf = "Confidential"
+            cw = stringWidth(conf, BODY_F, 8)
+            sep = "   |   "
+            title_r = _trunc(model.title or spec.title, BODY_F, 8, CONTENT_W * 0.5) + sep
+            canvas.setFillColor(accent)
+            canvas.drawRightString(CR, hy, conf)
+            canvas.setFillColor(muted)
+            canvas.drawRightString(CR - cw, hy, title_r)
+            canvas.setStrokeColor(hair)
+            canvas.setLineWidth(0.5)
+            canvas.line(CX, H - 15.6 * mm, CR, H - 15.6 * mm)
+        fy = 12 * mm
+        draw_logo_tile(canvas, CX, fy - 3.8, 13)
+        fm_head, fm_last = _split_wordmark(brand.firm_name)
+        canvas.setFont(BOLD_F, 9)
+        canvas.setFillColor(strong)
+        canvas.drawString(CX + 18, fy - 1.5, fm_head)
+        if fm_last:
+            canvas.setFillColor(accent)
+            canvas.drawString(CX + 18 + stringWidth(fm_head, BOLD_F, 9), fy - 1.5, fm_last)
         canvas.setFillColor(muted)
-        canvas.drawCentredString(A4[0] / 2.0, 10 * mm,
-                                 f"{brand.firm_name}  ·  {brand.confidentiality}  ·  Page {doc.page}")
+        canvas.setFont(BODY_F, 8)
+        canvas.drawRightString(CR, fy - 1.5, f"{doc.page:02d}")   # a letter has no cover: page 1 -> '01'
         canvas.restoreState()
 
     flow = []
-    _logo_path = _resolve_logo_image(getattr(brand, "logo_image", "") or "")
+    # Letterhead: logo mark (if configured) + the BOLD wordmark (dark head + accent trailing token).
     if _logo_path:
         try:
             from reportlab.platypus import Image as _RLImage
@@ -2995,15 +3167,24 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
             flow.append(Spacer(1, 3 * mm))
         except Exception:  # pragma: no cover - defensive against a bad image
             pass
-    flow.append(Paragraph(esc(brand.firm_name), firmst))
-    flow.append(Paragraph(f'<font color="#5b6673">{esc(brand.firm_tagline)}</font>', body))
-    flow.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceBefore=4, spaceAfter=6))
-    flow.append(Paragraph(f'<font color="#5b6673">{esc(brand.letterhead)}</font>', body))
+    wm_head, wm_last = _split_wordmark(brand.firm_name)
+    wm = (f"<b>{esc(wm_head)}"
+          + (f'<font color="{brand.accent_color}">{esc(wm_last)}</font>' if wm_last else "")
+          + "</b>")
+    flow.append(Paragraph(wm, firmst))
+    flow.append(Paragraph(f'<font color="{MUTED}">{esc(brand.firm_tagline)}</font>', body))
+    flow.append(HRFlowable(width="100%", thickness=1.4, color=accent, spaceBefore=4, spaceAfter=6))
+    flow.append(Paragraph(f'<font color="{MUTED}">{esc(brand.letterhead)}</font>', body))
     flow.append(Spacer(1, 8 * mm))
     flow.append(Paragraph(esc(_date_only(now)), right))
     flow.append(Paragraph(esc(brand.letter_addressee), body))
     flow.append(Spacer(1, 4 * mm))
     flow.append(Paragraph(esc(model.title or spec.title), titlest))
+
+    def section_heading(text):
+        """A letter section heading in the report's style: strong grotesque + a thin red accent rule."""
+        flow.append(Paragraph(esc(text), headst))
+        flow.append(HRFlowable(width="100%", thickness=1.0, color=accent, spaceBefore=3, spaceAfter=7))
 
     def render_block(blk):
         if blk.kind == "para":
@@ -3023,21 +3204,21 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
         elif blk.kind == "table" and blk.rows:
             data = []
             for ri, row in enumerate(blk.rows):
-                st = ParagraphStyle("LTh", parent=body, fontName=BOLD_F, textColor=primary) if ri == 0 else body
+                st = ParagraphStyle("LTh", parent=body, fontName=HEAD_F, textColor=strong) if ri == 0 else body
                 data.append([Paragraph(inline(c), st) for c in row])
             t = Table(data, repeatRows=1, hAlign="LEFT")
             t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, line),
-                                   ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f6f7f9")),
+                                   ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(TABLE_HEADER_FILL)),
                                    ("LINEBELOW", (0, 0), (-1, 0), 1.0, line),
                                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                                   ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                                   ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7)]))
+                                   ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                                   ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8)]))
             flow.append(t)
 
     for blk in model.preamble:
         render_block(blk)
     for sec in model.sections:
-        flow.append(Paragraph(esc(sec.title), headst))
+        section_heading(sec.title)
         for blk in sec.blocks:
             render_block(blk)
     # signature block
@@ -3046,10 +3227,10 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
     flow.append(Paragraph(f"<b>{esc(brand.letter_signatory)}</b>", body))
 
     doc = SimpleDocTemplate(str(out_path), pagesize=A4,
-                            leftMargin=18 * mm, rightMargin=18 * mm,
-                            topMargin=18 * mm, bottomMargin=20 * mm,
+                            leftMargin=LM, rightMargin=RM,
+                            topMargin=24 * mm, bottomMargin=20 * mm,
                             title=model.title or spec.title, author=brand.firm_name)
-    doc.build(flow, onFirstPage=footer, onLaterPages=footer)
+    doc.build(flow, onFirstPage=decorate, onLaterPages=decorate)
 
 
 # --------------------------------------------------------------------------------------------------

@@ -773,5 +773,72 @@ class LogoBranding(unittest.TestCase):
         self.assertNotIn("word/media/logo.png", set(zipfile.ZipFile(io.BytesIO(data)).namelist()))
 
 
+# --- Native reportlab PDF path (the DELIVERABLE). These are SKIPPED when reportlab is absent (so CI, which
+# has no reportlab, stays green) and exercise the restyled ToC (two-pass page numbers + leaders + sub-entries),
+# the clean multi-page split of a long terminal (the former LayoutError regression), and the attestation
+# letter's report-matched layout. PyMuPDF (fitz) is used for the ToC content assertions when available. ------
+
+LONG_TERMINAL = (
+    "# Terminal Overrun\n\n"
+    "## Evidence\n"
+    "A terminal taller than one page must split cleanly (never raise / clip).\n\n"
+    "```bash\n"
+    + "\n".join(f"$ step {i}: run-the-command --flag value-{i} && echo 'line {i} output here'"
+               for i in range(1, 140))
+    + "\n```\n"
+)
+
+
+@unittest.skipUnless(rr.reportlab_available(), "reportlab not installed (native PDF path not exercised)")
+class ReportlabPdfPath(unittest.TestCase):
+    def _render(self, md, spec=None, firm="Redstrike AI"):
+        model = rr.parse_markdown_report(md)
+        d = tempfile.mkdtemp()
+        out = pathlib.Path(d) / "doc.pdf"
+        res = rr.render_pdf(model, out, rr.BrandConfig(firm_name=firm), spec=spec)
+        return res, out
+
+    def test_report_pdf_renders_natively(self):
+        res, out = self._render(SAMPLE)
+        self.assertTrue(res.rendered, res.message)
+        self.assertFalse(res.degraded)
+        self.assertTrue(out.is_file())
+        self.assertGreater(out.stat().st_size, 2000)
+        self.assertEqual(out.read_bytes()[:5], b"%PDF-")
+
+    def test_long_terminal_splits_without_crashing(self):
+        # REGRESSION: a >1-page dark terminal used to raise LayoutError (single-row table too tall to split).
+        # It must now render by splitting cleanly across pages.
+        res, out = self._render(LONG_TERMINAL)
+        self.assertTrue(res.rendered, res.message)
+        self.assertTrue(out.is_file())
+
+    def test_attestation_letter_pdf_renders_natively(self):
+        res, out = self._render(LETTER_SAMPLE, spec=rr.DOC_SPECS["attestation"])
+        self.assertTrue(res.rendered, res.message)
+        self.assertEqual(out.read_bytes()[:5], b"%PDF-")
+
+    def test_toc_has_leaders_subentries_and_page_numbers(self):
+        try:
+            import fitz  # PyMuPDF
+        except Exception:
+            self.skipTest("PyMuPDF (fitz) not available for ToC content inspection")
+        import re
+        _res, out = self._render(SAMPLE)
+        doc = fitz.open(str(out))
+        try:
+            toc_txt = next((doc[i].get_text() for i in range(doc.page_count)
+                            if "Table of Contents" in doc[i].get_text()), None)
+        finally:
+            doc.close()
+        self.assertIsNotNone(toc_txt, "no Table of Contents page found")
+        # dotted leaders are present (several entries)
+        self.assertGreaterEqual(toc_txt.count(" . "), 3)
+        # the H3 finding sub-entry (2.1) is listed -> ToC reaches the N.M depth, not just top-level
+        self.assertIn("Reflected XSS", toc_txt)
+        # a dotted leader is followed by a right-aligned 2-digit page number
+        self.assertTrue(re.search(r"\.\s*\d{2}", toc_txt), "no leader+page-number found in the ToC")
+
+
 if __name__ == "__main__":
     unittest.main()
