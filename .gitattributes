@@ -10,3 +10,9 @@ entrypoint.sh text eol=lf
 *.ttf       binary
 *.woff2     binary
 *.woff      binary
+
+# Raster images and rendered documents are binary -- never apply line-ending conversion
+# (would corrupt them). Covers banners/logos, the console + sample-report preview PNGs, and the
+# committed sample-report PDF.
+*.png       binary
+*.pdf       binary
