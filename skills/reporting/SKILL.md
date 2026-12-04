@@ -9,13 +9,13 @@
 - **STEPS:** collect all findings → filter to accepted → de-dupe cross-agent → normalize severity/CVSS → order by risk → write executive summary + per-finding writeups → emit report + consolidated JSON → review.
 - **TOOLS:** `jq` over the engagement dirs, `refs/report_template.md`.
 - **GOAL:** Produce a client-ready report of verified findings — executive summary, risk-ordered findings with evidence + reproduction + remediation, and a consolidated machine-readable file. Done = checklist `- [x]`, review passes.
-- **OUTPUT:** `findings_consolidated.json`, `report.md`, `summary.md`, `logs/`, and the TERMINAL deliverable `report/package/report.{pdf,docx,html}` (the branded professional document, rendered from `report.md`).
+- **OUTPUT:** `findings_consolidated.json`, `report.md`, `summary.md`, `logs/`, and the TERMINAL deliverable `report/package/report.pdf` (the branded professional document, rendered from `report.md`). **Deliverable = PDF only** (no `.docx` / `.html` are delivered).
 - **DATA / RAG:** inputs = every `<engagement>/<skill>/findings.json` + `scope.yaml`. `refs/` = `report_template.md`. Chains FROM all findings-producing skills; terminal (chains to the human).
 - **DECOMPOSITION:** n/a (terminal aggregator).
 
 ## Goal
 Assemble the engagement report from ACCEPTED findings only, then package it as the professional deliverable.
-DONE = `checklist.md` all `- [x]` · **coverage gate PASS** · `review.md` PASS (report + consolidated JSON exist, non-empty; CVSS present on each finding) · **the terminal professional document `report/package/report.{pdf,docx,html}` is rendered from `report.md` (step 7c)** — the engagement's deliverable is that rendered document FILE, never a raw markdown dump and never a Claude artifact / inline HTML page.
+DONE = `checklist.md` all `- [x]` · **coverage gate PASS** · `review.md` PASS (report + consolidated JSON exist, non-empty; CVSS present on each finding) · **the terminal professional document `report/package/report.pdf` is rendered from `report.md` (step 7c, `--format pdf`)** — the engagement's deliverable is that rendered PDF FILE (PDF only; no `.docx` / `.html` delivered), never a raw markdown dump and never a Claude artifact / inline HTML page.
 
 ## 0. Coverage gate — MANDATORY precondition, before any aggregation
 A report must not coexist with routed-but-never-run vuln classes (the juice-shop-2026-10-20 failure:
@@ -78,7 +78,7 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 6. Emit a short stats summary — INCLUDING the **measured evidence-sufficiency numbers** (see §Evidence-sufficiency): run `python scripts/evidence_score.py --engagement <dir> --aggregate` and fold its output into `summary.md` + the executive summary · `scripts/evidence_score.py` · `summary.md`
 7. **Seal the evidence vault (chain of custody)** — `python scripts/evidence_seal.py --engagement <dir>`: hashes every evidence/poc artifact into `evidence/manifest.json` and populates each finding's `evidence[].sha256`. Then self-verify — `python scripts/evidence_seal.py --engagement <dir> --verify` (exit 0 required; exit 3 = a tamper signal: an altered/missing/unsealed artifact — STOP and reconcile, do not ship a report over unverifiable evidence) · `scripts/evidence_seal.py` · `evidence/manifest.json` · §Chain of custody
 7b. **OPTIONAL (config-gated) — machine-interchange exports.** When the engagement opts in (`scope.yaml` `reporting.export_formats: true`, DEFAULT off → this step is skipped and nothing else changes), emit CI/dashboard-ready exports from the consolidated findings: `python scripts/export_formats.py --engagement <dir>` writes `report/exports/findings.sarif` (SARIF 2.1.0 — reuses the js-analysis rule/result/severity→level mapping) + `report/exports/junit.xml` (one `<testcase><failure>` per accepted/blocked finding, so a pipeline can gate on "no confirmed findings"). Purely additive — the report + consolidated JSON are unchanged · `scripts/export_formats.py` · `report/exports/{findings.sarif,junit.xml}` · §Interchange exports
-7c. **TERMINAL deliverable — package the professional document (MANDATORY final step, not optional).** The engagement's final deliverable is a branded, paginated PROFESSIONAL DOCUMENT FILE — a real client-grade PDF — **NOT** a markdown dump and **NEVER** a "Claude artifact" / inline HTML page served in a chat. Package the finished markdown `report.md`: `python scripts/render_report.py --engagement <dir> --format pdf,docx [--brand <brand.json>]` → `report/package/report.{pdf,docx,html}` — the client-grade `report.pdf` (native PDF when reportlab is installed; otherwise the print-ready `report.html` fallback, which any browser prints to a paginated PDF) plus `report.docx`. **The markdown stays the SOURCE OF TRUTH** — this only re-flows it (cover page, letterhead placeholder, ToC, risk-ordered finding writeups, the Coverage/Limitations + disproved-candidates appendix carry through verbatim); it never re-derives findings/coverage/severity. Deliver the rendered document FILE(S) through the agreed channel · `scripts/render_report.py` · `report/package/report.{pdf,docx,html}` · §Report packaging
+7c. **TERMINAL deliverable — package the professional document (MANDATORY final step, not optional).** The engagement's final deliverable is a branded, paginated PROFESSIONAL DOCUMENT FILE — a real client-grade PDF — **NOT** a markdown dump and **NEVER** a "Claude artifact" / inline HTML page served in a chat. **The delivered set is PDF ONLY** — do NOT also emit `.docx` / `.html`. Package the finished markdown `report.md` with `--format pdf`: `python scripts/render_report.py --engagement <dir> --format pdf [--brand <brand.json>]` → `report/package/report.pdf` (the client-grade native PDF; reportlab is installed in the delivery environment). **The markdown stays the SOURCE OF TRUTH** — this only re-flows it (cover page, letterhead placeholder, ToC, risk-ordered finding writeups, the Coverage/Limitations + disproved-candidates appendix carry through verbatim); it never re-derives findings/coverage/severity. Deliver the rendered PDF FILE through the agreed channel · `scripts/render_report.py` · `report/package/report.pdf` · §Report packaging
 8. /REVIEW SKILL · `review.md`
 
 ## Tools
@@ -91,7 +91,7 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 
 ## Outputs
 `findings_consolidated.json` · `report.md` · `summary.md` · `evidence/manifest.json` · `logs/`
-**TERMINAL deliverable (step 7c — the final engagement artifact):** `report/package/report.pdf` (+ `report/package/report.docx` and a print-ready `report/package/report.html` fallback) — the branded, paginated professional document rendered from `report.md` by `scripts/render_report.py`. This rendered document FILE set — NOT the markdown, NOT a Claude artifact / inline HTML page — is what the engagement delivers (§Report packaging).
+**TERMINAL deliverable (step 7c — the final engagement artifact):** `report/package/report.pdf` — the branded, paginated professional document rendered from `report.md` by `scripts/render_report.py --format pdf`. **PDF only** — `.docx` / `.html` are NOT delivered (the renderer still *supports* them as a CI-safe fallback, but the delivery does not emit them). This rendered PDF FILE — NOT the markdown, NOT a Claude artifact / inline HTML page — is what the engagement delivers (§Report packaging).
 OPTIONAL (config-gated): `report/exports/findings.sarif` + `report/exports/junit.xml` (step 7b);
 `report/scan_diff.json` (+ optional `report/scan_diff.{md,html}`) when a baseline is supplied (§Retest / scan-diff).
 
@@ -196,7 +196,7 @@ python scripts/export_formats.py --engagement <dir>        # writes report/expor
 
 Enable it per engagement with `scope.yaml` `reporting.export_formats: true`.
 
-## Report packaging  (the TERMINAL professional deliverable — branded, paginated PDF / DOCX / HTML)
+## Report packaging  (the TERMINAL professional deliverable — branded, paginated PDF, PDF-only)
 The reporting flow is markdown-first, but the engagement's **deliverable is a branded, paginated, signable
 professional document FILE — a real client-grade PDF**, not a markdown dump and **NEVER a "Claude artifact"
 / inline HTML page served in a chat.** `scripts/render_report.py` is the **terminal packaging step** over the
@@ -205,10 +205,14 @@ into that professional deliverable. The **markdown stays the SOURCE OF TRUTH**; 
 layer that never re-derives findings, coverage, or severity (those already live in the markdown, built from
 the ledgers).
 
+**Delivery is PDF ONLY** — render with `--format pdf` and hand over `report.pdf`; do NOT also emit / deliver
+`.docx` or `.html`. (The renderer still *supports* HTML + DOCX as CI-safe fallbacks — see the Dependency
+policy below — but the delivery does not produce them.)
+
 ```
-python scripts/render_report.py --engagement <dir> --format pdf,docx [--brand brand.json]
-# or explicitly:  --input <dir>/report/report.md --out-dir <dir>/report/package --format html,docx,pdf
-# -> report/package/report.{pdf,docx,html}   (report.pdf is the deliverable; report.html is the fallback)
+python scripts/render_report.py --engagement <dir> --format pdf [--brand brand.json]
+# or explicitly:  --input <dir>/report/report.md --out-dir <dir>/report/package --format pdf
+# -> report/package/report.pdf   (the sole delivered deliverable)
 ```
 
 What it produces: a **cover page**, a **letterhead PLACEHOLDER** (configurable — no real brand is hard-coded;
@@ -232,7 +236,9 @@ retest` (or `--doc-type all`). See engagement-docs §Document packaging.
     message and writes the print-ready **HTML fallback** instead (which prints to a paginated PDF). The run
     still exits 0 — CI never installs the heavy lib, so only the fallback branch runs there.
 - **Additive + non-destructive:** `report.md` + `findings_consolidated.json` are unchanged; packaging only
-  reads them. Default `--format` is `html,docx` (both stdlib); add `pdf` for native PDF when reportlab is on.
+  reads them. **Delivery passes `--format pdf`** (reportlab is installed in the delivery environment, so the
+  native PDF is produced). The renderer's HTML/DOCX branches remain available as the CI-safe fallback, but the
+  delivery does not emit them — the handed-over deliverable is `report.pdf` only.
 
 ## Reproduction & evidence rendering  (EMBED the real artifacts as fenced code blocks — the dark command window)
 A finding's **Reproduction** and **Evidence** are proven by the REAL artifacts the executors captured, not by

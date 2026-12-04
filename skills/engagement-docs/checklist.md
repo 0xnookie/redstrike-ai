@@ -27,4 +27,5 @@
 - [ ] attestation.md
 - [ ] retest.md  (fill "changes since last assessment" from report/scan_diff.json when a prior baseline exists; else note "first assessment")
 - [ ] summary.md
+- [ ] Packaged professional deliverable(s) — `render_report.py --format pdf` → `report/package/<doc>.pdf` (PDF ONLY; no .docx / .html delivered)
 - [ ] /REVIEW SKILL passes  (docs are DRAFTS for a human to finalize + sign)
