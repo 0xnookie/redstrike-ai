@@ -147,15 +147,25 @@ _SCP_FACES = (
     ("regular", "SourceCodePro-Regular.ttf", "SourceCodePro-Regular.woff2", "400", "normal"),
     ("medium",  "SourceCodePro-Medium.ttf",  "SourceCodePro-Medium.woff2",  "500", "normal"),
 )
+# ExtraLight (weight 200) instance -- the thin terminal body in the dark "command window" panels. Rendered
+# as its OWN CSS/DOCX family so the terminal forces the thin weight regardless of the element's font-weight,
+# falling back cleanly to the regular Source Code Pro stack when it is not bundled.
+_SCP_LIGHT_FACE = ("extralight", "SourceCodePro-ExtraLight.ttf", "SourceCodePro-ExtraLight.woff2",
+                   "200", "normal")
+_SCP_LIGHT_FAMILY = "Source Code Pro ExtraLight"
 
 # CSS stacks: Inter first for body, Source Code Pro first for code, each over the platform fallbacks.
 _SANS_STACK = ('"Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", '
                'Helvetica, Arial, sans-serif')
 _MONO_STACK = ('"Source Code Pro", "SFMono-Regular", "SF Mono", Menlo, Consolas, '
                '"DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace')
+# The dark-terminal body stack: the ExtraLight family first, then the regular mono stack as graceful fallback.
+_MONO_LIGHT_STACK = '"%s", %s' % (_SCP_LIGHT_FAMILY, _MONO_STACK)
 # DOCX names a single mono font (the reader supplies the glyphs). Source Code Pro when the reader has it;
-# Word's font substitution supplies a monospace otherwise.
+# Word's font substitution supplies a monospace otherwise. The dark terminal body names the ExtraLight
+# instance so a reader with the family installed renders the thin weight.
 _DOCX_MONO_FONT = "Source Code Pro"
+_DOCX_MONO_LIGHT_FONT = _SCP_LIGHT_FAMILY
 
 
 def _font_file(name: str):
@@ -232,6 +242,21 @@ def _mono_font_face_css() -> str:
         rules.append(
             "@font-face{font-family:'Source Code Pro';font-style:%s;font-weight:%s;font-display:swap;"
             "src:url(data:font/woff2;base64,%s) format('woff2');}" % (style, weight, b64))
+    # The ExtraLight terminal body as its OWN family: prefer the bundled WOFF2, fall back to the TTF, so the
+    # print-ready HTML renders the thin dark-terminal mono self-contained / offline.
+    _face, _ttf, _woff2, _weight, _style = _SCP_LIGHT_FACE
+    lf = _mono_font_file(_woff2) or _mono_font_file(_ttf)
+    if lf:
+        _is_woff2 = lf.suffix.lower() == ".woff2"
+        _mime, _fmt = ("font/woff2", "woff2") if _is_woff2 else ("font/ttf", "truetype")
+        try:
+            b64 = base64.b64encode(lf.read_bytes()).decode("ascii")
+            rules.append(
+                "@font-face{font-family:'%s';font-style:%s;font-weight:%s;font-display:swap;"
+                "src:url(data:%s;base64,%s) format('%s');}"
+                % (_SCP_LIGHT_FAMILY, _style, _weight, _mime, b64, _fmt))
+        except OSError:  # pragma: no cover - defensive
+            pass
     return ("\n".join(rules) + "\n") if rules else ""
 
 
@@ -289,7 +314,8 @@ def _register_scp_reportlab():
         return None
     try:  # pragma: no cover - reportlab-only
         faces = (("SourceCodePro", "SourceCodePro-Regular.ttf"),
-                 ("SourceCodePro-Medium", "SourceCodePro-Medium.ttf"))
+                 ("SourceCodePro-Medium", "SourceCodePro-Medium.ttf"),
+                 ("SourceCodePro-ExtraLight", "SourceCodePro-ExtraLight.ttf"))
         resolved = set()
         for name, fn in faces:
             f = _mono_font_file(fn)
@@ -299,9 +325,11 @@ def _register_scp_reportlab():
         if "SourceCodePro" not in resolved:
             return None
         medium = "SourceCodePro-Medium" if "SourceCodePro-Medium" in resolved else "SourceCodePro"
+        # The thin ExtraLight instance for the dark terminal body; degrades to the regular face when absent.
+        light = "SourceCodePro-ExtraLight" if "SourceCodePro-ExtraLight" in resolved else "SourceCodePro"
         registerFontFamily("SourceCodePro", normal="SourceCodePro", bold=medium,
                            italic="SourceCodePro", boldItalic=medium)
-        return {"mono": "SourceCodePro", "mono_medium": medium}
+        return {"mono": "SourceCodePro", "mono_medium": medium, "mono_light": light}
     except Exception:
         return None
 
@@ -1212,7 +1240,7 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
                 f'<{tag} class="{hcls}">{heading}</{tag}>{inner}</section>')
 
     css = (_inter_font_face_css() + _mono_font_face_css()
-           + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK))
+           + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK, mono_light=_MONO_LIGHT_STACK))
     short_conf = "Confidential"
     data_uri = _logo_data_uri(brand)
     if data_uri:
@@ -1321,9 +1349,10 @@ blockquote p {{ margin: 0; }}
 .codeblock .code-head {{ background: #23282f; color: #7d8590; padding: 9px 20px; font-size: 0.72em;
     font-family: {mono}; letter-spacing: .03em; }}
 .codeblock pre.code-body {{ margin: 0; border: 0; border-radius: 0; background: #0d1014; color: #e6edf3;
-    font-family: {mono}; padding: 16px 20px; font-size: 0.8em; line-height: 1.6; overflow-x: auto; }}
+    font-family: {mono_light}; font-weight: 200; padding: 16px 20px; font-size: 0.8em; line-height: 1.6;
+    overflow-x: auto; }}
 .codeblock pre.code-body code {{ background: none; border: 0; padding: 0; color: #e6edf3;
-    font-family: {mono}; font-size: 1em; }}
+    font-family: {mono_light}; font-weight: 200; font-size: 1em; }}
 .codeblock .cmd-prompt {{ color: #7ee787; font-weight: 600; }}
 /* toc */
 .toc ul {{ list-style: none; padding: 0; margin: 10px 0 0; }}
@@ -1715,11 +1744,13 @@ def _block_to_docx(block: Block) -> str:
 
 
 def _codedark_run(text: str, color: str) -> str:
-    """A light mono run on the dark code panel (color is a 6-hex, no '#')."""
+    """A thin ExtraLight mono run on the dark code panel (color is a 6-hex, no '#'). Names the ExtraLight
+    instance so a reader with the Source Code Pro family installed renders the thin terminal weight; the
+    reader's font substitution supplies a monospace otherwise."""
     if not text:
         return ""
-    return (f'<w:r><w:rPr><w:rFonts w:ascii="{_DOCX_MONO_FONT}" w:hAnsi="{_DOCX_MONO_FONT}" '
-            f'w:cs="{_DOCX_MONO_FONT}"/>'
+    return (f'<w:r><w:rPr><w:rFonts w:ascii="{_DOCX_MONO_LIGHT_FONT}" w:hAnsi="{_DOCX_MONO_LIGHT_FONT}" '
+            f'w:cs="{_DOCX_MONO_LIGHT_FONT}"/>'
             f'<w:color w:val="{color}"/><w:sz w:val="18"/></w:rPr>'
             f'<w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>')
 
@@ -2125,6 +2156,9 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     # and the CVSS-vector / mono table cells -- degrading to Courier only when the bundle/reportlab is absent.
     _mono_fonts = _register_scp_reportlab()
     MONO_F = _mono_fonts["mono"] if _mono_fonts else "Courier"
+    # The thin ExtraLight instance -- used ONLY for the dark terminal body -- falling back to the regular
+    # mono (MONO_F) then Courier, exactly like MONO_F.
+    MONO_LIGHT_F = _mono_fonts.get("mono_light", MONO_F) if _mono_fonts else "Courier"
 
     # Brand logo mark (optional, from the config): embed it as a rounded-square tile; else fall back to a
     # solid accent tile. Resolved once here; drawn on the cover's white strip and the running footer.
@@ -2166,7 +2200,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     pill_st = ParagraphStyle("Pill", fontName=BODY_F, fontSize=8, leading=10)
     tag_st = ParagraphStyle("Tag", fontName=BODY_F, fontSize=8, leading=10, textColor=ink)
     mono_body = ParagraphStyle("MonoBody", fontName=MONO_F, fontSize=8.3, leading=12, textColor=ink)
-    code_dark = ParagraphStyle("CodeDark", fontName=MONO_F, fontSize=8, leading=12,
+    code_dark = ParagraphStyle("CodeDark", fontName=MONO_LIGHT_F, fontSize=8, leading=12,
                                textColor=colors.HexColor("#e6edf3"))
     code_head = ParagraphStyle("CodeHead", fontName=MONO_F, fontSize=7.5, leading=10,
                                textColor=colors.HexColor("#7d8590"))
