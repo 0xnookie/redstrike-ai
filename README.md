@@ -10,7 +10,7 @@ Redstrike AI
 
 **A red-team of AI agents for authorized penetration testing — web, AI/LLM (OWASP LLM Top 10), Web3 / smart contract, Active Directory, cloud & containers, mobile / IoT / wireless, and post-exploitation — where every skill ships a methodology checklist *and* an independent reviewer agent that verifies each finding against evidence.**
 
-🎯 [What is it](#-what-is-redstrike-ai) • 🖥️ [Console](#️-console) • 🏗️ [Architecture](#️-architecture) • 🔁 [Two-Altitude Review](#-the-two-altitude-review) • 🧩 [Skill Contract](#-the-skill-contract) • 🤖 [Agents](#-agents--skills) • 🚀 [Quickstart](#-quickstart) • 🛡️ [Safety](#️-safety--authorization)
+🎯 [What is it](#-what-is-redstrike-ai) • 📄 [Sample report](#-sample-report) • 🖥️ [Console](#️-console) • 🏗️ [Architecture](#️-architecture) • 🔁 [Two-Altitude Review](#-the-two-altitude-review) • 🧩 [Skill Contract](#-the-skill-contract) • 🤖 [Agents](#-agents--skills) • 🚀 [Quickstart](#-quickstart) • 🛡️ [Safety](#️-safety--authorization)
 
 [![Security](https://img.shields.io/badge/Security-Penetration%20Testing-red)]()
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -41,6 +41,28 @@ The problem with LLM-driven offensive tooling is two failure modes: it **halluci
 - **Coverage you can't rubber-stamp** — a **depth-substance bar** means a category counts as tested only when the mark proves depth, a category that is merely **blocked** by the environment can't silently pass as covered (it surfaces as a `blocked-unverified` recall gap, not a tick), and a **cross-model exhaustion adversary** must fail to find a gap before an engagement is report-ready.
 - **Authorization-gated** — scope allowlist, approval gates for exploitation, audit logging, benign-PoC + cleanup rules baked in.
 - **Substrate-agnostic** — runs as native **Claude Code** skills + subagents, on the Claude Agent SDK, or under its own orchestrator.
+
+---
+
+## 📄 Sample Report
+
+Every engagement ends in a **client-grade deliverable**, not a chat log. Below is an **illustrative sample** penetration-test report for a fictional target ("Northwind Store") — the same branded PDF the framework renders straight from an engagement's markdown source of truth (`scripts/render_report.py`). **All data in it is synthetic, for demonstration of the report format only** — it is not a real engagement or a real vulnerability disclosure.
+
+**➡️ [Read the full sample report (PDF)](assets/sample-report.pdf)** — 18 pages · dark branded cover · two-level table of contents with dotted leaders · severity-tinted finding cards with CVSS pills · dark "command-window" PoC terminals · a composed attack chain · coverage & limitations.
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/report/cover.png" alt="Sample report — dark branded cover" width="100%" /><br/><sub><b>Cover</b> — dark branded cover with the Redstrike AI wordmark, bottom-centre red glow and a confidentiality banner</sub></td>
+    <td width="50%"><img src="assets/report/findings.png" alt="Sample report — findings overview and index" width="100%" /><br/><sub><b>Findings overview</b> — severity distribution, a risk-ordered index with CVSS pills, and the first severity-tinted finding card</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/report/evidence.png" alt="Sample report — proof-of-concept terminal evidence" width="72%" />
+  <br/><sub><b>Evidence</b> — a finding's details table and reproduction steps, with captured request/response rendered as dark command-window terminals</sub>
+</p>
+
+> The report source — [`examples/sample-report/report.md`](examples/sample-report/report.md) + [`brand.json`](examples/sample-report/brand.json) — is committed too, so you can see the input format and re-render the PDF yourself. The target, company, accounts, findings and all data are fictional.
 
 ---
 

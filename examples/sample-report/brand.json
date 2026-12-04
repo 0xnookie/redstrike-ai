@@ -1,0 +1,15 @@
+{
+  "firm_name": "Redstrike AI",
+  "firm_tagline": "Authorized Offensive Security Assessment",
+  "logo_text": "Redstrike AI",
+  "logo_image": "assets/redstrike-app-logo.png",
+  "letterhead": "Redstrike AI — Authorized Penetration Testing — Illustrative Sample Report",
+  "primary_color": "#1f2a44",
+  "accent_color": "#d11f2a",
+  "confidentiality": "ILLUSTRATIVE SAMPLE — SYNTHETIC DATA",
+  "footer_note": "Illustrative sample report — synthetic data for demonstration only. Not a real client engagement or vulnerability disclosure.",
+  "cover_note": "Illustrative SAMPLE report. The target \"Northwind Store\", its hosts, accounts, findings and all data are entirely fictional and exist only to demonstrate the format of a Redstrike AI deliverable. This is not a real engagement or a real vulnerability disclosure.",
+  "letter_addressee": "Sample Engagement Owner\nNorthwind Store (fictional demonstration target)",
+  "letter_signatory": "Redstrike AI — Assessment Team",
+  "toc_max_depth": 3
+}
