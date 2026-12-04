@@ -2710,7 +2710,10 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
                    ("TOPPADDING", (0, 0), (-1, -1), 16), ("BOTTOMPADDING", (0, 0), (-1, -1), 16)]
         t = Table(cells, colWidths=[CONTENT_W], hAlign="LEFT")
         t.setStyle(TableStyle(st))
-        return t
+        # Keep the header bar with its body so a terminal never splits header-from-body across a
+        # page break (which strands an orphaned label + leaves a gap). KeepTogether degrades
+        # gracefully: a panel taller than a full page still splits rather than clipping.
+        return KeepTogether([t])
 
     class _StackedBar(Flowable):
         def __init__(self, segments, width, height=12, gap=2):
