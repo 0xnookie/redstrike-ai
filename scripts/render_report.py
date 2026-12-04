@@ -2559,7 +2559,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     # than the entry text (as in the reference). dotsMinLevel=0 draws a dotted leader on BOTH levels.
     TOC_LEADER = colors.HexColor("#6b7280")   # dotted leader + page-number colour (muted slate)
     toc_lvl0 = ParagraphStyle("TOCLvl0", fontName=MED_F, fontSize=10.5, leading=13, textColor=TOC_LEADER,
-                              leftIndent=24, firstLineIndent=-24, spaceBefore=8, spaceAfter=0)
+                              leftIndent=24, firstLineIndent=-24, spaceBefore=2, spaceAfter=0)
     toc_lvl1 = ParagraphStyle("TOCLvl1", fontName=BODY_F, fontSize=10, leading=13, textColor=TOC_LEADER,
                               leftIndent=56, firstLineIndent=-32, spaceBefore=0, spaceAfter=0)
     find_st = ParagraphStyle("FindHead", fontName=HEAD_F, fontSize=10.5, leading=14, textColor=accent)
