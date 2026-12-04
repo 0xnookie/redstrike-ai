@@ -280,23 +280,23 @@ class Fonts(unittest.TestCase):
         self.assertIn('w:ascii="Source Code Pro"', doc_xml)
         self.assertIn('w:ascii="Source Code Pro"', styles_xml)
 
-    def test_html_uses_inter_and_embeds_font_when_bundled(self):
+    def test_html_uses_report_sans_and_embeds_font_when_bundled(self):
         doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
-        self.assertIn('font-family: "Inter"', doc)
-        if rr.inter_available_for_html():
+        self.assertIn('font-family: "Report Sans"', doc)
+        if rr.sans_available_for_html():
             self.assertIn("@font-face", doc)
             self.assertIn("data:font/woff2;base64,", doc)
 
-    def test_letter_html_uses_inter(self):
+    def test_letter_html_uses_report_sans(self):
         doc = rr.render_letter_html(rr.parse_markdown_report(LETTER_SAMPLE), rr.BrandConfig(),
                                     spec=rr.DOC_SPECS["attestation"])
-        self.assertIn('font-family: "Inter"', doc)
+        self.assertIn('font-family: "Report Sans"', doc)
 
-    def test_docx_styles_name_inter(self):
+    def test_docx_styles_name_report_sans(self):
         data = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
         styles = zipfile.ZipFile(io.BytesIO(data)).read("word/styles.xml").decode("utf-8")
-        self.assertIn('w:ascii="Inter"', styles)
-        self.assertIn('w:hAnsi="Inter"', styles)
+        self.assertIn('w:ascii="Report Sans"', styles)
+        self.assertIn('w:hAnsi="Report Sans"', styles)
 
     def test_reportlab_registration_never_raises(self):
         # returns a dict when reportlab (+ TTF support) is importable, None otherwise -- never raises.

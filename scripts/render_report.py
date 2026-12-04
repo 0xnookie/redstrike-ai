@@ -87,14 +87,24 @@ SEVERITY_TINT = {
     "low": "#ebf2ff",
     "info": "#eef1f5",
 }
-# severity -> the chip LABEL text colour (darkened where the solid colour would be too light on the
-# pale tint -- notably amber `medium`, which uses a deep amber for AA contrast).
+# severity -> the chip LABEL + CVSS-score text colour, measured 1:1 from the reference's severity pills
+# (a deep, saturated tone of each severity that stays AA-legible on its own pale tint; the CVSS score in a
+# pill uses this SAME colour as the label, separated by a thin tint divider).
 SEVERITY_CHIP_TEXT = {
-    "critical": "#be1e1e",
-    "high": "#c23b04",
+    "critical": "#8e1717",
+    "high": "#992e00",
     "medium": "#995f01",
-    "low": "#2f6bdf",
-    "info": "#5b6673",
+    "low": "#234fa0",
+    "info": "#3e4656",
+}
+# severity -> the thin vertical divider inside a pill, between the label and the CVSS score: a deeper shade
+# of the severity tint (measured from the reference, e.g. critical #FBD4D4 on the #FDE9E9 fill).
+SEVERITY_PILL_DIVIDER = {
+    "critical": "#fbd4d4",
+    "high": "#fbdccf",
+    "medium": "#fbe8c6",
+    "low": "#d4e0f5",
+    "info": "#dfe3e9",
 }
 
 # --------------------------------------------------------------------------------------------------
@@ -116,22 +126,29 @@ COVER_GLOW = "#be1e1e"     # the deep-red glow rising from the cover's bottom-ce
 
 
 # --------------------------------------------------------------------------------------------------
-# Fonts -- bundled Inter (body) + Source Code Pro (code), both SIL Open Font License. Inter is the report
-# typeface and Source Code Pro is the CODE / terminal-evidence monospace, across ALL THREE outputs, and
-# every path DEGRADES GRACEFULLY so there is no hard dependency:
-#   * HTML  -- @font-face with the bundled WOFF2 base64-inlined, so the print-ready HTML renders Inter +
+# Fonts -- bundled Report Sans (body + headings) + Source Code Pro (code), both SIL Open Font License.
+# Report Sans is a compact OFL humanist grotesque (narrower than Inter, with a slightly wider capital I) that
+# matches the house reference's body/heading face; Source Code Pro is the CODE / terminal-evidence monospace.
+# Both ship across ALL THREE outputs, and every path DEGRADES GRACEFULLY so there is no hard dependency:
+#   * HTML  -- @font-face with the bundled WOFF2 base64-inlined, so the print-ready HTML renders Report Sans +
 #              Source Code Pro OFFLINE / self-contained. If the files are absent, no @font-face is emitted
-#              and the CSS stacks fall back to the platform UI sans / platform monospace.
-#   * PDF   -- reportlab registers the bundled Inter + Source Code Pro TTFs; if the TTFs (or reportlab) are
-#              absent it falls back to Helvetica / Courier. reportlab stays OPTIONAL-lazy -- never imported
-#              at module load.
-#   * DOCX  -- the stylesheet NAMES "Inter" / "Source Code Pro"; the reader supplies the glyphs (expected
-#              for a .docx).
-# The monospace is a CLEAN Source Code Pro (not the clunky Courier typewriter) for code + evidence blocks,
-# with Courier/Consolas only as the last-ditch fallback when the bundle/reportlab is unavailable.
+#              and the CSS stacks fall back (Report Sans -> Inter -> platform UI sans / platform monospace).
+#   * PDF   -- reportlab registers the bundled Report Sans + Source Code Pro TTFs; if the TTFs (or reportlab)
+#              are absent it falls back to Helvetica / Courier. reportlab stays OPTIONAL-lazy -- never
+#              imported at module load.
+#   * DOCX  -- the stylesheet NAMES "Report Sans" / "Source Code Pro"; the reader supplies the glyphs.
+# Inter stays bundled as a near-match graceful fallback. The monospace is a CLEAN Source Code Pro (not the
+# clunky Courier typewriter) for code + evidence blocks, with Courier/Consolas only as the last-ditch fallback.
 # --------------------------------------------------------------------------------------------------
 _FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts" / "inter"
 _MONO_FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts" / "sourcecodepro"
+# The report's body + heading typeface: a bundled SIL OFL humanist grotesque (static instances of an OFL
+# variable grotesque, renamed to a neutral family -- no reserved font name). It is NARROWER than Inter with a
+# slightly wider capital I, matching the compact grotesque the house reference uses; Inter stays bundled as a
+# graceful system fallback. The OFL.txt in the family dir carries the upstream copyright, as the license
+# requires (mirroring the Inter / Source Code Pro OFL files already in the repo).
+_SANS_FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts" / "reportsans"
+_SANS_FAMILY = "Report Sans"
 
 # logical face -> (ttf filename, woff2 filename, CSS weight, CSS style). Inter static instances.
 _INTER_FACES = (
@@ -139,6 +156,16 @@ _INTER_FACES = (
     ("italic",   "Inter-Italic.ttf",   "Inter-Italic.woff2",   "400", "italic"),
     ("semibold", "Inter-SemiBold.ttf", "Inter-SemiBold.woff2", "600", "normal"),
     ("bold",     "Inter-Bold.ttf",     "Inter-Bold.woff2",     "700", "normal"),
+)
+
+# logical face -> (ttf filename, woff2 filename, CSS weight, CSS style). Report Sans static instances (the
+# bundled OFL grotesque). Regular body + Medium (pills / labels) + SemiBold (headings) + Bold (strong). No
+# italic instance -> italic maps to Regular (reportlab renders it upright; HTML/Word may synthesize a slant).
+_SANS_FACES = (
+    ("regular",  "ReportSans-Regular.ttf",  "ReportSans-Regular.woff2",  "400", "normal"),
+    ("medium",   "ReportSans-Medium.ttf",   "ReportSans-Medium.woff2",   "500", "normal"),
+    ("semibold", "ReportSans-SemiBold.ttf", "ReportSans-SemiBold.woff2", "600", "normal"),
+    ("bold",     "ReportSans-Bold.ttf",     "ReportSans-Bold.woff2",     "700", "normal"),
 )
 
 # logical face -> (ttf filename, woff2 filename, CSS weight, CSS style). Source Code Pro static instances
@@ -154,8 +181,9 @@ _SCP_LIGHT_FACE = ("extralight", "SourceCodePro-ExtraLight.ttf", "SourceCodePro-
                    "200", "normal")
 _SCP_LIGHT_FAMILY = "Source Code Pro ExtraLight"
 
-# CSS stacks: Inter first for body, Source Code Pro first for code, each over the platform fallbacks.
-_SANS_STACK = ('"Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", '
+# CSS stacks: Report Sans first for body, Source Code Pro first for code, each over the platform fallbacks
+# (Inter kept as the first platform fallback so a reader without the bundle still gets a close grotesque).
+_SANS_STACK = ('"Report Sans", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", '
                'Helvetica, Arial, sans-serif')
 _MONO_STACK = ('"Source Code Pro", "SFMono-Regular", "SF Mono", Menlo, Consolas, '
                '"DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace')
@@ -166,6 +194,8 @@ _MONO_LIGHT_STACK = '"%s", %s' % (_SCP_LIGHT_FAMILY, _MONO_STACK)
 # instance so a reader with the family installed renders the thin weight.
 _DOCX_MONO_FONT = "Source Code Pro"
 _DOCX_MONO_LIGHT_FONT = _SCP_LIGHT_FAMILY
+# DOCX names the bundled grotesque as the document font (the reader supplies the glyphs, as for any .docx).
+_DOCX_SANS_FONT = _SANS_FAMILY
 
 
 def _font_file(name: str):
@@ -194,6 +224,25 @@ def _mono_font_file(name: str):
     if p.is_file():
         return p
     for base in (Path.home() / ".fonts", Path("/usr/share/fonts/truetype/source-code-pro"),
+                 Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
+                 Path("/Library/Fonts"), Path.home() / "Library" / "Fonts",
+                 Path("C:/Windows/Fonts")):
+        try:
+            cand = base / name
+            if cand.is_file():
+                return cand
+        except (OSError, ValueError):  # pragma: no cover - defensive against odd path errors
+            continue
+    return None
+
+
+def _sans_font_file(name: str):
+    """Resolve a bundled Report Sans file: the committed assets dir first, then a few common system font
+    locations, so the renderer 'just works' off the bundle but can still pick up a system copy."""
+    p = _SANS_FONT_DIR / name
+    if p.is_file():
+        return p
+    for base in (Path.home() / ".fonts", Path("/usr/share/fonts/truetype/reportsans"),
                  Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
                  Path("/Library/Fonts"), Path.home() / "Library" / "Fonts",
                  Path("C:/Windows/Fonts")):
@@ -260,6 +309,30 @@ def _mono_font_face_css() -> str:
     return ("\n".join(rules) + "\n") if rules else ""
 
 
+def _sans_font_face_css() -> str:
+    """@font-face rules for the bundled Report Sans (body + heading grotesque), WOFF2 base64-inlined so the
+    print-ready HTML renders the real face OFFLINE / self-contained. Returns '' when no bundled WOFF2 is
+    found, so the CSS font stack cleanly falls back to Inter / the platform UI sans. Never raises."""
+    rules = []
+    for _face, _ttf, woff2, weight, style in _SANS_FACES:
+        f = _sans_font_file(woff2)
+        if not f:
+            continue
+        try:
+            b64 = base64.b64encode(f.read_bytes()).decode("ascii")
+        except OSError:  # pragma: no cover - defensive
+            continue
+        rules.append(
+            "@font-face{font-family:'Report Sans';font-style:%s;font-weight:%s;font-display:swap;"
+            "src:url(data:font/woff2;base64,%s) format('woff2');}" % (style, weight, b64))
+    return ("\n".join(rules) + "\n") if rules else ""
+
+
+def sans_available_for_html() -> bool:
+    """True when at least the Report Sans regular WOFF2 is bundled (so the HTML embeds the real grotesque)."""
+    return _sans_font_file("ReportSans-Regular.woff2") is not None
+
+
 def inter_available_for_html() -> bool:
     """True when at least the Inter regular WOFF2 is bundled (so the HTML will embed real Inter)."""
     return _font_file("Inter-Regular.woff2") is not None
@@ -296,6 +369,41 @@ def _register_inter_reportlab():
         semibold = ("Inter-SemiBold" if "Inter-SemiBold" in resolved else bold)
         registerFontFamily("Inter", normal="Inter", bold=bold, italic=italic, boldItalic=bold)
         return {"body": "Inter", "bold": bold, "italic": italic, "semibold": semibold}
+    except Exception:
+        return None
+
+
+def _register_sans_reportlab():
+    """Register the bundled Report Sans grotesque with reportlab and return the font names to use
+    (body / semibold / bold / medium / italic), or None to signal the Helvetica fallback. There is no italic
+    instance, so italic maps to the regular face. NEVER raises -- the PDF backend must degrade, not fail,
+    when the TTFs (or reportlab) are missing."""
+    try:  # pragma: no cover - exercised only when reportlab is installed (not in CI)
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.pdfbase.pdfmetrics import registerFontFamily
+    except Exception:
+        return None
+    try:  # pragma: no cover - reportlab-only
+        faces = (("ReportSans", "ReportSans-Regular.ttf"),
+                 ("ReportSans-Medium", "ReportSans-Medium.ttf"),
+                 ("ReportSans-SemiBold", "ReportSans-SemiBold.ttf"),
+                 ("ReportSans-Bold", "ReportSans-Bold.ttf"))
+        resolved = set()
+        for name, fn in faces:
+            f = _sans_font_file(fn)
+            if f:
+                pdfmetrics.registerFont(TTFont(name, str(f)))
+                resolved.add(name)
+        if "ReportSans" not in resolved:
+            return None
+        bold = "ReportSans-Bold" if "ReportSans-Bold" in resolved else "ReportSans"
+        semibold = ("ReportSans-SemiBold" if "ReportSans-SemiBold" in resolved else bold)
+        medium = ("ReportSans-Medium" if "ReportSans-Medium" in resolved else semibold)
+        registerFontFamily("ReportSans", normal="ReportSans", bold=bold, italic="ReportSans",
+                           boldItalic=bold)
+        return {"body": "ReportSans", "bold": bold, "italic": "ReportSans",
+                "semibold": semibold, "medium": medium}
     except Exception:
         return None
 
@@ -388,6 +496,31 @@ def _logo_data_uri(brand: "BrandConfig") -> str:
         return ""
     mime = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif"}.get(ext, "image/png")
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+# --------------------------------------------------------------------------------------------------
+# Brand WORDMARK -- the firm name rendered BOLD with its trailing whitespace-delimited token in the brand
+# accent (e.g. "Redstrike AI" -> dark "Redstrike " + red "AI"). Generic + brand-config-driven: it colours
+# whatever the LAST token is, so it tracks `brand.firm_name` rather than hard-coding any name. A single-token
+# name renders fully dark (no trailing accent).
+# --------------------------------------------------------------------------------------------------
+def _split_wordmark(firm_name: str):
+    """(head, last) for the firm wordmark: `head` keeps its trailing space, `last` is the accent token.
+    For a single-token (or empty) name, returns (name, '') so the whole wordmark stays the dark head."""
+    name = (firm_name or "").strip()
+    parts = name.split()
+    if len(parts) < 2:
+        return name, ""
+    return " ".join(parts[:-1]) + " ", parts[-1]
+
+
+def _wordmark_html(firm_name: str, accent: str) -> str:
+    """The firm wordmark as HTML: dark head + accent trailing token (the enclosing element supplies bold)."""
+    head, last = _split_wordmark(firm_name)
+    out = _html.escape(head)
+    if last:
+        out += f'<span style="color:{_html.escape(accent, quote=True)}">{_html.escape(last)}</span>'
+    return out
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1124,13 +1257,15 @@ def _finding_body_html(sec: "Section") -> str:
 
 
 def _sev_pill_html(severity: str, cvss: str = "") -> str:
-    """A severity PILL: a pale-tinted rounded chip with a coloured label + an optional muted CVSS score,
-    matching the sample's findings-table / severity rows. Colours ride on inline custom props."""
+    """A severity PILL: a pale-tinted stadium chip with a coloured label and, when present, the CVSS score in
+    the SAME colour after a thin tint divider -- measured 1:1 from the reference's findings-table / severity
+    rows. Colours ride on inline custom props."""
     tint = SEVERITY_TINT.get(severity, "#eef1f5")
     txt = SEVERITY_CHIP_TEXT.get(severity, MUTED)
+    divider = SEVERITY_PILL_DIVIDER.get(severity, "#dfe3e9")
     label = _html.escape(severity.capitalize())
     score = (f'<span class="pill-score">{_html.escape(cvss)}</span>' if cvss else "")
-    return (f'<span class="sev-pill" style="--pill-bg:{tint};--pill-fg:{txt}">'
+    return (f'<span class="sev-pill" style="--pill-bg:{tint};--pill-fg:{txt};--pill-div:{divider}">'
             f'<span class="pill-label">{label}</span>{score}</span>')
 
 
@@ -1239,7 +1374,7 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
                 f'<section class="lvl{sec.level}{brk}" id="{sec.anchor}">'
                 f'<{tag} class="{hcls}">{heading}</{tag}>{inner}</section>')
 
-    css = (_inter_font_face_css() + _mono_font_face_css()
+    css = (_sans_font_face_css() + _mono_font_face_css()
            + _HTML_CSS.format(accent=brand.accent_color, mono=_MONO_STACK, mono_light=_MONO_LIGHT_STACK))
     short_conf = "Confidential"
     data_uri = _logo_data_uri(brand)
@@ -1253,6 +1388,7 @@ def render_html(model: ReportModel, brand: BrandConfig | None = None, now: str |
         css=css,
         title=_html.escape(model.title),
         firm=_html.escape(brand.firm_name),
+        firm_wordmark=_wordmark_html(brand.firm_name, brand.accent_color),
         subtitle=_html.escape(brand.firm_tagline),
         logo=_html.escape(brand.logo_text),
         cover_mark=cover_mark,
@@ -1271,7 +1407,7 @@ _HTML_CSS = """
          --line: #ced1d8; --hair: #dee1e5; --bg: #ffffff; --soft: #f6f7f9; --head-fill: #f4f7fa; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
-    font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "Report Sans", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
     font-size: 10pt; line-height: 1.62; -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility; font-feature-settings: "kern" 1, "liga" 1, "calt" 1; }}
 .content {{ max-width: 210mm; margin: 0 auto; padding: 26px 40px 64px; }}
@@ -1305,11 +1441,13 @@ thead th {{ background: var(--head-fill); color: var(--strong); font-weight: 600
 blockquote {{ margin: 12px 0; padding: 10px 16px; border-left: 3px solid var(--accent);
     background: var(--soft); color: var(--muted); border-radius: 0 6px 6px 0; }}
 blockquote p {{ margin: 0; }}
-/* severity pill (tinted chip + coloured label + muted CVSS score) */
-.sev-pill {{ display: inline-flex; align-items: center; gap: 6px; background: var(--pill-bg);
-    border-radius: 999px; padding: 2px 10px; font-size: 0.74em; font-weight: 600; white-space: nowrap; }}
+/* severity pill (tinted stadium chip + coloured label + CVSS score in the same colour, tint divider) */
+.sev-pill {{ display: inline-flex; align-items: center; gap: 7px; background: var(--pill-bg);
+    border-radius: 999px; padding: 1.5px 7px; font-size: 0.72em; font-weight: 500; white-space: nowrap; }}
 .sev-pill .pill-label {{ color: var(--pill-fg); }}
-.sev-pill .pill-score {{ color: var(--muted); font-weight: 600; }}
+.sev-pill .pill-score {{ color: var(--pill-fg); font-weight: 500; position: relative; padding-left: 8px; }}
+.sev-pill .pill-score::before {{ content: ""; position: absolute; left: 0; top: 50%;
+    transform: translateY(-50%); width: 1px; height: 0.82em; background: var(--pill-div); }}
 .finding-id {{ color: var(--muted); font-weight: 600; font-size: 0.74em; letter-spacing: .02em; }}
 /* findings overview */
 .statcard {{ border: 1px solid #e3e6ea; border-radius: 12px; padding: 24px 26px; margin: 8px 0 6px; }}
@@ -1344,8 +1482,9 @@ blockquote p {{ margin: 0; }}
 .detail-table td .mono, span.mono {{ font-family: {mono}; font-size: 0.9em; color: var(--ink); }}
 .finding .finding-sub {{ color: var(--strong); font-weight: 600; font-size: 0.96em; margin: 18px 0 8px;
     padding-bottom: 6px; border-bottom: 1px dashed var(--hair); }}
-/* dark "command window" code block -- fenced/block code only; INLINE `code` stays a light pill */
-.codeblock {{ margin: 14px 0; border-radius: 9px; overflow: hidden; background: #0d1014; }}
+/* dark "command window" code block -- fenced/block code only; INLINE `code` stays a light pill.
+   Flush outer margin (matches the reference's terminals); internal padding stays on .code-body/.code-head. */
+.codeblock {{ margin: 2px 0; border-radius: 9px; overflow: hidden; background: #0d1014; }}
 .codeblock .code-head {{ background: #23282f; color: #7d8590; padding: 9px 20px; font-size: 0.72em;
     font-family: {mono}; letter-spacing: .03em; }}
 .codeblock pre.code-body {{ margin: 0; border: 0; border-radius: 0; background: #0d1014; color: #e6edf3;
@@ -1399,6 +1538,7 @@ blockquote p {{ margin: 0; }}
 /* running header / footer (print engines) */
 .run {{ position: absolute; left: -9999px; font-size: 8pt; color: var(--muted); }}
 .rh-conf {{ color: var(--accent); }}
+.rf-wordmark {{ font-weight: 700; color: var(--strong); }}
 @media print {{
     .content {{ max-width: none; margin: 0; padding: 0; }}
     .section-break {{ break-before: page; page-break-before: always; }}
@@ -1412,11 +1552,11 @@ blockquote p {{ margin: 0; }}
     .rh-r {{ position: running(_rhr); }}
     .rf-l {{ position: running(_rfl); }}
 }}
-@page {{ size: A4; margin: 24mm 16mm 20mm;
+@page {{ size: A4; margin: 24mm 10.6mm 20mm;
     @top-left {{ content: element(_rhl); }}
     @top-right {{ content: element(_rhr); }}
     @bottom-left {{ content: element(_rfl); }}
-    @bottom-right {{ content: counter(page); font-family: "Inter"; font-size: 8pt; color: #8e94a1; }} }}
+    @bottom-right {{ content: counter(page); font-family: "Report Sans"; font-size: 8pt; color: #8e94a1; }} }}
 @page :first {{ margin: 0;
     @top-left {{ content: none; }} @top-right {{ content: none; }}
     @bottom-left {{ content: none; }} @bottom-right {{ content: none; }} }}
@@ -1433,10 +1573,10 @@ _HTML_SHELL = """<!doctype html>
 <body>
 <div class="run rh-l">{firm}</div>
 <div class="run rh-r">{title} <span class="rh-conf">&#124; {short_conf}</span></div>
-<div class="run rf-l">{firm}</div>
+<div class="run rf-l rf-wordmark">{firm_wordmark}</div>
 <!-- DARK COVER -->
 <section class="cover">
-  <div class="cover-top"><span class="cover-brand">{cover_mark}{firm}</span></div>
+  <div class="cover-top"><span class="cover-brand">{cover_mark}{firm_wordmark}</span></div>
   <div class="cover-main">
     <div class="cover-grid"></div>
     <div class="cover-glow"></div>
@@ -1498,7 +1638,7 @@ def render_letter_html(model: ReportModel, brand: BrandConfig | None = None, now
     brand = brand or BrandConfig()
     now = now or _utc_now()
     spec = spec or DOC_SPECS["attestation"]
-    css = (_inter_font_face_css() + _mono_font_face_css()
+    css = (_sans_font_face_css() + _mono_font_face_css()
            + _LETTER_CSS.format(primary=brand.primary_color, accent=brand.accent_color))
     data_uri = _logo_data_uri(brand)
     if data_uri:
@@ -1527,7 +1667,7 @@ _LETTER_CSS = """
          --line: #ced1d8; --bg: #ffffff; --soft: #f6f7f9; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; padding: 0; background: var(--bg); color: var(--ink);
-    font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-family: "Report Sans", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
     font-size: 10.5pt; line-height: 1.65; -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility; font-feature-settings: "kern" 1, "liga" 1; }}
 .page {{ max-width: 760px; margin: 0 auto; padding: 32px 44px 96px; }}
@@ -1656,6 +1796,16 @@ def _run(text: str, bold: bool = False, mono: bool = False, color: str | None = 
         rpr.append(f'<w:shd w:val="clear" w:color="auto" w:fill="{shade.lstrip("#").upper()}"/>')
     rpr_xml = f"<w:rPr>{''.join(rpr)}</w:rPr>" if rpr else ""
     return f'<w:r>{rpr_xml}<w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>'
+
+
+def _wordmark_runs_docx(firm_name: str, accent: str, head_color: str | None = None) -> str:
+    """The firm wordmark as DOCX runs: BOLD dark head + BOLD accent trailing token (e.g. 'Redstrike ' + red
+    'AI'). `head_color` colours the head explicitly; omit it to inherit the paragraph style's colour."""
+    head, last = _split_wordmark(firm_name)
+    runs = _run(head, bold=True, color=head_color)
+    if last:
+        runs += _run(last, bold=True, color=accent)
+    return runs
 
 
 def _inline_runs_docx(text: str) -> str:
@@ -1850,7 +2000,8 @@ def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str,
         parts.append(_para(_docx_image_run(logo_rid, 46), jc="center"))
     else:
         parts.append(_text_para(brand.logo_text, jc="center"))
-    parts.append(_text_para(brand.firm_name, style="Title", jc="center"))
+    parts.append(_para(_wordmark_runs_docx(brand.firm_name, brand.accent_color),
+                       style="Title", jc="center"))
     parts.append(_text_para(brand.firm_tagline, jc="center"))
     parts.append(_text_para(brand.letterhead, jc="center"))
     parts.append(_para(_run(brand.confidentiality, bold=True, color=brand.accent_color), jc="center"))
@@ -1937,7 +2088,8 @@ def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: 
     # --- letterhead ---
     if logo_rid:
         parts.append(_para(_docx_image_run(logo_rid, 34)))
-    parts.append(_para(_run(brand.firm_name, bold=True, color=brand.primary_color)))
+    parts.append(_para(_wordmark_runs_docx(brand.firm_name, brand.accent_color,
+                                           head_color=brand.primary_color)))
     parts.append(_text_para(brand.firm_tagline))
     if not logo_rid:
         parts.append(_text_para(brand.logo_text))
@@ -1961,12 +2113,12 @@ def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: 
     return _docx_document(parts)
 
 
-# The DOCX names "Inter" as the document font (the reader supplies the glyphs -- expected for a .docx).
+# The DOCX names the bundled grotesque (Report Sans) as the document font (the reader supplies the glyphs).
 # A clean monospace (Source Code Pro) is named for code + evidence. Heading colours track the brand primary.
 _DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="{_W}">
   <w:docDefaults><w:rPrDefault><w:rPr>
-    <w:rFonts w:ascii="Inter" w:hAnsi="Inter" w:cs="Inter"/><w:color w:val="2F3440"/><w:sz w:val="19"/>
+    <w:rFonts w:ascii="{_DOCX_SANS_FONT}" w:hAnsi="{_DOCX_SANS_FONT}" w:cs="{_DOCX_SANS_FONT}"/><w:color w:val="2F3440"/><w:sz w:val="19"/>
   </w:rPr></w:rPrDefault></w:docDefaults>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
     <w:pPr><w:spacing w:after="140" w:line="288" w:lineRule="auto"/></w:pPr></w:style>
@@ -2134,7 +2286,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     """Native PDF via reportlab (only reached when reportlab is importable -- not in CI). Renders the
     clean "assessment report" house style: a dark dramatic cover, a Document-control page, a ToC, a
     findings overview (stat card + index) and risk-ordered finding cards, with a running header/footer.
-    Uses the bundled Inter family when available, degrading to Helvetica otherwise."""
+    Uses the bundled Report Sans grotesque when available, degrading to Helvetica otherwise."""
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
@@ -2147,11 +2299,13 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    fonts = _register_inter_reportlab()
+    fonts = _register_sans_reportlab()
     if fonts:
         BODY_F, BOLD_F, HEAD_F, _ITAL_F = fonts["body"], fonts["bold"], fonts["semibold"], fonts["italic"]
-    else:  # graceful fallback -- no bundled Inter / reportlab TTF support
+        MED_F = fonts.get("medium", HEAD_F)
+    else:  # graceful fallback -- no bundled Report Sans / reportlab TTF support
         BODY_F, BOLD_F, HEAD_F, _ITAL_F = "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Helvetica-Oblique"
+        MED_F = "Helvetica-Bold"
     # Clean monospace (Source Code Pro) for EVERY code rendering -- inline pills, the dark terminal panels,
     # and the CVSS-vector / mono table cells -- degrading to Courier only when the bundle/reportlab is absent.
     _mono_fonts = _register_scp_reportlab()
@@ -2181,8 +2335,16 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     soft = colors.HexColor(SOFT)
     cover_bg = colors.HexColor(COVER_BG)
     W, H = A4
-    LM = RM = 16 * mm
-    CONTENT_W = W - LM - RM
+    # Side margins: the body content band must land at x=30 -> ~565 (matching the reference's 30->566 band on
+    # the 595pt A4 page). reportlab's SimpleDocTemplate Frame adds a default 6pt inner padding on each side, so
+    # the page margin is set to 24 and the content edges land at 24+6 = 30 (left) and W-24-6 = 565 (right).
+    # The running header/footer and every full-width table/terminal key off CX / CR / CONTENT_W, so they all
+    # align to the same 30 -> 565 band.
+    LM = RM = 24
+    _FPAD = 6                       # reportlab Frame default inner padding (per side)
+    CX = LM + _FPAD                 # left edge of the body content band (~30)
+    CR = W - RM - _FPAD             # right edge of the body content band (~565)
+    CONTENT_W = CR - CX             # ~535, so full-width tables/terminals span flush 30 -> 565
 
     # Body = 9pt / 13.5 leading (leading ~1.5, matching the sample's clean, airy-but-tight rhythm).
     body = ParagraphStyle("Body", fontName=BODY_F, fontSize=9, leading=13.5, textColor=ink, spaceAfter=6)
@@ -2197,7 +2359,8 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
     code = ParagraphStyle("Code", fontName=MONO_F, fontSize=8, leading=11.5, textColor=ink,
                           backColor=soft, borderColor=hair, borderWidth=0.5, borderPadding=6,
                           spaceBefore=3, spaceAfter=6)
-    pill_st = ParagraphStyle("Pill", fontName=BODY_F, fontSize=8, leading=10)
+    # Severity pill text: the medium grotesque at 7.5pt (matching the reference's NSMed 7.5 pills).
+    pill_st = ParagraphStyle("Pill", fontName=MED_F, fontSize=7.5, leading=9.5)
     tag_st = ParagraphStyle("Tag", fontName=BODY_F, fontSize=8, leading=10, textColor=ink)
     mono_body = ParagraphStyle("MonoBody", fontName=MONO_F, fontSize=8.3, leading=12, textColor=ink)
     code_dark = ParagraphStyle("CodeDark", fontName=MONO_LIGHT_F, fontSize=8, leading=12,
@@ -2294,14 +2457,20 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         canvas.setFillColor(colors.white)
         canvas.rect(0, H - strip_h, W, strip_h, stroke=0, fill=1)
         bx_sz, gap = 26, 12
-        canvas.setFont(HEAD_F, 16)
-        firm = brand.firm_name
-        tw = stringWidth(firm, HEAD_F, 16)
+        # BOLD wordmark: dark head + accent trailing token (e.g. "Redstrike " dark + "AI" red).
+        wm_head, wm_last = _split_wordmark(brand.firm_name)
+        canvas.setFont(BOLD_F, 16)
+        tw = stringWidth(wm_head + wm_last, BOLD_F, 16)
         sx = (W - (bx_sz + gap + tw)) / 2.0
         cy = H - strip_h / 2.0
         draw_logo_tile(canvas, sx, cy - bx_sz / 2.0, bx_sz)
+        wx = sx + bx_sz + gap
+        canvas.setFont(BOLD_F, 16)
         canvas.setFillColor(strong)
-        canvas.drawString(sx + bx_sz + gap, cy - 5.7, firm)
+        canvas.drawString(wx, cy - 5.7, wm_head)
+        if wm_last:
+            canvas.setFillColor(accent)
+            canvas.drawString(wx + stringWidth(wm_head, BOLD_F, 16), cy - 5.7, wm_last)
         # white footer strip: copyright left, classification right
         foot_h = 46
         canvas.setFillColor(colors.white)
@@ -2372,27 +2541,31 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         hy = H - 14 * mm
         canvas.setFont(BODY_F, 8)
         canvas.setFillColor(muted)
-        canvas.drawString(LM, hy, _trunc(brand.firm_name, BODY_F, 8, CONTENT_W * 0.42))
+        canvas.drawString(CX, hy, _trunc(brand.firm_name, BODY_F, 8, CONTENT_W * 0.42))
         conf = "Confidential"
         cw = stringWidth(conf, BODY_F, 8)
         sep = "   |   "
         title_r = _trunc(model.title, BODY_F, 8, CONTENT_W * 0.5) + sep
         canvas.setFillColor(accent)
-        canvas.drawRightString(W - RM, hy, conf)
+        canvas.drawRightString(CR, hy, conf)
         canvas.setFillColor(muted)
-        canvas.drawRightString(W - RM - cw, hy, title_r)
+        canvas.drawRightString(CR - cw, hy, title_r)
         canvas.setStrokeColor(hair)
         canvas.setLineWidth(0.5)
-        canvas.line(LM, H - 15.6 * mm, W - RM, H - 15.6 * mm)
-        # footer: brand logo mark + firm (left), page number (right)
+        canvas.line(CX, H - 15.6 * mm, CR, H - 15.6 * mm)
+        # footer: brand logo mark + BOLD wordmark (dark head + accent trailing token), page number (right)
         fy = 12 * mm
-        draw_logo_tile(canvas, LM, fy - 3.8, 13)
+        draw_logo_tile(canvas, CX, fy - 3.8, 13)
+        fm_head, fm_last = _split_wordmark(brand.firm_name)
+        canvas.setFont(BOLD_F, 9)
         canvas.setFillColor(strong)
-        canvas.setFont(HEAD_F, 9)
-        canvas.drawString(LM + 18, fy - 1.5, brand.firm_name)
+        canvas.drawString(CX + 18, fy - 1.5, fm_head)
+        if fm_last:
+            canvas.setFillColor(accent)
+            canvas.drawString(CX + 18 + stringWidth(fm_head, BOLD_F, 9), fy - 1.5, fm_last)
         canvas.setFillColor(muted)
         canvas.setFont(BODY_F, 8)
-        canvas.drawRightString(W - RM, fy - 1.5, f"{max(doc.page - 1, 1):02d}")
+        canvas.drawRightString(CR, fy - 1.5, f"{max(doc.page - 1, 1):02d}")
         canvas.restoreState()
 
     # ----------------------------------------------------------------------------- table + pill helpers
@@ -2426,22 +2599,27 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         return _rounded(data, styles, col_widths=[CONTENT_W * 0.30, CONTENT_W * 0.70])
 
     def pill(severity, cvss=""):
+        # Severity pill measured 1:1 from the reference: a stadium-rounded tint fill (~13.5pt tall), the
+        # label in the severity colour, and -- when a CVSS score is present -- the score in the SAME colour
+        # after a thin tint divider. Medium grotesque, 7.5pt, ~7pt side padding, ~2pt vertical padding.
         fg = SEVERITY_CHIP_TEXT.get(severity, MUTED)
         tint = SEVERITY_TINT.get(severity, "#eef1f5")
+        divider = SEVERITY_PILL_DIVIDER.get(severity, "#dfe3e9")
         label = severity.capitalize()
-        txt = f'<font color="{fg}"><b>{label}</b></font>'
+        txt = f'<font color="{fg}">{esc(label)}</font>'
         plain = label
         if cvss:
-            txt += f'&nbsp;&nbsp;<font color="{MUTED}">{esc(cvss)}</font>'
-            plain += "   " + cvss
-        wtext = stringWidth(plain, BODY_F, 8) + 20
+            txt += (f'&nbsp;&nbsp;<font color="{divider}">|</font>&nbsp;&nbsp;'
+                    f'<font color="{fg}">{esc(cvss)}</font>')
+            plain += "   |   " + cvss
+        wtext = stringWidth(plain, MED_F, 7.5) + 16  # ~7pt side padding + a little slack for the nbsp gaps
         t = Table([[Paragraph(txt, pill_st)]], colWidths=[wtext], hAlign="LEFT")
         t.setStyle(TableStyle([
-            ("ROUNDEDCORNERS", [9, 9, 9, 9]),
+            ("ROUNDEDCORNERS", [7, 7, 7, 7]),
             ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(tint)),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-            ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9)]))
+            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7)]))
         return t
 
     def _tag_chip(label):
@@ -2742,7 +2920,7 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
 def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pragma: no cover
     """Native letter/attestation PDF via reportlab (only reached when reportlab is importable -- not in CI):
     letterhead + date + addressee + body + signature block. No cover/ToC/section numbering. Uses the
-    bundled Inter family when available, degrading to Helvetica otherwise."""
+    bundled Report Sans grotesque when available, degrading to Helvetica otherwise."""
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
@@ -2755,7 +2933,7 @@ def _render_letter_pdf_reportlab(model, out_path, brand, now, spec=None):  # pra
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    fonts = _register_inter_reportlab()
+    fonts = _register_sans_reportlab()
     if fonts:
         BODY_F, BOLD_F, HEAD_F = fonts["body"], fonts["bold"], fonts["semibold"]
     else:
@@ -2997,10 +3175,10 @@ def selftest() -> None:
     assert "<title>" in html_doc and "Table of Contents" in html_doc
     assert "sev-badge" in html_doc and "RS-2026-001" in html_doc
     assert "&lt;payload&gt;" in html_doc  # payload escaped, not an injected tag
-    # Inter is the report typeface; findings render as clean severity-tinted cards.
-    assert 'font-family: "Inter"' in html_doc
+    # Report Sans is the report typeface; findings render as clean severity-tinted cards.
+    assert 'font-family: "Report Sans"' in html_doc
     assert "finding-head" in html_doc and 'class="lvl3 finding' in html_doc
-    if inter_available_for_html():  # bundled Inter -> embedded offline via @font-face
+    if sans_available_for_html():  # bundled Report Sans -> embedded offline via @font-face
         assert "@font-face" in html_doc and "data:font/woff2;base64," in html_doc
     import re as _re
     assert _re.findall(r"\{[a-z_]+\}", html_doc) == []  # no leftover .format() placeholders
