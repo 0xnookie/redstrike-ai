@@ -1494,7 +1494,7 @@ blockquote p {{ margin: 0; }}
     padding-bottom: 6px; border-bottom: 1px dashed var(--hair); }}
 /* dark "command window" code block -- fenced/block code only; INLINE `code` stays a light pill.
    Flush outer margin (matches the reference's terminals); internal padding stays on .code-body/.code-head. */
-.codeblock {{ margin: 2px 0; border-radius: 9px; overflow: hidden; background: #0d1014; }}
+.codeblock {{ margin: 6px 0; border-radius: 9px; overflow: hidden; background: #0d1014; }}
 .codeblock .code-head {{ background: #23282f; color: #7d8590; padding: 9px 20px; font-size: 0.72em;
     font-family: {mono}; letter-spacing: .03em; }}
 .codeblock pre.code-body {{ margin: 0; border: 0; border-radius: 0; background: #0d1014; color: #e6edf3;
@@ -2968,6 +2968,9 @@ def _render_pdf_reportlab(model: ReportModel, out_path, brand: BrandConfig, now:
         elif blk.kind == "blockquote":
             flow.append(Paragraph(f"<i>{inline(' '.join(blk.lines))}</i>", bodym))
         elif blk.kind == "code":
+            # a little air before each terminal so consecutive PoC windows (e.g. "Reproduction · commands"
+            # then "Captured request/response · <file>") are visibly separated, not flush against each other
+            flow.append(Spacer(1, 6))
             flow.append(dark_code(blk))
         elif blk.kind == "table" and blk.rows:
             flow.append(md_table(blk.rows))
