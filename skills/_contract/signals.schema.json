@@ -79,6 +79,7 @@
         "asset:binary",
         "asset:idp-tenant",
         "tech:edge-appliance",
+        "tech:ml-serving",
         "scope:social-authorized",
         "finding:accepted"
       ]

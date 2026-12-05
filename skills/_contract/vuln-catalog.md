@@ -126,6 +126,7 @@ The table above is the web surface. The framework also ships these domains as fi
 - **Active Directory**: `ad-initial-access` · `ad-kerberos` · `ad-acl-abuse` · `ad-adcs` · `ad-lateral-movement` (feeder `ad-context`).
 - **Enterprise Identity (IdP)**: `idp-okta` · `idp-entra` (shared base `idp-base`; feeder `idp-context`; benign tenant+misconfig confirmation, no live account takeover — external / cloud-tenant, the on-prem counterpart of the AD family).
 - **Edge appliance**: `edge-appliance` (internet-facing vCenter / enterprise-VPN CVE hunter; feeder `framework-base`; detection-first, exploitation deferred to `exploit-generator`).
+- **ML/AI serving infrastructure**: `ml-infra` (the ML compute/serving/orchestration plane — Ray dashboard+Jobs API / MLflow / NVIDIA Triton / TorchServe / Jupyter / Kubeflow / Gradio / Ollama / vLLM; feeder `framework-base`; detection-first — presence+version+an unauthenticated behaviour/body differential, exploitation deferred to `exploit-generator`; route-level exposure → `exposed-surface`, secret values → `secrets`, a malicious model-artifact load → `ai-supply-chain`, a model-download SSRF → `ssrf-*`).
 - **Cloud & container**: `cloud` · `container-escape` · `k8s-attacks` · `sccm-exploitation`.
 - **Host post-exploitation**: `linux-privesc` · `windows-privesc` · `credential-access` · `persistence`.
 - **Mobile / IoT / wireless**: `mobile` · `iot` · `wireless`.
