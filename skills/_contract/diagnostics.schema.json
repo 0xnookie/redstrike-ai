@@ -44,7 +44,16 @@
         "empty_recon": { "$ref": "#/$defs/empty_recon" },
         "phase_tally": { "type": "array", "items": { "$ref": "#/$defs/phase" } },
         "gate_summary": { "$ref": "#/$defs/gate_summary" },
-        "tooling_health": { "$ref": "#/$defs/tooling_health" }
+        "tooling_health": { "$ref": "#/$defs/tooling_health" },
+        "loop_reason": {
+          "enum": ["done", "budget-exhausted", "max-invocations", "wall-clock", "blocked-on-approval", "no-progress", "engine-crash", "blocked-on-transport"],
+          "description": "OPTIONAL (autonomous looped runs only): the STRUCTURED, machine-readable reason the whole resume loop stopped (KEYSTONE B) — a typed field the fleet supervisor / solo auto-resume / console branch on instead of parsing the prose degraded_reason. Absent for an interactive / close-path record (no loop)."
+        },
+        "redrivable": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "OPTIONAL (autonomous looped runs only): the count of coverage categories still pending/blocked (re-drivable) when the loop stopped — the enabler for auto-resuming a resumable partial. Absent for an interactive / close-path record."
+        }
       }
     },
     "tool_failure": {

@@ -2316,6 +2316,31 @@ def _model_diversity_check(eng: Path, findings: list) -> tuple:
                 f"[warning — never a hard fail]")
             summary["self_report_mismatch"] = True
             summary["warned"] = True
+
+    # Routing-$ observability (Wave-2 measurement activation): MEASURE the realized reviewer-model split vs the
+    # `reviewers -> sonnet` tiering. That findings-per-$ saving only LANDS if the reviewers ACTUALLY ran on the
+    # cheaper pinned family — the one captured ledger showed all-opus, so the saving never materialized. Record
+    # the split as a deliverable fact and WARN when a reviewer ran on the executor-convention family (opus)
+    # despite the pin (the saving lost), or when no reviewer dispatch was recorded at all (can't be measured).
+    try:
+        split = ml.reviewer_split(eng)
+    except Exception:  # noqa: BLE001 — a routing-$ read must never crash the completion gate
+        split = None
+    if isinstance(split, dict):
+        summary["reviewer_split"] = split
+        # The "couldn't measure the reviewer split" case (ledger present, no reviewer dispatch recorded) is
+        # surfaced as a recorded fact + the routing-$ summary line ("not measured") — NOT a top-level warning,
+        # so a genuine cross-model engagement that simply hasn't recorded reviewers stays un-warned. The
+        # LEDGER-ABSENT case is already a hard warning above. Only the real cost REGRESSION warns here.
+        if split.get("measured") and split.get("ran_opus_despite_pin"):
+            warnings.append(
+                f"routing-$ observability (model-ledger): {split.get('off_pin')} of {split.get('total')} "
+                f"reviewer dispatch(es) ran OFF the '{split.get('pin')}' pin (realized split "
+                f"{split.get('by_family')}) — a reviewer ran on the executor-convention family "
+                f"'{getattr(ml, 'EXECUTOR_CONVENTION_FAMILY', 'opus')}' despite the `reviewers -> "
+                f"{split.get('pin')}` tiering, so the findings-per-$ saving did NOT materialize (the "
+                f"all-opus-fallback regression). Surfaced as a measured fact. [warning — never a hard fail]")
+            summary["warned"] = True
     return warnings, summary
 
 
@@ -2990,6 +3015,17 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
         print(f"\n{_div_mark} cross-model diversity: {diversity_summary.get('reason', '(not measured)')}")
+        # Routing-$ observability (Wave-2) — the realized reviewer-model split vs the `reviewers -> sonnet`
+        # pin, a VISIBLE measured fact (the findings-per-$ saving only lands if reviewers actually ran sonnet).
+        _rs = diversity_summary.get("reviewer_split")
+        if isinstance(_rs, dict):
+            if not _rs.get("measured"):
+                print("ℹ routing-$: no reviewer dispatch recorded — reviewer-model split not measured")
+            else:
+                _rs_mark = "⚠" if _rs.get("ran_opus_despite_pin") else "✓"
+                print(f"{_rs_mark} routing-$: reviewer split {_rs.get('by_family')} vs pin "
+                      f"'{_rs.get('pin')}' — {_rs.get('off_pin')}/{_rs.get('total')} off-pin"
+                      + ("  (opus-despite-pin: saving NOT realized)" if _rs.get("ran_opus_despite_pin") else ""))
         if all_warnings:
             print("\n⚠ warnings (non-failing):")
             for w in all_warnings:

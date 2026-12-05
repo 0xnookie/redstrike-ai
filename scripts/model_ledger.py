@@ -192,6 +192,23 @@ def record(engagement, role, category, model, agent_id=None, ts=None) -> dict:
     return entry
 
 
+def record_safe(engagement, role, model, category=None, agent_id=None, ts=None):
+    """NON-RAISING thin wrapper around ``record`` for the DISPATCH code path (Keystone A).
+
+    The whole point of the model ledger is that it is populated for EVERY engagement without relying on the
+    orchestrator prose — so it is called from the per-leg/per-shard dispatch (runloop) and from the
+    interactive run path, where a raise or a slow write must NEVER break or stall a hunt. This swallows every
+    exception (returns None) and SKIPS a falsy/unknown model (an un-resolvable `inherit` default is recorded
+    NOWHERE rather than as a meaningless entry — the diversity gate then honestly reports 'not measured'
+    instead of a fabricated family). Returns the written entry, or None when it skipped/failed."""
+    try:
+        if not str(model or "").strip():
+            return None
+        return record(engagement, role, category, model, agent_id=agent_id, ts=ts)
+    except Exception:  # noqa: BLE001 — a ledger write can never break the dispatch it instruments
+        return None
+
+
 def read(engagement) -> dict:
     """The engagement's model ledger as a dict (always with an `entries` list), or an empty skeleton when the
     file is absent/unreadable. Never raises."""
@@ -274,6 +291,53 @@ def diversity_assessment(engagement) -> dict:
     }
 
 
+# --- routing-$ observability (Wave-2 measurement activation) ----------------------------------------- #
+# The `reviewers -> sonnet` tiering (reviewer-model-tiering.md) is the findings-per-$ lever: reviewers are the
+# largest agent population and were retiered to the cheaper model. But that cost saving only MATERIALIZES if
+# the reviewers ACTUALLY run on the pinned (cheaper) family — the one captured ledger showed all-opus, so the
+# saving never landed. These pure helpers MEASURE the realized reviewer split against the pin so a silent
+# opus-fallback (cost saving lost) is a recorded, visible fact — never an assertion. Pure reads; never raise.
+REVIEWER_PIN_FAMILY = "sonnet"       # the family the `*-verify` reviewers are pinned to (reviewer-model-tiering.md)
+EXECUTOR_CONVENTION_FAMILY = "opus"  # executors run inherit -> opus (the cyber-safeguard keeps them on opus)
+
+
+def reviewer_split(engagement, pin: str = REVIEWER_PIN_FAMILY) -> dict:
+    """The realized reviewer-model split (sonnet vs opus vs …) recorded in runtime/model_ledger.json.
+
+    Returns {by_family, total, pin, off_pin, off_pin_families, ran_opus_despite_pin, measured}:
+      * by_family — {family: count} across every `reviewer` + `secondary-review` record (the verification
+        population the tiering targets);
+      * total — reviewer dispatches recorded;
+      * off_pin — how many ran on a family OTHER than ``pin`` (the cost saving that did NOT materialize);
+      * ran_opus_despite_pin — True iff a reviewer ran on the executor-convention family (opus) while pinned
+        to the cheaper family (the exact `reviewers->sonnet saving never landed` regression);
+      * measured — total > 0 (False ⇒ no reviewer dispatch recorded, so the split can't be measured).
+    Pure; never raises."""
+    by_family: dict = {}
+    for e in read(engagement).get("entries") or []:
+        if not isinstance(e, dict):
+            continue
+        if str(e.get("role") or "") not in ("reviewer", "secondary-review"):
+            continue
+        fam = e.get("model_family") or model_family(e.get("model"))
+        if not fam:
+            continue
+        by_family[fam] = by_family.get(fam, 0) + 1
+    total = sum(by_family.values())
+    pin_fam = model_family(pin) or pin
+    off = {f: n for f, n in by_family.items() if f != pin_fam}
+    return {
+        "by_family": dict(sorted(by_family.items())),
+        "total": total,
+        "pin": pin_fam,
+        "off_pin": sum(off.values()),
+        "off_pin_families": sorted(off),
+        "ran_opus_despite_pin": (pin_fam != EXECUTOR_CONVENTION_FAMILY
+                                 and by_family.get(EXECUTOR_CONVENTION_FAMILY, 0) > 0),
+        "measured": total > 0,
+    }
+
+
 def selftest() -> int:
     import tempfile
     # family normalization — every spelling of a family collapses to one token
@@ -304,8 +368,28 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as d:
         a3 = diversity_assessment(Path(d))
         assert a3["cross_model_available"] is False and a3["executors_models"] == [], a3
+    # record_safe: non-raising, skips a falsy model, swallows a bad role
+    with tempfile.TemporaryDirectory() as d:
+        eng = Path(d)
+        assert record_safe(eng, "executor", "") is None            # falsy model -> skip
+        assert record_safe(eng, "banana", "opus") is None          # bad role -> swallowed, not raised
+        assert record_safe(eng, "reviewer", "sonnet", "xss") is not None
+        assert len(read(eng)["entries"]) == 1
+    # reviewer_split: realized reviewer family split + off-pin / opus-despite-pin flags
+    with tempfile.TemporaryDirectory() as d:
+        eng = Path(d)
+        assert reviewer_split(eng)["measured"] is False            # no reviewer recorded
+        record(eng, "reviewer", "xss", "sonnet")
+        record(eng, "reviewer", "sqli", "sonnet")
+        sp = reviewer_split(eng)
+        assert sp["measured"] and sp["total"] == 2 and sp["off_pin"] == 0, sp
+        assert sp["ran_opus_despite_pin"] is False, sp
+        record(eng, "reviewer", "idor", "opus")                    # ran opus despite the sonnet pin
+        sp2 = reviewer_split(eng)
+        assert sp2["off_pin"] == 1 and sp2["off_pin_families"] == ["opus"], sp2
+        assert sp2["ran_opus_despite_pin"] is True, sp2
     print("model_ledger.py selftest: OK (family-normalize, record/read round-trip, diversity True/False, "
-          "empty-ledger safe)")
+          "empty-ledger safe, record_safe, reviewer_split)")
     return 0
 
 
@@ -358,6 +442,15 @@ def main() -> int:
             print(f"  adversary : {a['adversary_model']}")
             print(f"  cross_model_available: {a['cross_model_available']}")
             print(f"  {a['reason']}")
+            sp = reviewer_split(args.engagement)
+            if sp["measured"]:
+                print(f"  reviewer split (pin={sp['pin']}): {sp['by_family']}"
+                      + (f"  -- {sp['off_pin']} off-pin ({', '.join(sp['off_pin_families'])})"
+                         if sp["off_pin"] else "  -- all on pin")
+                      + ("  [reviewers ran OPUS despite the pin -- the findings-per-$ saving did NOT land]"
+                         if sp["ran_opus_despite_pin"] else ""))
+            else:
+                print("  reviewer split: no reviewer dispatch recorded -- not measured")
         return 0
     ap.error("choose a subcommand: record / read / assess  (or --selftest)")
 

@@ -2444,6 +2444,47 @@ class TestModelDiversityVisibility(unittest.TestCase):
             self.assertEqual(self._diversity_warns(payload), [], payload["warnings"])
             self.assertFalse(payload["diversity"]["warned"])
 
+    def _routing_warns(self, payload):
+        return [w for w in payload["warnings"] if "routing-$" in w.lower()]
+
+    def test_reviewers_ran_opus_despite_pin_warns(self):
+        """Routing-$ observability (Wave-2): the realized ledger shows reviewers ran on OPUS despite the
+        `reviewers -> sonnet` pin — the findings-per-$ saving never landed => a WARNING + the split is a
+        recorded deliverable fact; gate still PASSES (never a hard fail on model spend)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = self._complete_report_eng(d, exhaustion_model="sonnet")
+            ml.record(eng, "executor", "xss", "opus")
+            ml.record(eng, "exhaustion-adversary", None, "sonnet")        # cross-model OK (no diversity warn)
+            ml.record(eng, "reviewer", "xss", "opus", agent_id="xss-reflected-verify")  # OFF the sonnet pin
+            ml.record(eng, "reviewer", "idor", "claude-opus-4-8", agent_id="idor-verify")
+            payload, _ = self._run(eng)
+            self.assertTrue(payload["pass"], payload)                     # warning, not a hard fail
+            split = payload["diversity"].get("reviewer_split")
+            self.assertIsInstance(split, dict)
+            self.assertTrue(split["ran_opus_despite_pin"], split)
+            self.assertEqual(split["off_pin"], 2, split)
+            self.assertTrue(payload["diversity"]["warned"])
+            self.assertTrue(self._routing_warns(payload), payload["warnings"])
+            self.assertFalse(any("routing-$" in e.lower() for e in payload["exhaustion_review_errors"]))
+
+    def test_reviewers_on_sonnet_pin_no_routing_warning(self):
+        """The reviewers actually ran on the pinned sonnet family => the saving landed => NO routing-$
+        warning, and the split is recorded as a measured fact (off_pin == 0)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = self._complete_report_eng(d, exhaustion_model="sonnet")
+            ml.record(eng, "executor", "xss", "opus")
+            ml.record(eng, "exhaustion-adversary", None, "sonnet")
+            ml.record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify")
+            ml.record(eng, "reviewer", "idor", "claude-sonnet-4-5", agent_id="idor-verify")
+            payload, _ = self._run(eng)
+            self.assertTrue(payload["pass"], payload)
+            split = payload["diversity"].get("reviewer_split")
+            self.assertIsInstance(split, dict)
+            self.assertFalse(split["ran_opus_despite_pin"], split)
+            self.assertEqual(split["off_pin"], 0, split)
+            self.assertTrue(split["measured"], split)
+            self.assertEqual(self._routing_warns(payload), [], payload["warnings"])
+
     def test_exhaustion_hard_gate_pass_condition_unchanged(self):
         """The diversity work must NOT convert the exhaustion gate into a model-equality hard-fail: a
         same-model engagement with a no_gaps_found verdict still PASSES the hard gate (only a warning fires),

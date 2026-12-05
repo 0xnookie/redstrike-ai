@@ -15,8 +15,14 @@ WHAT THIS ADDS (and nothing it must not)
   * a GLOBAL rps / egress GOVERNOR so K concurrent runs cannot estate-wide-ban a shared WAF / IP: a global
     concurrency cap PLUS a per-run rps cap (``REDSTRIKE_MAX_RPS`` in each worker's env) whose sum across the
     fleet stays under a global ceiling — honoured by the SAME rate_gate every single run already runs;
-  * AUTO-RESUME of a run that parked on a pending approval: once the operator approves (the pending queue
-    drains), the fleet re-drives that engagement with ``--resume`` — fire-and-forget, no babysitting;
+  * AUTO-RESUME of a resumable run — three shapes, all fire-and-forget, all bounded by ``max_resumes``:
+      - parked on a pending approval: once the operator approves (the pending queue drains), the fleet
+        re-drives that engagement with ``--resume``;
+      - a CEILING PARTIAL (the solo loop hit its invocations / wall-clock ceiling with re-drivable coverage
+        still pending, per the structured ``loop_reason`` + ``redrivable`` the worker persists): re-driven
+        immediately — the run wasn't done, it ran out of one budget dimension with work left;
+      - a TRANSPORT BLOCK (egress blocked / WAF-banned): re-queued on a timed, exponential cool-off
+        (~15m, capped at 6h) so a shared egress IP is given time to recover instead of being hammered;
   * NOTIFICATIONS: a parked / finding-producing fleet run pings the operator (via ``notifier``) so an
     unattended fleet is observable.
 
@@ -55,6 +61,26 @@ STOPPED = "stopped"     # the operator stopped the fleet (or this target) — re
 
 _TERMINAL = frozenset({DONE, FAILED, STOPPED})
 _ACTIVE = frozenset({RUNNING})
+
+# --- structured loop STOP-REASON (mirrors runloop.LOOP_REASONS; duplicated as literals so the fleet stays
+#     importable WITHOUT the loop, exactly like _read_pending_approvals duplicates runloop's reader) --------
+LR_MAX_INVOCATIONS = "max-invocations"
+LR_WALL_CLOCK = "wall-clock"
+LR_BLOCKED_ON_TRANSPORT = "blocked-on-transport"
+# a ceiling partial (hit an invocations/wall-clock ceiling with re-drivable work left) is auto-resumable NOW;
+# a transport block is auto-resumable after a timed cool-off.
+_CEILING_PARTIAL_REASONS = frozenset({LR_MAX_INVOCATIONS, LR_WALL_CLOCK})
+_COOLOFF_REASONS = frozenset({LR_BLOCKED_ON_TRANSPORT})
+# auto-resume cool-off for a transport-blocked partial: exponential, anchored at ~15m, capped at 6h.
+RESUME_COOLOFF_BASE_SECONDS = 15 * 60
+RESUME_COOLOFF_CAP_SECONDS = 6 * 3600
+
+
+def resume_cooloff_seconds(resumes: int, *, base: float = RESUME_COOLOFF_BASE_SECONDS,
+                           cap: float = RESUME_COOLOFF_CAP_SECONDS) -> float:
+    """Cool-off before re-queuing a TRANSPORT-blocked partial: exponential in prior resumes, capped. Mirrors
+    runloop.resume_cooloff_seconds (duplicated stdlib-only so the fleet needs no runloop import). Pure."""
+    return min(max(0.0, base) * (2 ** max(0, int(resumes))), max(0.0, cap))
 
 # --- defaults ----------------------------------------------------------------
 DEFAULT_MAX_CONCURRENCY = 2       # how many engagements run AT ONCE (the first WAF-egress lever)
@@ -225,6 +251,26 @@ def _read_accepted_findings(eng_dir: Path) -> int:
         return 0
 
 
+def _read_loop_outcome(eng_dir: Path) -> tuple:
+    """(loop_reason, redrivable) from the LATEST runtime/diagnostics.json run — the STRUCTURED stop-reason the
+    worker's post-run gate persists (KEYSTONE B). The fleet AUTO-RESUMES on it. (None, 0) when there is no
+    concluded run. Duplicated stdlib-only (mirrors runloop.read_loop_outcome) so the fleet needs no runloop
+    import; fail-safe, never raises."""
+    try:
+        diag = json.loads((Path(eng_dir) / "runtime" / "diagnostics.json").read_text(encoding="utf-8"))
+        runs = diag.get("runs") if isinstance(diag, dict) else None
+        run = runs[-1] if isinstance(runs, list) and runs and isinstance(runs[-1], dict) else None
+        if not run:
+            return None, 0
+        try:
+            redriv = int(run.get("redrivable") or 0)
+        except (TypeError, ValueError):
+            redriv = 0
+        return run.get("loop_reason"), redriv
+    except Exception:
+        return None, 0
+
+
 # --- a fleet target ----------------------------------------------------------
 @dataclass
 class FleetTarget:
@@ -236,6 +282,8 @@ class FleetTarget:
     rc: int | None = None
     resumes: int = 0
     reason: str = ""
+    cooloff_until: float = 0.0   # a QUEUED (re-queued) target is not advanced until now >= this (transport
+                                 # cool-off before auto-resuming a BLOCKED_ON_TRANSPORT partial); 0 = ready now
     # watch baselines (not serialized to the operator view directly)
     _handle: object = field(default=None, repr=False)
     _last_pending: int = 0
@@ -246,6 +294,7 @@ class FleetTarget:
             "id": self.id, "status": self.status, "budget": round(self.budget, 4),
             "rps_cap": self.rps_cap, "pid": self.pid, "rc": self.rc,
             "resumes": self.resumes, "reason": self.reason,
+            "cooloff_until": round(self.cooloff_until, 3) if self.cooloff_until else 0,
         }
 
 
@@ -266,7 +315,7 @@ class FleetScheduler:
                  global_rps: float = DEFAULT_GLOBAL_RPS, run_opts: dict | None = None,
                  engagements_root: Path | None = None, eng_dir_for=None,
                  spawn=None, is_alive=None, rc_of=None, pending_approvals=None,
-                 accepted_findings=None, notify=None, emit=None, now=None,
+                 accepted_findings=None, loop_outcome=None, notify=None, emit=None, now=None,
                  max_resumes: int = DEFAULT_MAX_RESUMES, state_path: Path | None = None):
         ids = [str(i) for i in (ids or []) if str(i).strip()]
         self.max_concurrency = max(1, int(max_concurrency))
@@ -282,6 +331,7 @@ class FleetScheduler:
         self._rc_of = rc_of or default_rc
         self._pending = pending_approvals or (lambda i: _read_pending_approvals(self._eng_dir_for(i)))
         self._findings = accepted_findings or (lambda i: _read_accepted_findings(self._eng_dir_for(i)))
+        self._outcome = loop_outcome or (lambda i: _read_loop_outcome(self._eng_dir_for(i)))
         self._notify = notify
         self._emit = emit or (lambda _line: None)
         self._now = now or time.time
@@ -337,10 +387,10 @@ class FleetScheduler:
         with self._lock:
             self._outbox: list = []   # notifications queued during this locked step
             if not self._stopping:
-                self._reap()
+                self._reap(now)
                 self._auto_resume()
                 self._watch_running()
-                self._advance()
+                self._advance(now)
             self._write_state()
             snap = self._snapshot_locked()
             outbox = self._outbox
@@ -371,7 +421,7 @@ class FleetScheduler:
             "targets": targets,
         }
 
-    def _reap(self) -> None:
+    def _reap(self, now: float) -> None:
         for t in self._by_status(RUNNING):
             if self._is_alive(t._handle):
                 continue
@@ -388,14 +438,47 @@ class FleetScheduler:
                 self._emit(f"fleet · {t.id}: blocked on {pend} pending approval(s) — awaiting sign-off")
                 self._fire(t.id, "pending-approval",
                            f"{pend} action(s) await approval on {t.id} — approve to auto-resume")
+                continue
+            # No pending approval (or the resume cap is already hit) — consult the STRUCTURED stop-reason the
+            # worker's post-run gate persisted (KEYSTONE B). A RESUMABLE PARTIAL is auto-re-driven without
+            # operator action: a ceiling partial (invocations/wall-clock) with re-drivable coverage left
+            # resumes NOW; a transport block resumes after a timed cool-off (so a WAF-banned egress IP is not
+            # hammered). Bounded by max_resumes so an un-clearable block can't spin. Everything else is an
+            # honest DONE — the worker's own diagnostics record whether it was report-ready or a true partial.
+            reason, redrivable = self._read_outcome(t.id)
+            if pend == 0 and t.resumes < self.max_resumes and reason in _CEILING_PARTIAL_REASONS and redrivable > 0:
+                t.status = QUEUED
+                t.resumes += 1
+                t.cooloff_until = 0.0
+                t.reason = (f"ceiling partial ({reason}) with {redrivable} re-drivable categor(ies) left — "
+                            f"auto-resuming now ({t.resumes}/{self.max_resumes})")
+                self._emit(f"fleet · {t.id}: {reason} with {redrivable} re-drivable left — auto-resuming")
+                self._fire(t.id, "auto-resume",
+                           f"{t.id} hit {reason} with {redrivable} re-drivable categor(ies) — auto-resuming "
+                           f"({t.resumes}/{self.max_resumes})")
+                continue
+            if pend == 0 and t.resumes < self.max_resumes and reason in _COOLOFF_REASONS:
+                cool = resume_cooloff_seconds(t.resumes)
+                t.status = QUEUED
+                t.resumes += 1
+                t.cooloff_until = now + cool
+                t.reason = (f"transport blocked ({reason}) — cooling off {int(cool)}s then auto-resuming "
+                            f"({t.resumes}/{self.max_resumes})")
+                self._emit(f"fleet · {t.id}: transport blocked — cooling off {int(cool)}s before auto-resume")
+                self._fire(t.id, "auto-resume",
+                           f"{t.id} transport-blocked — cooling off {int(cool)}s then auto-resuming "
+                           f"({t.resumes}/{self.max_resumes})")
+                continue
+            t.status = DONE
+            if pend > 0:
+                t.reason = (f"finished with {pend} pending approval(s) still open "
+                            f"(resume cap {self.max_resumes} reached)")
+            elif reason in _CEILING_PARTIAL_REASONS or reason in _COOLOFF_REASONS:
+                t.reason = (f"partial ({reason}) but resume cap ({self.max_resumes}) reached — "
+                            f"left for the operator")
             else:
-                t.status = DONE
-                if pend > 0:
-                    t.reason = (f"finished with {pend} pending approval(s) still open "
-                                f"(resume cap {self.max_resumes} reached)")
-                else:
-                    t.reason = "worker finished (see its diagnostics for the honest outcome)"
-                self._emit(f"fleet · {t.id}: done (rc={t.rc})")
+                t.reason = "worker finished (see its diagnostics for the honest outcome)"
+            self._emit(f"fleet · {t.id}: done (rc={t.rc})")
 
     def _auto_resume(self) -> None:
         for t in self._by_status(BLOCKED):
@@ -425,9 +508,13 @@ class FleetScheduler:
                 self._fire(t.id, "pending-approval",
                            f"{pend} action(s) now await approval on {t.id}")
 
-    def _advance(self) -> None:
+    def _advance(self, now: float) -> None:
         for t in self.targets:
             if t.status != QUEUED:
+                continue
+            if t.cooloff_until and now < t.cooloff_until:
+                # Re-queued after a transport block but still cooling off — skip (don't consume a slot) and
+                # let a ready target take it; this target becomes eligible once the cool-off elapses.
                 continue
             if slots_free(self._running_count(), self.max_concurrency) <= 0:
                 break
@@ -442,6 +529,7 @@ class FleetScheduler:
             t._handle = handle
             t.pid = getattr(handle, "pid", None)
             t.status = RUNNING
+            t.cooloff_until = 0.0
             t._last_pending = self._safe(self._pending, t.id, 0)
             t._last_findings = self._safe(self._findings, t.id, 0)
             t.reason = ("running" if not resume else f"running (resume {t.resumes})")
@@ -499,6 +587,18 @@ class FleetScheduler:
             return int(v) if v is not None else default
         except Exception:
             return default
+
+    def _read_outcome(self, eng_id: str) -> tuple:
+        """(loop_reason, redrivable) for a target via the injectable reader — fail-safe, never raises."""
+        try:
+            reason, redriv = self._outcome(eng_id)
+        except Exception:
+            return None, 0
+        try:
+            redriv = int(redriv or 0)
+        except (TypeError, ValueError):
+            redriv = 0
+        return reason, redriv
 
     def _fire(self, eng_id: str, event: str, detail: str) -> None:
         # Queue the notification; tick() fires the outbox AFTER releasing the lock so a slow webhook

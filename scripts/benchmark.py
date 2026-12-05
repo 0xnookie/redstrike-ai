@@ -32,6 +32,10 @@ network) via scripts/validate.py, so the harness + target specs + category maps 
   --baseline   Score, then record it as benchmark/baselines/<target>.json (the floor to beat).
   --check      Score, compare to the recorded baseline, EXIT 2 on recall/precision regression > --tolerance
                or a reproducibility variance blowout > --max-variance.
+  --series     Score an --engagement against --target, APPEND a dated row to the committed score time-series
+               (benchmark/score_series.jsonl), and print the recall delta vs the baseline. The close-path
+               measurement hook (scripts/close.py calls it for a benchmarked engagement) — turns a one-shot
+               score into a durable, dated trend. EXIT 2 on a regression vs baseline.
   --scoreboard Regenerate benchmark/SCOREBOARD.md (the committed, public scorecard) from the baselines.
   --ablation   MEASURE the review gate's worth: precision/FP-discipline DELTA of the gated path vs a bare
                same-model baseline (one variable; model held constant) against the FP-trap target. Run on
@@ -68,6 +72,8 @@ BENCH = ROOT / "benchmark"
 TARGETS = BENCH / "targets"
 BASELINES = BENCH / "baselines"
 RESULTS = BENCH / "results"
+SERIES = BENCH / "score_series.jsonl"   # the COMMITTED dated score time-series (one row appended per close;
+                                        # under benchmark/, NOT benchmark/results/, so it is tracked, not scratch)
 LABS = BENCH / "labs"
 FIXTURES = BENCH / "fixtures"
 RD_DIR = BENCH / "reviewer-discipline"          # the per-class reviewer-gate discipline unit suite
@@ -1738,9 +1744,38 @@ def selftest() -> int:
     assert sres["precision"]["true_positives"] == 2 and sres["precision"]["confirmed_fp"] == 1, sres["precision"]
     assert sres["imported"]["tasks"] == 2, sres["imported"]
 
+    # --- SCORE TIME-SERIES: a dated row carries the headline + a regression delta; append is APPEND-ONLY ---
+    sres_hi = {"target": "demo", "scored_at": "2026-01-02T00:00:00Z",
+               "overall": {"solved": 6, "total": 10, "recall": 0.6}, "by_category": {},
+               "precision": {"precision_upper": 0.9, "confirmed_fp": 0, "fp_candidates": 1,
+                             "fp_rate_confirmed": 0.0},
+               "cost": {"mean_cost_per_finding_usd": 0.5, "total_cost_usd": 3.0}}
+    s_base = {"overall": {"recall": 0.5}, "by_category": {}}
+    s_chk_up = check(sres_hi, s_base, 0.0)
+    row_up = _series_row(sres_hi, engagement="eng-demo", baseline=s_base, check_result=s_chk_up)
+    assert row_up["recall"] == 0.6 and row_up["baseline_recall"] == 0.5, row_up
+    assert row_up["recall_delta"] == 0.1 and row_up["regressed"] is False, row_up
+    assert row_up["precision_upper"] == 0.9 and row_up["mean_cost_per_finding_usd"] == 0.5, row_up
+    # a recall DROP vs baseline is flagged a regression in the row
+    sres_lo = dict(sres_hi, overall={"solved": 3, "total": 10, "recall": 0.3})
+    s_chk_dn = check(sres_lo, s_base, 0.0)
+    row_dn = _series_row(sres_lo, engagement="eng-demo", baseline=s_base, check_result=s_chk_dn)
+    assert row_dn["recall_delta"] == -0.2 and row_dn["regressed"] is True, row_dn
+    assert any(r[0] == "overall" for r in row_dn["regressions"]), row_dn
+    # no baseline -> a clean row, no delta/flag (never a fabricated comparison)
+    row_nb = _series_row(sres_hi, engagement="eng-demo", baseline=None)
+    assert "recall_delta" not in row_nb and "regressed" not in row_nb, row_nb
+    # append_series is APPEND-ONLY and round-trips as JSONL
+    with tempfile.TemporaryDirectory() as sd:
+        sp = Path(sd) / "nested" / "score_series.jsonl"
+        append_series(row_up, sp)
+        append_series(row_dn, sp)
+        lines = [json.loads(ln) for ln in sp.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        assert len(lines) == 2 and lines[0]["recall"] == 0.6 and lines[1]["regressed"] is True, lines
+
     print(f"benchmark.py selftest: OK ({len(specs)} target spec(s); recall + precision/FP + cost/time + "
           f"reproducibility + Wilson-CI + scoreboard + labeled-labs + FP-trap/ablation + import-suite "
-          f"(+ shipped sample pinned) + "
+          f"(+ shipped sample pinned) + score-series + "
           f"reviewer-discipline suite ({len(man['fixtures'])} reviewers, coverage {cov['covered']}/"
           f"{cov['total']}) verified)")
     return 0
@@ -1771,6 +1806,82 @@ def _score_one(target: dict, *, base_url=None, answer_key=None, engagement=None)
     return res
 
 
+# =================================================================================================
+# SCORE TIME-SERIES -- the close-path MEASUREMENT hook (dated rows + delta-vs-baseline, COMMITTED)
+# =================================================================================================
+# The scoreboard answers "what is the current baseline?"; the ablation answers "what is the gate worth?".
+# Neither answers "is recall/precision/cost DRIFTING run-over-run?" -- the score was asserted once and never
+# tracked. This hook closes that: every BENCHMARKED engagement, at close, scores itself and appends ONE dated
+# row to a committed time-series (benchmark/score_series.jsonl), with the recall delta + a regression flag vs
+# the recorded baseline. It turns "we measured it once" into a durable, dated trend -- the measurement the
+# instrument could produce but never had a trigger to.
+def _series_row(res: dict, *, engagement: str, baseline: dict = None,
+                check_result: dict = None) -> dict:
+    """One compact, dated row for the committed score time-series: the headline recall / precision / cost of a
+    scored engagement, plus (when a baseline exists) the recall delta + a regression flag. Pure."""
+    o = res.get("overall") or {}
+    p = res.get("precision") or {}
+    c = res.get("cost") or {}
+    row = {
+        "scored_at": res.get("scored_at") or _now(),
+        "target": res.get("target"),
+        "engagement": engagement,
+        "recall": o.get("recall"),
+        "solved": o.get("solved"),
+        "total": o.get("total"),
+    }
+    if p:
+        row["precision_upper"] = p.get("precision_upper")
+        row["confirmed_fp"] = p.get("confirmed_fp")
+        row["fp_candidates"] = p.get("fp_candidates")
+        row["fp_rate_confirmed"] = p.get("fp_rate_confirmed")
+    if c:
+        row["mean_cost_per_finding_usd"] = c.get("mean_cost_per_finding_usd")
+        row["total_cost_usd"] = c.get("total_cost_usd")
+    if isinstance(baseline, dict):
+        b_recall = (baseline.get("overall") or {}).get("recall")
+        row["baseline_recall"] = b_recall
+        if b_recall is not None and o.get("recall") is not None:
+            row["recall_delta"] = round(float(o["recall"]) - float(b_recall), 4)
+        if isinstance(check_result, dict):
+            row["regressed"] = not check_result.get("ok", True)
+            row["regressions"] = [[c0, round(float(b0), 4), round(float(c1), 4)]
+                                  for c0, b0, c1 in check_result.get("regressions", [])]
+    return row
+
+
+def append_series(row: dict, series_path: Path = None) -> Path:
+    """Append one row to the COMMITTED score time-series (benchmark/score_series.jsonl). Creates the file +
+    parent dir on first write. APPEND-ONLY: the series is a durable, dated record, never rewritten."""
+    sp = Path(series_path) if series_path else SERIES
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    with sp.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    return sp
+
+
+def score_series(target_name: str, engagement=None, *, base_url: str = None, tolerance: float = 0.0,
+                 series_path: Path = None, baseline_name: str = None, append: bool = True) -> dict:
+    """Score a FINISHED engagement against a benchmark target, append a dated row to the committed score
+    time-series, and (when a baseline exists) compute the recall/precision regression delta vs it.
+
+    The close-path MEASUREMENT hook (close.py calls it at every benchmarked close). Returns
+    {result, row, check, baseline, series_path, appended}. Uses the SAME scorer/check as --score/--check, so a
+    series row is field-consistent with the scoreboard + baselines. Raises SystemExit only via
+    _score_one/_load_findings for a genuinely unusable input (unknown target / no findings) -- the close hook
+    calls it best-effort and catches that."""
+    target = load_target(target_name)
+    eng_arg = str(engagement) if engagement else None
+    res = _score_one(target, base_url=base_url, engagement=eng_arg)
+    base = _read_json(BASELINES / f"{baseline_name or target_name}.json")
+    chk = check(res, base, tolerance) if isinstance(base, dict) else None
+    eng_name = Path(engagement).name if engagement else (base_url or "?")
+    row = _series_row(res, engagement=eng_name, baseline=base, check_result=chk)
+    sp = append_series(row, series_path) if append else (Path(series_path) if series_path else SERIES)
+    return {"result": res, "row": row, "check": chk, "baseline": base,
+            "series_path": str(sp), "appended": bool(append)}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Redstrike benchmark scorecard (recall + precision + cost + repro).")
     ap.add_argument("--score", action="store_true")
@@ -1783,6 +1894,11 @@ def main() -> int:
                     help="score K epochs (repeat --engagement/--answer-key) and report recall/precision variance")
     ap.add_argument("--baseline", action="store_true", help="record the current score as the baseline")
     ap.add_argument("--check", action="store_true", help="compare to baseline; exit 2 on regression")
+    ap.add_argument("--series", action="store_true",
+                    help="score an --engagement against --target, append a dated row to the committed score "
+                         "time-series (benchmark/score_series.jsonl), print the recall delta vs baseline")
+    ap.add_argument("--series-path", dest="series_path",
+                    help="--series: override the score time-series path (default benchmark/score_series.jsonl)")
     ap.add_argument("--scoreboard", action="store_true", help="regenerate benchmark/SCOREBOARD.md from baselines")
     ap.add_argument("--ablation", action="store_true",
                     help="precision/FP-discipline delta of the gated path vs a bare baseline (--gated/--bare)")
@@ -2012,6 +2128,28 @@ def main() -> int:
                   + ("no regression." if chk["ok"] else "regression detected (see above)."))
         return 0 if chk["ok"] else 2
 
+    if args.series:
+        eng = engagements[0] if engagements else None
+        if not eng and not args.base_url:
+            ap.error("--series needs --engagement <dir> (or --base-url for an http-json target)")
+        out = score_series(args.target, eng, base_url=args.base_url, tolerance=args.tolerance,
+                           series_path=Path(args.series_path) if args.series_path else None)
+        row = out["row"]
+        if args.as_json:
+            print(json.dumps(row, indent=2))
+        else:
+            _print_score(out["result"])
+            print(f"\n# Score series -> {out['series_path']}")
+            rd = row.get("recall_delta")
+            if rd is not None:
+                print(f"  recall delta vs baseline: {rd:+.3f}  "
+                      f"{'REGRESSION' if row.get('regressed') else 'ok'}")
+                for c0, b0, c1 in (out.get("check") or {}).get("regressions", []):
+                    print(f"  REGRESS  {c0:<26} {b0:.3f} -> {c1:.3f}")
+            else:
+                print("  (no baseline recorded yet — row appended, no delta)")
+        return 2 if row.get("regressed") else 0
+
     if args.score:
         if args.as_json:
             print(json.dumps(res, indent=2))
@@ -2019,8 +2157,8 @@ def main() -> int:
             _print_score(res)
         return 0
 
-    ap.error("choose one of --score / --score-labs / --repro / --baseline / --check / --scoreboard / "
-             "--map / --selftest")
+    ap.error("choose one of --score / --score-labs / --repro / --baseline / --check / --series / "
+             "--scoreboard / --map / --selftest")
 
 
 if __name__ == "__main__":

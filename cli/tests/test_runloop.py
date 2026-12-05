@@ -102,6 +102,18 @@ def _write_ledger(eng_dir, cats):
         json.dumps({"categories": cats}), encoding="utf-8")
 
 
+def _advancing_ledger():
+    """A per-leg side_effect that makes GENUINE ledger progress every leg (monotone findings on a still-
+    pending category) WITHOUT ever clearing the gate — so a ceiling test (budget / max-invocations) exercises
+    the ceiling, not the ledger-advancement no-progress breaker (which now ignores raw tool calls)."""
+    n = {"i": 0}
+
+    def _se(e):
+        n["i"] += 1
+        _write_ledger(e, [{"id": "xss", "status": "pending", "findings_count": n["i"]}])
+    return _se
+
+
 def _silent(_line):
     return None
 
@@ -173,7 +185,8 @@ class TestDriveCeilings(unittest.TestCase):
     def test_global_budget_respected(self):
         with _Eng() as eng:
             _write_ledger(eng, [{"id": "xss", "status": "pending"}])  # never clears
-            engine = _FakeEngine([_Leg(cost=7.0, tool_calls=5)])      # fallback repeats the leg
+            # each leg makes genuine ledger progress (so the BUDGET ceiling trips, not the no-progress breaker)
+            engine = _FakeEngine([_Leg(cost=7.0, tool_calls=5, side_effect=_advancing_ledger())])
             res = _drive(engine, eng, gate=_gate([2]), max_budget_usd=20.0)
 
             self.assertEqual(res.reason, runloop.BUDGET_EXHAUSTED)
@@ -186,7 +199,8 @@ class TestDriveCeilings(unittest.TestCase):
     def test_max_invocations_cap(self):
         with _Eng() as eng:
             _write_ledger(eng, [{"id": "xss", "status": "pending"}])
-            engine = _FakeEngine([_Leg(cost=0.1, tool_calls=5)])
+            # progress each leg so the INVOCATION ceiling trips, not the no-progress breaker
+            engine = _FakeEngine([_Leg(cost=0.1, tool_calls=5, side_effect=_advancing_ledger())])
             old = os.environ.get("REDSTRIKE_MAX_INVOCATIONS")
             os.environ["REDSTRIKE_MAX_INVOCATIONS"] = "3"
             try:
@@ -225,7 +239,9 @@ class TestDriveBreakers(unittest.TestCase):
             engine = _FakeEngine([_Leg(cost=0.1, tool_calls=0)])      # zero tool work every leg
             res = _drive(engine, eng, gate=_gate([2]), max_budget_usd=1000.0)
             self.assertEqual(res.reason, runloop.NO_PROGRESS)
-            self.assertEqual(res.invocations, 2)  # two consecutive stalls
+            # CORRECTED: the ledger-advancement breaker trips on STALL_LIMIT (3) consecutive no-advancement
+            # legs (raised 2->3 so a deep single-class leg isn't false-stalled).
+            self.assertEqual(res.invocations, 3)
 
     def test_blocked_on_approval(self):
         with _Eng() as eng:
@@ -267,25 +283,37 @@ class TestPureHelpers(unittest.TestCase):
         self.assertEqual(runloop.pending_ids(None), frozenset())
 
     def test_made_progress_first_leg(self):
-        # first leg (no baseline): progress iff it did tool work or produced a finding
-        self.assertTrue(runloop.made_progress(None, runloop.Snapshot(tool_calls=5)))
+        # CORRECTED (ledger-advancement redefinition): progress is LEDGER advancement, not raw tool calls.
+        # On the first leg (no baseline) only a CONCRETE OUTPUT the leg produced counts — a finding or a
+        # newly-deferred approval; tool calls alone (busy-but-unproductive) do NOT, and cumulative-state
+        # counts (covered/surface_tested) are not attributable to this leg without a baseline.
+        self.assertFalse(runloop.made_progress(None, runloop.Snapshot(tool_calls=5)))   # tool work != progress
         self.assertTrue(runloop.made_progress(None, runloop.Snapshot(findings=1)))
+        self.assertTrue(runloop.made_progress(None, runloop.Snapshot(approvals=1)))     # a deferred action
         self.assertFalse(runloop.made_progress(None, runloop.Snapshot(tool_calls=0, findings=0)))
 
     def test_made_progress_vs_prev(self):
-        prev = runloop.Snapshot(pending=frozenset({"a", "b"}), findings=0, tool_calls=3)
-        # identical pending + no new findings + ~zero tool calls == no progress
-        self.assertFalse(runloop.made_progress(
-            prev, runloop.Snapshot(pending=frozenset({"a", "b"}), findings=0, tool_calls=0)))
+        # CORRECTED: progress vs the prior leg is advancement in the ON-DISK LEDGERS, never raw tool calls.
+        prev = runloop.Snapshot(pending=frozenset({"a", "b"}), findings=0, surface_tested=2,
+                                covered=1, escalation_depth=1, approvals=0, tool_calls=3)
+        same = dict(pending=frozenset({"a", "b"}), findings=0, surface_tested=2,
+                    covered=1, escalation_depth=1, approvals=0)
+        # identical ledger + ~zero/huge tool calls == NO progress (tool calls no longer count)
+        self.assertFalse(runloop.made_progress(prev, runloop.Snapshot(**same, tool_calls=0)))
+        self.assertFalse(runloop.made_progress(prev, runloop.Snapshot(**same, tool_calls=99)))
         # a shrunk pending set is progress
         self.assertTrue(runloop.made_progress(
-            prev, runloop.Snapshot(pending=frozenset({"a"}), findings=0, tool_calls=0)))
+            prev, runloop.Snapshot(**{**same, "pending": frozenset({"a"})})))
         # a new finding is progress
-        self.assertTrue(runloop.made_progress(
-            prev, runloop.Snapshot(pending=frozenset({"a", "b"}), findings=1, tool_calls=0)))
-        # real tool work is progress
-        self.assertTrue(runloop.made_progress(
-            prev, runloop.Snapshot(pending=frozenset({"a", "b"}), findings=0, tool_calls=9)))
+        self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "findings": 1})))
+        # a newly-tested surface element is progress
+        self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "surface_tested": 3})))
+        # a newly-covered/terminal category is progress
+        self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "covered": 2})))
+        # a deepened escalation ladder on a producing class is progress
+        self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "escalation_depth": 2})))
+        # a newly-deferred approval is progress (the leg found work to defer)
+        self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "approvals": 1})))
 
     def test_continue_prompt_names_outstanding(self):
         with _Eng() as eng:
@@ -340,6 +368,151 @@ class TestAnnotateRecord(unittest.TestCase):
             rec, self._loop(runloop.MAX_INVOCATIONS, "stopped after the max of 10 ..."))
         self.assertEqual(out["outcome"], diagnostics.DEGRADED)
         self.assertIn("stopped after the max", out["degraded_reason"])
+
+    def test_structured_loop_reason_and_redrivable_persisted(self):
+        # KEYSTONE B: the structured loop_reason + outstanding redrivable count land on the record as typed
+        # fields other code (fleet / solo auto-resume / console) can branch on — for EVERY outcome, incl. done.
+        loop = runloop.LoopResult(result=engines.RunResult(rc=0),
+                                  reason=runloop.MAX_INVOCATIONS, stop_detail="hit the cap", pending_count=4)
+        out = runloop.annotate_record(diagnostics.Diagnostics(outcome=diagnostics.CLEAN).to_record(), loop)
+        self.assertEqual(out["loop_reason"], runloop.MAX_INVOCATIONS)
+        self.assertIn(out["loop_reason"], runloop.LOOP_REASONS)
+        self.assertEqual(out["redrivable"], 4)
+
+    def test_done_run_still_carries_loop_reason(self):
+        loop = runloop.LoopResult(result=engines.RunResult(rc=0), reason=runloop.DONE, pending_count=0)
+        out = runloop.annotate_record(diagnostics.Diagnostics(outcome=diagnostics.PRODUCED).to_record(), loop)
+        self.assertEqual(out["loop_reason"], runloop.DONE)
+        self.assertEqual(out["redrivable"], 0)
+
+
+class TestLedgerSnapshot(unittest.TestCase):
+    """The ledger-advancement snapshot fields that drive the no-progress breaker."""
+
+    def test_snapshot_reads_ledger_advancement(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [
+                {"id": "xss", "status": "attempted", "findings_count": 2,
+                 "escalations": [{"step": 1}, {"step": 2}]},     # producing -> escalation_depth 2
+                {"id": "sqli", "status": "pending"},             # redrivable -> not covered
+                {"id": "idor", "status": "skipped"},             # terminal -> covered
+            ])
+            (eng / "surface_ledger.json").write_text(json.dumps({"surfaces": [
+                {"value": "a", "status": "tested"}, {"value": "b", "status": "tested"},
+                {"value": "c", "status": "discovered"}]}), encoding="utf-8")
+            snap = runloop._ledger_snapshot(eng)
+            self.assertEqual(snap["covered"], 2)            # xss(attempted) + idor(skipped); sqli pending is not
+            self.assertEqual(snap["surface_tested"], 2)
+            self.assertEqual(snap["escalation_depth"], 2)   # only the producing xss ladder
+            self.assertEqual(snap["pending"], frozenset({"sqli"}))
+
+
+class TestClassifyResume(unittest.TestCase):
+    """The shared auto-resume decision (fleet + solo wrapper must never diverge)."""
+
+    def test_ceiling_partial_with_work_resumes_now(self):
+        self.assertEqual(runloop.classify_resume(runloop.MAX_INVOCATIONS, 3, 0, resumes=0, max_resumes=8),
+                         runloop.RESUME_NOW)
+        self.assertEqual(runloop.classify_resume(runloop.WALL_CLOCK, 1, 0, resumes=2, max_resumes=8),
+                         runloop.RESUME_NOW)
+
+    def test_ceiling_partial_with_no_work_stops(self):
+        # hit the invocation cap but nothing is re-drivable -> genuinely finished, don't spin
+        self.assertEqual(runloop.classify_resume(runloop.MAX_INVOCATIONS, 0, 0, resumes=0, max_resumes=8),
+                         runloop.STOP)
+
+    def test_transport_block_cools_off(self):
+        self.assertEqual(runloop.classify_resume(runloop.BLOCKED_ON_TRANSPORT, 5, 0, resumes=1, max_resumes=8),
+                         runloop.RESUME_COOLOFF)
+
+    def test_approval_waits_until_drained(self):
+        self.assertEqual(runloop.classify_resume(runloop.BLOCKED_ON_APPROVAL, 2, 3, resumes=0, max_resumes=8),
+                         runloop.WAIT_APPROVAL)
+        self.assertEqual(runloop.classify_resume(runloop.BLOCKED_ON_APPROVAL, 2, 0, resumes=0, max_resumes=8),
+                         runloop.RESUME_NOW)
+
+    def test_terminal_reasons_stop(self):
+        for r in (runloop.DONE, runloop.BUDGET_EXHAUSTED, runloop.NO_PROGRESS, runloop.ENGINE_CRASH):
+            self.assertEqual(runloop.classify_resume(r, 5, 0, resumes=0, max_resumes=8), runloop.STOP)
+
+    def test_resume_bound_is_respected(self):
+        self.assertEqual(runloop.classify_resume(runloop.MAX_INVOCATIONS, 3, 0, resumes=8, max_resumes=8),
+                         runloop.STOP)
+
+    def test_cooloff_backoff_grows_and_caps(self):
+        base, cap = 900.0, 21600.0
+        self.assertEqual(runloop.resume_cooloff_seconds(0, base=base, cap=cap), 900.0)
+        self.assertEqual(runloop.resume_cooloff_seconds(1, base=base, cap=cap), 1800.0)
+        self.assertEqual(runloop.resume_cooloff_seconds(99, base=base, cap=cap), cap)  # capped
+
+
+class TestReadLoopOutcome(unittest.TestCase):
+    def test_reads_latest_run(self):
+        with _Eng() as eng:
+            (eng / "runtime" / "diagnostics.json").write_text(json.dumps({"runs": [
+                {"loop_reason": "done", "redrivable": 0},
+                {"loop_reason": "max-invocations", "redrivable": 5}]}), encoding="utf-8")
+            self.assertEqual(runloop.read_loop_outcome(eng), ("max-invocations", 5))
+
+    def test_absent_is_none_zero(self):
+        with _Eng() as eng:
+            self.assertEqual(runloop.read_loop_outcome(eng), (None, 0))
+
+
+class TestAutoResumeLoop(unittest.TestCase):
+    """The solo --auto-resume supervisor decision loop (fakes for run_once + the disk readers)."""
+
+    def _driver(self, outcomes):
+        """outcomes: a list of (loop_reason, redrivable, pending) read AFTER each run; run_once records its
+        resume flag. The loop stops when classify_resume says STOP/WAIT_APPROVAL or the bound is hit."""
+        calls = {"n": 0, "resumes": []}
+        state = {"i": 0}
+
+        def run_once(resume):
+            calls["n"] += 1
+            calls["resumes"].append(resume)
+            return 0
+
+        def read_outcome():
+            i = min(state["i"], len(outcomes) - 1)
+            return outcomes[i][0], outcomes[i][1]
+
+        def read_pending():
+            i = min(state["i"], len(outcomes) - 1)
+            p = outcomes[i][2]
+            state["i"] += 1
+            return p
+        return calls, run_once, read_outcome, read_pending
+
+    def test_terminal_first_outcome_runs_once(self):
+        calls, run_once, ro, rp = self._driver([("done", 0, 0)])
+        runloop.auto_resume_loop(run_once, ro, rp, max_resumes=8, sleep=lambda _s: None)
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(calls["resumes"], [False])
+
+    def test_resumes_a_ceiling_partial_then_stops(self):
+        # two resumable partials, then done
+        calls, run_once, ro, rp = self._driver([
+            ("max-invocations", 3, 0), ("wall-clock", 2, 0), ("done", 0, 0)])
+        runloop.auto_resume_loop(run_once, ro, rp, max_resumes=8, sleep=lambda _s: None)
+        self.assertEqual(calls["resumes"], [False, True, True])  # initial + 2 resumes, then done stops
+
+    def test_wait_approval_holds(self):
+        calls, run_once, ro, rp = self._driver([("blocked-on-approval", 1, 2)])  # approvals still pending
+        runloop.auto_resume_loop(run_once, ro, rp, max_resumes=8, sleep=lambda _s: None)
+        self.assertEqual(calls["n"], 1)  # held, never spun on the human
+
+    def test_resume_bound_caps_resumes(self):
+        calls, run_once, ro, rp = self._driver([("max-invocations", 5, 0)])  # never clears
+        runloop.auto_resume_loop(run_once, ro, rp, max_resumes=2, sleep=lambda _s: None)
+        self.assertEqual(calls["n"], 3)  # initial + exactly 2 bounded resumes
+
+    def test_transport_block_cools_off_then_resumes(self):
+        slept = []
+        calls, run_once, ro, rp = self._driver([("blocked-on-transport", 4, 0), ("done", 0, 0)])
+        runloop.auto_resume_loop(run_once, ro, rp, max_resumes=8, sleep=slept.append)
+        self.assertEqual(calls["resumes"], [False, True])
+        self.assertTrue(slept and slept[0] > 0)  # a cool-off was applied before the resume
 
 
 class TestAutonomousDryRunUnchanged(unittest.TestCase):
@@ -643,7 +816,7 @@ class TestChainPending(unittest.TestCase):
             engine = _FakeEngine([_Leg(cost=0.1, tool_calls=0)])
             res = _drive(engine, eng, gate=_gate([0]), max_budget_usd=1000.0)
             self.assertEqual(res.reason, runloop.NO_PROGRESS)   # bounded, not an infinite chain-pressure loop
-            self.assertEqual(res.invocations, 2)                # two consecutive stalls
+            self.assertEqual(res.invocations, 3)                # STALL_LIMIT (3) consecutive no-advance legs
 
 
 def _write_hunt_plan(eng_dir, queue):
