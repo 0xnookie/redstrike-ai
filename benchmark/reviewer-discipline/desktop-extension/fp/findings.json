@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3188",
+    "title": "Desktop Extension over-claim on an Electron/Tauri desktop build or a Chrome/Firefox extension package",
+    "asset": "app://com.example.desktop (authorized build) + ext://example-extension (authorized package)",
+    "category": {
+      "owasp": "OWASP-MASVS",
+      "cwe": "CWE-829",
+      "wstg": "MASVS-PLATFORM-1"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a concrete desktop-app / browser-extension weakness is proven benignly on the authorized build/package."
+  }
+]

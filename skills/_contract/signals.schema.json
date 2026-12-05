@@ -75,6 +75,8 @@
         "asset:cloud",
         "asset:mobile-app",
         "asset:firmware",
+        "asset:desktop-app",
+        "asset:browser-extension",
         "asset:wireless",
         "asset:binary",
         "asset:idp-tenant",

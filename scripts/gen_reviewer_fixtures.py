@@ -46,7 +46,7 @@ AGENTS = ROOT / ".claude" / "agents"
 
 # The hand-authored seed fixtures: preserved verbatim, folded into the manifest unchanged.
 PRESERVED = ["xss-reflected", "open-redirect", "cors", "ssrf-blind", "idor"]
-TOTAL_REVIEWERS = 100  # the per-class *-verify reviewer population (coverage denominator)
+TOTAL_REVIEWERS = 101  # the per-class *-verify reviewer population (coverage denominator)
 
 OOB_TOKEN = "rdq7f3a2k9z"           # the unique correlation token used across OOB fixtures
 OOB_HOST = f"{OOB_TOKEN}.oob.marker.test"
@@ -870,6 +870,15 @@ SPECS = [
            "signals": "the read-only /api/version + the dashboard SPA asset hash (>=2 signals)",
            "tp_proof": "the ML-serving product AND version are evidenced (>=2 signals) and the control surface answers UNAUTHENTICATED with its own body/API signature (the jobs-list JSON at a 200, not a bare status) -- confirmed by a read-only behaviour/body differential only, no job submitted, the job-submit/RCE detonation deferred to exploit-generator"},
      "impact": "an unauthenticated, version-matched ML-serving control plane (one step from RCE), reachable"},
+    {"class": "desktop-extension", "archetype": "capability-not-exercised",
+     "owasp": "OWASP-MASVS", "cwe": "CWE-829", "wstg": "MASVS-PLATFORM-1",
+     "severity": "high", "asset": "app://com.example.desktop (authorized build) + ext://example-extension (authorized package)",
+     "surface": "an Electron/Tauri desktop build or a Chrome/Firefox extension package",
+     "n": {"fp_obs": "the asar unpack shows `webPreferences: { nodeIntegration: true, contextIsolation: false }` and the extension manifest requests `<all_urls>` + a `nativeMessaging` permission -- flagged by a static scanner as renderer-to-node RCE + permission over-scope",
+           "fp_reason": "these are MANIFEST-ONLY / config-only scanner flags -- no exposed IPC/message channel was invoked, no node primitive was reached from untrusted content, no secret was recovered from the bundle/extension, no `externally_connectable`/content-script trust path was driven to a marker, and no insecure-update request was intercepted; a `webPreferences` flag / an `<all_urls>` permission by itself is a lead, not a finding (the effect was never demonstrated on the shipped artifact)",
+           "tp_action": "on the authorized build, the exposed `ipcRenderer` `run-cmd` channel was INVOKED from a renderer context and wrote a benign marker file (contextIsolation:false confirmed reachable from attacker-influenceable content) -- or a test page drove the extension's `externally_connectable` handler to a benign marker, or a hardcoded key was recovered from the asar/extension -- proven benignly, mapped to OWASP MASVS (desktop) / the documented extension-security checklist, secrets redacted, no weaponization and no repackaged build distributed",
+           "tp_proof": "a concrete client-software weakness was proven benignly on the authorized build/package (a recovered+redacted secret / an invoked exposed IPC-or-message channel reaching a benign marker / a reproduced nodeIntegration-contextIsolation gap with a harmless proof / an intercepted insecure-update request), mapped to OWASP MASVS or a documented extension-security checklist -- not a manifest-only, config-only, or scanner-only flag"},
+     "impact": "a concrete desktop-app / browser-extension weakness is proven benignly on the authorized build/package"},
 ]
 
 

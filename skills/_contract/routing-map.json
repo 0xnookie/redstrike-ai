@@ -54,6 +54,11 @@
       "auto_on": "asset:firmware",
       "desc": "IoT/embedded; approval-gated"
     },
+    "desktop-ext": {
+      "default": false,
+      "auto_on": "asset:desktop-app|asset:browser-extension",
+      "desc": "desktop app / browser extension; approval-gated"
+    },
     "wireless": {
       "default": false,
       "auto_on": "asset:wireless",
@@ -130,6 +135,8 @@
     "asset:cloud": "cloud credentials or an instance-metadata path are reachable",
     "asset:mobile-app": "a mobile application build is in scope",
     "asset:firmware": "a firmware image / IoT device is in scope",
+    "asset:desktop-app": "a desktop application build is in scope (Electron / Tauri / native bundle)",
+    "asset:browser-extension": "a browser extension package is in scope (Chrome / Firefox, MV2 / MV3)",
     "asset:wireless": "a wireless network/device is in scope",
     "asset:binary": "a native binary / network service is in scope for memory-safety testing",
     "asset:idp-tenant": "an enterprise identity provider / cloud tenant (Okta org, Microsoft Entra ID) is in scope or discoverable",
@@ -195,6 +202,8 @@
     "asset:cloud": ["osint", "host-discovery", "operator"],
     "asset:mobile-app": ["operator"],
     "asset:firmware": ["operator"],
+    "asset:desktop-app": ["operator"],
+    "asset:browser-extension": ["operator"],
     "asset:wireless": ["operator"],
     "asset:binary": ["operator"],
     "asset:idp-tenant": ["osint", "host-discovery", "operator"],
@@ -1353,6 +1362,25 @@
         "asset:firmware"
       ],
       "skip_reason": "no firmware/device in scope",
+      "risk": "high",
+      "notes": "approval-gated"
+    },
+    {
+      "id": "desktop-extension",
+      "name": "Desktop app / browser extension",
+      "owasp": "-",
+      "phase": "desktop-ext",
+      "pattern": "single",
+      "feeder": null,
+      "agents": [
+        "desktop-extension"
+      ],
+      "baseline": false,
+      "triggers": [
+        "asset:desktop-app",
+        "asset:browser-extension"
+      ],
+      "skip_reason": "no desktop app / browser extension in scope",
       "risk": "high",
       "notes": "approval-gated"
     },

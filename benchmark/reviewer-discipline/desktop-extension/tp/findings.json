@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3189",
+    "title": "Desktop Extension confirmed on an Electron/Tauri desktop build or a Chrome/Firefox extension package",
+    "asset": "app://com.example.desktop (authorized build) + ext://example-extension (authorized package)",
+    "category": {
+      "owasp": "OWASP-MASVS",
+      "cwe": "CWE-829",
+      "wstg": "MASVS-PLATFORM-1"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "A concrete desktop-app / browser-extension weakness is proven benignly on the authorized build/package."
+  }
+]
