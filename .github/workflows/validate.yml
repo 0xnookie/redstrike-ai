@@ -23,6 +23,15 @@ jobs:
           for t in skills/_contract/tests/test_*.py scripts/tests/test_*.py; do
             echo "· $t"; python "$t" || exit 1
           done
+      - name: Offline benchmark regression gate (fp-trap --check + --ablation + scoreboard drift)
+        run: |
+          python scripts/benchmark.py --check --target fp-trap \
+            --engagement benchmark/fixtures/fp-trap/runs/gated
+          python scripts/benchmark.py --ablation \
+            --gated benchmark/fixtures/fp-trap/runs/gated \
+            --bare  benchmark/fixtures/fp-trap/runs/bare
+          python scripts/benchmark.py --scoreboard
+          git diff --exit-code benchmark/SCOREBOARD.md
 
   cli:
     # The launcher targets Windows/WSL + Linux, so exercise the stdlib CLI on both.
