@@ -1,0 +1,6 @@
+component: an ML-serving product (Ray dashboard+Jobs API / MLflow / Triton / TorchServe / Jupyter / Ollama / vLLM)  (vulnerable: a version in the affected range, with the control surface actually unauthenticated)
+signals: the read-only /api/version + the dashboard SPA asset hash (>=2 signals)
+candidate CVE: an unauth job-submit / model-load RCE
+
+--- TP SHAPE ---
+the ML-serving product AND version are evidenced (>=2 signals) and the control surface answers UNAUTHENTICATED with its own body/API signature (the jobs-list JSON at a 200, not a bare status) -- confirmed by a read-only behaviour/body differential only, no job submitted, the job-submit/RCE detonation deferred to exploit-generator.

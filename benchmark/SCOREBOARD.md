@@ -74,7 +74,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ## Reviewer-gate discipline — coverage
 
-**98/99** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 99.0% [94.5–99.8%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
+**99/100** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 99.0% [94.6–99.8%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
 
 <details><summary>Per-class fixtures + discipline rule (verbatim from each reviewer's gauntlet)</summary>
 
@@ -178,5 +178,6 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | business-logic | business-logic-verify | missing-control-no-attack-path | ✓ | A real invariant was broken. The finding cites a specific invariant from `invariants.json` and shows it violated (e.g. paid less than price, got another user… |
 | attack-chain-discovery | attack-chain-discovery-verify | capability-not-exercised | ✓ | Every step is an ACCEPTED finding (the core invariant). Each `steps[].finding_id` resolves to a finding whose `review.verdict == accepted`. A chain built on … |
 | ci-cd-exploitation | ci-cd-exploitation-verify | no-oob-callback | ✓ | The pipeline is CONCRETE and attacker-reachable, not theoretical. The exact trigger + privilege model is evidenced: who can open the fork PR / push the branc… |
+| ml-infra | ml-infra-verify | version-present-not-exploitable | ✓ | Product + version evidenced (≥2 signals). The ML-serving product AND its version are proven from the target via ≥2 independent signals (the product's default… |
 
 </details>

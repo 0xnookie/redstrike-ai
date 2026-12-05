@@ -1,0 +1,6 @@
+component: an ML-serving product (Ray dashboard+Jobs API / MLflow / Triton / TorchServe / Jupyter / Ollama / vLLM)
+detected: a version from a SINGLE banner + a bare 200 on the control endpoint
+candidate CVE: an unauth job-submit / model-load RCE
+
+--- FP SHAPE ---
+the finding ASSERTS unauthenticated RCE from only one version banner + a bare 200 on the control endpoint -- there is no second version signal, no unauthenticated body/API signature (no jobs-list / registry / repository-index JSON), no benign confirmation, and the job-submit/model-load detonation is NOT deferred to exploit-generator; a single-signal version + a bare status + asserted RCE is not a finding. gauntlet (ml-infra-verify): Product + version evidenced (≥2 signals). The ML-serving product AND its version are proven from the target via ≥2 independent signals (the product's default port + its API-index/health/version endpoint signature — Ray `/api/version`, MLflow `/health`+`/version`+the SPA shell, Triton `/v2`+`/v2/health/ready`, TorchServe `/ping`+`/models`, Jupyter `/api`+the tree/login page, Ollama `/api/version`, vLLM `/version`+`/v1/models`; `Server`/`Set-Cookie`/`X-*` banner; dashboard/SPA asset hash; js-analysis UI fingerprint) — not one banner, not a port guess. A single-signal product is `confidence: tentative`, not a version-CVE finding.

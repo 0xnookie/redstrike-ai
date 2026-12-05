@@ -134,6 +134,7 @@
     "asset:binary": "a native binary / network service is in scope for memory-safety testing",
     "asset:idp-tenant": "an enterprise identity provider / cloud tenant (Okta org, Microsoft Entra ID) is in scope or discoverable",
     "tech:edge-appliance": "an internet-facing edge appliance (VMware vCenter, enterprise VPN gateway) is fingerprinted",
+    "tech:ml-serving": "an ML/AI serving/compute/orchestration service (Ray dashboard+Jobs API, MLflow, NVIDIA Triton, TorchServe, Jupyter, Kubeflow, Gradio, Ollama, vLLM/OpenAI-compatible) is fingerprinted",
     "scope:social-authorized": "an approved, named social-engineering population is in scope",
     "finding:accepted": "at least one accepted finding exists (pipeline input)"
   },
@@ -198,6 +199,7 @@
     "asset:binary": ["operator"],
     "asset:idp-tenant": ["osint", "host-discovery", "operator"],
     "tech:edge-appliance": ["host-discovery", "cve-intelligence"],
+    "tech:ml-serving": ["host-discovery", "js-analysis", "cve-intelligence"],
     "scope:social-authorized": ["operator"],
     "finding:accepted": ["pipeline"]
   },
@@ -1023,6 +1025,24 @@
       ],
       "skip_reason": "Spring Boot not fingerprinted",
       "notes": "specializes cve-intelligence for the Spring stack (Actuator exposure/heapdump, SpEL/Spring4Shell version-match, H2 console; route-level exposure routes to exposed-surface, secret values to secrets)"
+    },
+    {
+      "id": "framework-ml-infra",
+      "session_dependence": "independent",
+      "name": "ML/AI serving infrastructure",
+      "owasp": "A05/A06",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "framework-base",
+      "agents": [
+        "ml-infra"
+      ],
+      "baseline": false,
+      "triggers": [
+        "tech:ml-serving"
+      ],
+      "skip_reason": "no ML/AI serving/compute/orchestration service (Ray, MLflow, Triton, TorchServe, Jupyter, Kubeflow, Gradio, Ollama, vLLM) fingerprinted",
+      "notes": "specializes cve-intelligence for the ML compute/serving/orchestration plane; detection-first (presence + version + an unauthenticated behaviour/body differential), exploitation strictly deferred to exploit-generator (approval). Route-level dashboard/registry/notebook exposure routes to exposed-surface, secret values to secrets, a malicious model-ARTIFACT load to ai-supply-chain, a model-download/artifact-fetch SSRF to ssrf-*"
     },
     {
       "id": "llm",

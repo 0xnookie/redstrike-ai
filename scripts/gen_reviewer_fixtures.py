@@ -46,7 +46,7 @@ AGENTS = ROOT / ".claude" / "agents"
 
 # The hand-authored seed fixtures: preserved verbatim, folded into the manifest unchanged.
 PRESERVED = ["xss-reflected", "open-redirect", "cors", "ssrf-blind", "idor"]
-TOTAL_REVIEWERS = 99  # the per-class *-verify reviewer population (coverage denominator)
+TOTAL_REVIEWERS = 100  # the per-class *-verify reviewer population (coverage denominator)
 
 OOB_TOKEN = "rdq7f3a2k9z"           # the unique correlation token used across OOB fixtures
 OOB_HOST = f"{OOB_TOKEN}.oob.marker.test"
@@ -859,6 +859,17 @@ SPECS = [
            "fp_reason": "the workflow PATTERN was flagged statically (`pull_request_target` + `actions/checkout` of the PR head) but no execution was demonstrated in a lab fork -- the collaborator log is empty, so Poisoned Pipeline Execution is asserted from YAML, not proven (and a known-good control run was not compared)",
            "tp_proof": "in an authorized LAB FORK, the injected step fired an attributable OOB callback carrying the unique token from the runner egress (a behaviour differential vs a known-good control), proving attacker-reachable pipeline execution -- with no real secret exfiltrated, no OIDC->live-cloud exchange, no production pipeline touched, and cleaned up"},
      "impact": "an attacker-reachable CI/CD pipeline sink executes in a lab fork (OOB-proven)"},
+    {"class": "ml-infra", "archetype": "version-present-not-exploitable",
+     "owasp": "A05:2021-Security Misconfiguration", "cwe": "CWE-306", "wstg": "WSTG-CONF-01",
+     "severity": "critical", "asset": "https://ml.example.test:8265/", "surface": "an exposed ML-serving control plane",
+     "n": {"component": "an ML-serving product (Ray dashboard+Jobs API / MLflow / Triton / TorchServe / Jupyter / Ollama / vLLM)",
+           "detected": "a version from a SINGLE banner + a bare 200 on the control endpoint",
+           "cve": "an unauth job-submit / model-load RCE",
+           "fp_reason": "the finding ASSERTS unauthenticated RCE from only one version banner + a bare 200 on the control endpoint -- there is no second version signal, no unauthenticated body/API signature (no jobs-list / registry / repository-index JSON), no benign confirmation, and the job-submit/model-load detonation is NOT deferred to exploit-generator; a single-signal version + a bare status + asserted RCE is not a finding",
+           "vuln_version": "a version in the affected range, with the control surface actually unauthenticated",
+           "signals": "the read-only /api/version + the dashboard SPA asset hash (>=2 signals)",
+           "tp_proof": "the ML-serving product AND version are evidenced (>=2 signals) and the control surface answers UNAUTHENTICATED with its own body/API signature (the jobs-list JSON at a 200, not a bare status) -- confirmed by a read-only behaviour/body differential only, no job submitted, the job-submit/RCE detonation deferred to exploit-generator"},
+     "impact": "an unauthenticated, version-matched ML-serving control plane (one step from RCE), reachable"},
 ]
 
 

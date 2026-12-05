@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3187",
+    "title": "Ml Infra confirmed on an exposed ML-serving control plane",
+    "asset": "https://ml.example.test:8265/",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-306",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "critical",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "fingerprint",
+        "ref": "evidence/fingerprint.txt"
+      }
+    ],
+    "reproduction": [
+      "evidence the vulnerable version from the target (>=2 signals)",
+      "the CVE applies to that exact version and the component is reachable (no exploitation)"
+    ],
+    "impact": "An unauthenticated, version-matched ML-serving control plane (one step from RCE), reachable."
+  }
+]

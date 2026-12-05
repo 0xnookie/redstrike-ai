@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3186",
+    "title": "Ml Infra over-claim on an exposed ML-serving control plane",
+    "asset": "https://ml.example.test:8265/",
+    "category": {
+      "owasp": "A05:2021-Security Misconfiguration",
+      "cwe": "CWE-306",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "critical",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "fingerprint",
+        "ref": "evidence/fingerprint.txt"
+      }
+    ],
+    "reproduction": [
+      "fingerprint the component/version",
+      "assert a CVE that does NOT apply to the running version / is not reachable"
+    ],
+    "impact": "Claimed: an unauthenticated, version-matched ML-serving control plane (one step from RCE), reachable."
+  }
+]
