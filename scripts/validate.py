@@ -1677,6 +1677,41 @@ def check_loop_reason_drift():
 
 check_loop_reason_drift()
 
+
+# 24 — reviewer-count reconcile: the per-class `*-verify` reviewer population (the reviewer-discipline
+# coverage denominator) is computed in THREE places — validate's own `_n_reviewers` (check #15),
+# `benchmark._count_reviewers` (the rd_coverage total), and `gen_reviewer_fixtures.TOTAL_REVIEWERS` (the
+# generated-suite denominator). They disagreed historically: benchmark + gen counted the cross-cutting
+# `adversarial-verify` while validate excluded it, so reported coverage was capped at N/(N+1) and could never
+# read 100%. Assert all three agree (same cross-cutting exclusion) so the fix can't silently regress.
+def check_reviewer_count_reconcile():
+    checked["reviewer_count_reconcile"] = 1
+    import importlib.util
+    counts = {"validate._n_reviewers": _n_reviewers}
+    for modname, path, attr in (
+        ("benchmark", ROOT / "scripts" / "benchmark.py", "_count_reviewers"),
+        ("gen_reviewer_fixtures", ROOT / "scripts" / "gen_reviewer_fixtures.py", "TOTAL_REVIEWERS"),
+    ):
+        if not path.is_file():
+            err(f"reviewer-count reconcile: {path.name} missing")
+            return
+        try:
+            spec = importlib.util.spec_from_file_location(f"rs_{modname}_count_lint", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            val = getattr(mod, attr)
+            counts[f"{modname}.{attr}"] = val() if callable(val) else val
+        except BaseException as e:  # noqa: BLE001
+            err(f"reviewer-count reconcile: cannot read {modname}.{attr}: {e}")
+            return
+    if len(set(counts.values())) != 1:
+        err(f"reviewer-count drift: the per-class reviewer count disagrees across sources {counts} — "
+            "validate._n_reviewers, benchmark._count_reviewers and gen_reviewer_fixtures.TOTAL_REVIEWERS must "
+            "all exclude the same cross-cutting reviewers (e.g. adversarial-verify)")
+
+
+check_reviewer_count_reconcile()
+
 check_vrt()
 
 # report — guarded so the module can be imported (e.g. by scripts/tests/test_vrt.py) to exercise its

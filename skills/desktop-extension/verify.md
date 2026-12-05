@@ -27,6 +27,12 @@ repeatable.
       auto-update that accepts an unsigned/HTTP artifact, a webpage that drives a privileged extension via
       `externally_connectable`, or a hardcoded high-value key → High/Critical; a local-only info leak or a
       capability that needs a malicious co-located app / local access → Low/Medium.
+- [ ] **De-duped + correctly routed.** This finding is a desktop-app / browser-extension client-software issue,
+      not a re-badge of another agent's finding: a web/JS-exposed **secret VALUE** recovered from the bundle/asar
+      belongs to `secrets`; a **component/library CVE** (the Electron/Chromium runtime, a bundled dependency)
+      belongs to `cve-intelligence`; a payload that **detonates at a downstream web sink** (the loaded content's
+      XSS/SQLi/SSRF) routes to its owning web class; and the **Android/iOS build variant** of the same app
+      belongs to `mobile`.
 - [ ] **In scope** (app names / extension IDs) + approval; test profiles only. Attack-target product names
       (Electron/Chrome/Firefox/Tauri) are the assessed software, not a source.
 

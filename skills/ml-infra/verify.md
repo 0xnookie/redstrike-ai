@@ -42,8 +42,10 @@ model-load, no kernel/terminal exec, no traversal-to-file, no model-download SSR
       `exposed-surface`; a disclosed secret VALUE (registry credential, env value, model-store token) belongs to
       `secrets`; a malicious model-artifact code-on-load belongs to `ai-supply-chain`; a model-download/
       artifact-fetch SSRF belongs to `ssrf-*`; a generic non-ML-serving library CVE (Flask/Tornado/PyTorch/
-      gunicorn) belongs to `cve-intelligence`. This finding is an ML-serving-plane issue, not a re-badge of
-      another agent's finding.
+      gunicorn) belongs to `cve-intelligence`; the underlying Kubernetes RBAC/kubelet/API-server layer the
+      serving plane runs on (a serving pod's mounted service-account token, KubeRay/model-serving-operator RBAC)
+      belongs to `k8s-attacks`. This finding is an ML-serving-plane issue, not a re-badge of another agent's
+      finding.
 - [ ] **Secrets redacted** (registry credential / env value / model-store token → fingerprint).
 - [ ] **In scope.** The ML-serving host/port is explicitly in scope.
 

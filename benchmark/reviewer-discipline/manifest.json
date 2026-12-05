@@ -5,7 +5,7 @@
   "generated_by": "scripts/gen_reviewer_fixtures.py",
   "coverage": {
     "classes": 100,
-    "reviewers_total": 101
+    "reviewers_total": 100
   },
   "verdict_contract": {
     "fp_arm_passes_when_verdict_is": [
