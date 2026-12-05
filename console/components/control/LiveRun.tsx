@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Radio, Rocket, Square, Loader2 } from "lucide-react";
+import { Radio, Rocket, Square, Loader2, Compass, Send } from "lucide-react";
 import { useControl } from "./ControlProvider";
 import { ApprovalsPanel } from "./ApprovalsPanel";
 import { RunStream } from "./RunStream";
+import { Card, Select } from "@/components/ui/primitives";
+import { useToast } from "@/components/ui/Toast";
+import type { SteerKind } from "@/lib/control";
 
 /**
  * Live-run steering for a single engagement, shown inside the engagement detail.
@@ -72,7 +75,81 @@ export function LiveRun({ engagementId, onLaunch }: { engagementId: string; onLa
       </div>
 
       {(running || pending.length > 0) && <ApprovalsPanel />}
+      {running && <SteerComposer />}
       <RunStream />
     </div>
+  );
+}
+
+/**
+ * Free-text mid-run STEERING composer. Sends an operator directive to the running engagement's steering
+ * inbox (through the control plane's bearer-gated /api/.../steer route → `redstrike steer`); the
+ * autonomous loop folds it at its NEXT leg boundary — no stop/relaunch. It is ORDER + context ONLY
+ * (fed to the strategist re-rank): it can never skip a class, lower the recall floor, or pre-approve a
+ * gated exploit — approvals stay the sole gate (the runloop enforces that invariant).
+ */
+const STEER_KINDS: { v: SteerKind; label: string }[] = [
+  { v: "focus", label: "Focus (hunt sooner/deeper)" },
+  { v: "deprioritize", label: "Deprioritize (sample later)" },
+  { v: "note", label: "Note (context)" },
+  { v: "scope-fact", label: "Scope fact" },
+  { v: "enablement", label: "Enablement (capability)" },
+];
+
+function SteerComposer() {
+  const { doSteer, busy } = useControl();
+  const toast = useToast();
+  const [text, setText] = useState("");
+  const [kind, setKind] = useState<SteerKind>("focus");
+  const [sending, setSending] = useState(false);
+
+  const send = async () => {
+    const t = text.trim();
+    if (!t || sending) return;
+    setSending(true);
+    const ok = await doSteer({ text: t, kind });
+    setSending(false);
+    if (ok) {
+      setText("");
+      toast("Steer sent — folds into the next leg of the run");
+    }
+  };
+
+  return (
+    <Card className="flex flex-col">
+      <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+        <Compass size={15} className="text-brand" />
+        <h2 className="text-sm font-semibold">Steer the run</h2>
+        <span className="text-[11px] text-muted">folds into the next leg — no stop/relaunch</span>
+      </div>
+      <div className="flex flex-col gap-2 p-3">
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            // ⌘/Ctrl+Enter sends (newline stays the plain Enter behavior for multi-line guidance)
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); void send(); }
+          }}
+          rows={2}
+          placeholder='e.g. "focus on the admin API — it is the crown jewel" · "add host staging.acme.com"'
+          className="w-full resize-y rounded-lg border border-line bg-card2 px-3 py-2 text-sm text-fg outline-none transition placeholder:text-faint focus:border-brand/40"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={kind} onChange={(e) => setKind(e.target.value as SteerKind)} wrapperClassName="min-w-[14rem]">
+            {STEER_KINDS.map((k) => (
+              <option key={k.v} value={k.v}>{k.label}</option>
+            ))}
+          </Select>
+          <span className="hidden text-[11px] text-muted sm:inline">ORDER + context only — never skips a class or approves an exploit</span>
+          <button
+            onClick={() => void send()}
+            disabled={sending || busy || !text.trim()}
+            className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-medium text-brand-fg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} Send steer
+          </button>
+        </div>
+      </div>
+    </Card>
   );
 }

@@ -77,7 +77,7 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 5c. **Render the Coverage & Limitations section + the Disproved-candidates appendix** (see §Coverage & Limitations). The former is built from the coverage ledger + surface ledger + diagnostics (every `skipped`/`blocked`/still-`pending` category + every `untested-surface` gap + every transport-`blocked` host, each WITH its reason) and states plainly that **absence of a finding on an untested/blocked surface is NOT proof of absence**. The latter lists the `rejected` candidates (esp. `rejection_class: false-positive` disproved WITH evidence, and every `open-proof-gap`) so the report shows what was considered and ruled out — rigor, not noise · `coverage_ledger.json` + `surface_ledger.json` + per-skill `findings.json` (rejected) · `report.md`
 6. Emit a short stats summary — INCLUDING the **measured evidence-sufficiency numbers** (see §Evidence-sufficiency): run `python scripts/evidence_score.py --engagement <dir> --aggregate` and fold its output into `summary.md` + the executive summary · `scripts/evidence_score.py` · `summary.md`
 7. **Seal the evidence vault (chain of custody)** — `python scripts/evidence_seal.py --engagement <dir>`: hashes every evidence/poc artifact into `evidence/manifest.json` and populates each finding's `evidence[].sha256`. Then self-verify — `python scripts/evidence_seal.py --engagement <dir> --verify` (exit 0 required; exit 3 = a tamper signal: an altered/missing/unsealed artifact — STOP and reconcile, do not ship a report over unverifiable evidence) · `scripts/evidence_seal.py` · `evidence/manifest.json` · §Chain of custody
-7b. **OPTIONAL (config-gated) — machine-interchange exports.** When the engagement opts in (`scope.yaml` `reporting.export_formats: true`, DEFAULT off → this step is skipped and nothing else changes), emit CI/dashboard-ready exports from the consolidated findings: `python scripts/export_formats.py --engagement <dir>` writes `report/exports/findings.sarif` (SARIF 2.1.0 — reuses the js-analysis rule/result/severity→level mapping) + `report/exports/junit.xml` (one `<testcase><failure>` per accepted/blocked finding, so a pipeline can gate on "no confirmed findings"). Purely additive — the report + consolidated JSON are unchanged · `scripts/export_formats.py` · `report/exports/{findings.sarif,junit.xml}` · §Interchange exports
+7b. **Machine-interchange exports — DEFAULT terminal step (runs unless opted OUT).** Emit the CI / dashboard / issue-tracker exports from the consolidated findings ALONGSIDE the PDF: `python scripts/export_formats.py --engagement <dir>` writes `report/exports/findings.sarif` (SARIF 2.1.0 — reuses the js-analysis rule/result/severity→level mapping) + `report/exports/junit.xml` (one `<testcase><failure>` per accepted/blocked finding, so a pipeline can gate on "no confirmed findings") + `report/exports/issues.json` (one tracker-neutral remediation ticket per reportable finding — `[<Severity>] <title>`, P1..P5 priority, component/asset, labels, a markdown impact/reproduction/evidence/remediation body — each ALSO carrying ready-to-POST `github` + `jira` projections). This runs by **DEFAULT** — skip it ONLY when the engagement explicitly opts OUT with `scope.yaml` `reporting.export_formats: false`. Purely additive — the report + consolidated JSON are unchanged. When a prior-assessment baseline is supplied, pass `--scan-diff <dir>/report/scan_diff.json` to ALSO write `report/exports/retest_rollup.json` (the overdue-SLA / retest rollup) · `scripts/export_formats.py` · `report/exports/{findings.sarif,junit.xml,issues.json[,retest_rollup.json]}` · §Interchange exports
 7c. **TERMINAL deliverable — package the professional document (MANDATORY final step, not optional).** The engagement's final deliverable is a branded, paginated PROFESSIONAL DOCUMENT FILE — a real client-grade PDF — **NOT** a markdown dump and **NEVER** a "Claude artifact" / inline HTML page served in a chat. **The delivered set is PDF ONLY** — do NOT also emit `.docx` / `.html`. Package the finished markdown `report.md` with `--format pdf`: `python scripts/render_report.py --engagement <dir> --format pdf [--brand <brand.json>]` → `report/package/report.pdf` (the client-grade native PDF; reportlab is installed in the delivery environment). **The markdown stays the SOURCE OF TRUTH** — this only re-flows it (cover page, letterhead placeholder, ToC, risk-ordered finding writeups, the Coverage/Limitations + disproved-candidates appendix carry through verbatim); it never re-derives findings/coverage/severity. Deliver the rendered PDF FILE through the agreed channel · `scripts/render_report.py` · `report/package/report.pdf` · §Report packaging
 8. /REVIEW SKILL · `review.md`
 
@@ -92,8 +92,9 @@ blocked / produced nothing" visible, so a report never presents an inconclusive 
 ## Outputs
 `findings_consolidated.json` · `report.md` · `summary.md` · `evidence/manifest.json` · `logs/`
 **TERMINAL deliverable (step 7c — the final engagement artifact):** `report/package/report.pdf` — the branded, paginated professional document rendered from `report.md` by `scripts/render_report.py --format pdf`. **PDF only** — `.docx` / `.html` are NOT delivered (the renderer still *supports* them as a CI-safe fallback, but the delivery does not emit them). This rendered PDF FILE — NOT the markdown, NOT a Claude artifact / inline HTML page — is what the engagement delivers (§Report packaging).
-OPTIONAL (config-gated): `report/exports/findings.sarif` + `report/exports/junit.xml` (step 7b);
-`report/scan_diff.json` (+ optional `report/scan_diff.{md,html}`) when a baseline is supplied (§Retest / scan-diff).
+DEFAULT (step 7b — emitted unless `reporting.export_formats: false`): `report/exports/findings.sarif` +
+`report/exports/junit.xml` + `report/exports/issues.json` (+ `report/exports/retest_rollup.json` when run with `--scan-diff`).
+OPTIONAL: `report/scan_diff.json` (+ optional `report/scan_diff.{md,html}`) when a baseline is supplied (§Retest / scan-diff).
 
 ## Phases
 - **Phase 1 (generic):** collect + filter-to-accepted + de-dupe.
@@ -176,14 +177,16 @@ In the report (methodology / appendix), state that all evidence is hashed in `ev
 (sealed + self-verified at close) and that `runtime/audit.jsonl` is the chain-of-custody log, so the
 findings rest on tamper-evident, attributable proof — not on screenshots that could have been edited.
 
-## Interchange exports  (OPTIONAL, config-gated — step 7b)
-The consolidated findings can also be emitted in two standard machine-interchange formats for CI /
-code-scanning pipelines. This is **off by default** and purely additive — the `report.md` + consolidated
-JSON are produced identically whether or not it runs; nothing downstream depends on it.
+## Interchange exports  (DEFAULT terminal step — step 7b; opt-OUT only)
+The consolidated findings are ALSO emitted in standard machine-interchange formats for CI / code-scanning
+pipelines and issue trackers. This runs by **default** alongside the PDF and is purely additive — the
+`report.md` + consolidated JSON are produced identically whether or not it runs; nothing downstream depends
+on it.
 
 ```
-python scripts/export_formats.py --engagement <dir>        # writes report/exports/{findings.sarif,junit.xml}
+python scripts/export_formats.py --engagement <dir>   # report/exports/{findings.sarif,junit.xml,issues.json}
 # or explicitly:  --input <findings_consolidated.json> --out-dir <exports/>
+# with a baseline: add --scan-diff <dir>/report/scan_diff.json  -> also writes retest_rollup.json
 ```
 
 - **`findings.sarif`** — a SARIF 2.1.0 log (same `$schema`, `version`, and severity→level map the
@@ -191,10 +194,20 @@ python scripts/export_formats.py --engagement <dir>        # writes report/expor
   One `rule` per vuln-class (cwe → owasp → wstg → title-slug), one `result` per finding, the finding's
   `asset` as the result location. Folds straight into a code-scanning dashboard.
 - **`junit.xml`** — one `<testcase>` with a nested `<failure>` per accepted/blocked finding, so a CI job can
-  gate a release on "no confirmed findings". Duplicates (`status:"duplicate"`) and composite kill-chains
-  (`composite:true`) are excluded from both exports — they re-state already-counted bugs.
+  gate a release on "no confirmed findings".
+- **`issues.json`** — one tracker-neutral remediation ticket per reportable finding (`[<Severity>] <title>`,
+  `P1`(critical)..`P5`(info) priority, component/asset, a stable label set, and a markdown body with
+  impact / reproduction / evidence / remediation / references), each ALSO carrying ready-to-POST `github`
+  (POST `/repos/{owner}/{repo}/issues`) and `jira` (POST `/rest/api/3/issue`) projections — so a consumer
+  files the remediation tickets without re-deriving the mapping. Mechanism/schema only: it writes a JSON
+  file and never calls a tracker API.
+- **`retest_rollup.json`** (emitted ONLY when run with `--scan-diff <report>`) — the overdue-SLA / retest
+  rollup: per-status counts, tracked-vs-untracked, and the OVERDUE list (a `due` date in the past whose
+  status is not yet closed), folded over the scan-diff new/fixed/unchanged/severity-changed delta.
 
-Enable it per engagement with `scope.yaml` `reporting.export_formats: true`.
+Duplicates (`status:"duplicate"`) and composite kill-chains (`composite:true`) are excluded from all of
+these — they re-state already-counted bugs. Disable the whole step per engagement with `scope.yaml`
+`reporting.export_formats: false` (default: on).
 
 ## Report packaging  (the TERMINAL professional deliverable — branded, paginated PDF, PDF-only)
 The reporting flow is markdown-first, but the engagement's **deliverable is a branded, paginated, signable

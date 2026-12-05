@@ -303,6 +303,22 @@ export interface TransportHealth {
   hosts?: TransportHost[];
   overall?: TransportOverall;
 }
+// The structured, machine-readable reason the whole autonomous resume loop stopped (KEYSTONE B,
+// Wave 2). Present only on an autonomous looped run record; the console branches a "resumable?" hint
+// on it instead of parsing the prose degraded_reason.
+export type LoopReason =
+  | "done" | "budget-exhausted" | "max-invocations" | "wall-clock"
+  | "blocked-on-approval" | "no-progress" | "engine-crash" | "blocked-on-transport";
+export interface ToolFailure { tool: string; exit_code?: number | null; phase?: string | null; count: number; }
+export interface RunException { where: string; message: string; }
+export interface ToolCapability { capability: string; primary: string; present: boolean; fallback?: string | null; status: "ok" | "degraded"; }
+export interface ToolingHealth {
+  capabilities?: ToolCapability[];
+  overall?: { degraded_count: number; status: "ok" | "degraded" };
+  probed_at?: string | null;
+}
+export interface EmptyRecon { flag?: boolean; surface_discovered?: number; signals?: number; hosts_live?: number; }
+export interface GateSummary { coverage?: string; surface?: string; recall?: string; findings?: number; }
 export interface DiagnosticsRun {
   session?: string;
   mode?: RunMode;
@@ -314,11 +330,73 @@ export interface DiagnosticsRun {
   degraded_reason?: string | null;
   findings_count?: number;
   transport_health?: TransportHealth;
+  // rich reliability fields (schema: diagnostics.schema.json) — surfaced in the console's drill-down
+  tool_failures?: ToolFailure[];
+  exceptions?: RunException[];
+  tooling_health?: ToolingHealth;
+  empty_recon?: EmptyRecon;
+  gate_summary?: GateSummary;
+  loop_reason?: LoopReason;   // autonomous looped run: the structured stop-reason (Wave 2)
+  redrivable?: number;        // categories still pending/blocked (re-drivable) when the loop stopped
 }
 export interface Diagnostics {
   engagement?: string;
   generated_at?: string;
   runs?: DiagnosticsRun[];
+}
+
+// Terminal DELIVERABLES served for download by scripts/console.py (deliverables.json): which
+// client-grade / machine-interchange artifacts the reporting pipeline produced. `paths` gives each
+// one's served sub-path, so the UI builds `/e/<id>/<path>`.
+export interface Deliverables {
+  pdf: boolean;
+  sarif: boolean;
+  junit: boolean;
+  issues: boolean;
+  retest_rollup: boolean;
+  scan_diff: boolean;
+  paths: Record<string, string>;
+}
+
+// Retest / remediation-delta loop (served by console.py as retest.json): the per-finding re-proof
+// verdicts (retest/<id>.verdict.json from `redstrike retest`), the overdue-SLA rollup, and the
+// scan-diff summary. All read-only — a missing artifact is an empty section.
+export type RetestStatus = "still-open-fresh-evidence" | "fixed" | "changed" | "needs-engine" | string;
+export interface RetestVerdict {
+  finding_id: string;
+  class?: string;
+  status: RetestStatus;
+  generated?: string;
+  baseline?: { severity?: string; title?: string; asset?: string };
+  retest?: {
+    leg_ran?: boolean;
+    gate_ran?: boolean;
+    reviewer_verdict?: string | null;
+    fresh_severity?: string | null;
+    fresh_finding_id?: string | null;
+    evidence_refs?: string[];
+    destructive?: boolean;
+    capability_only?: boolean;
+  };
+  note?: string;
+}
+export interface RetestOverdue { finding_id: string; severity?: string; due: string; status?: string; }
+export interface RetestRollup {
+  as_of?: string;
+  delta?: { new?: number; fixed?: number; unchanged?: number; severity_changed?: number; net_delta?: number };
+  tracked?: number;
+  untracked?: number;
+  status_counts?: Record<string, number>;
+  overdue?: RetestOverdue[];
+}
+export interface ScanDiffSummary {
+  new?: number; fixed?: number; unchanged?: number; severity_changed?: number; net_delta?: number;
+}
+export interface RetestReport {
+  verdicts: RetestVerdict[];
+  status_counts: Record<string, number>;
+  rollup?: RetestRollup | null;
+  scan_diff_summary?: ScanDiffSummary | null;
 }
 
 // runtime/reasoning_trace.json — a persisted, entity-keyed lineage of HOW findings came to be

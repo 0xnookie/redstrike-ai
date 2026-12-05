@@ -16,6 +16,7 @@
 
 import type {
   ConsoleData, Engagement, Finding, Agent, ActivityEvent, Asset, Service, Diagnostics, DiagnosticsRun, TransportClass, ReasoningTrace,
+  Deliverables, RetestReport,
 } from "./types";
 import { assetHosts, isReportable, verdictOf } from "./format";
 
@@ -421,6 +422,59 @@ export async function fetchDiagnostics(id: string): Promise<Diagnostics | undefi
     if (!res.ok) return undefined;
     const j = await res.json();
     return j && typeof j === "object" && Array.isArray(j.runs) ? (j as Diagnostics) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fetch which terminal DELIVERABLES console.py is serving for an engagement (/e/<id>/deliverables.json):
+ * the client-grade PDF + the SARIF / JUnit / issues exports (+ optional retest-rollup / scan-diff). The
+ * Report view renders a download button only for the artifacts actually present. Returns undefined when
+ * nothing is served (read-only data-source load, or the file route 404s), so the download block simply
+ * stays hidden.
+ */
+export async function fetchDeliverables(id: string): Promise<Deliverables | undefined> {
+  if (!id) return undefined;
+  try {
+    const res = await fetch(`/e/${id}/deliverables.json`, { cache: "no-store" });
+    if (!res.ok) return undefined;
+    const j = await res.json();
+    return j && typeof j === "object" && typeof j.paths === "object" ? (j as Deliverables) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fetch the engagement's retest / remediation-delta aggregate (/e/<id>/retest.json): the per-finding
+ * re-proof verdicts, the overdue-SLA rollup, and the scan-diff summary. Returns undefined when nothing
+ * is served, so the Retest panel stays hidden until a retest/baseline exists.
+ */
+export async function fetchRetest(id: string): Promise<RetestReport | undefined> {
+  if (!id) return undefined;
+  try {
+    const res = await fetch(`/e/${id}/retest.json`, { cache: "no-store" });
+    if (!res.ok) return undefined;
+    const j = await res.json();
+    return j && typeof j === "object" && Array.isArray(j.verdicts) ? (j as RetestReport) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fetch the human reliability log (/e/<id>/runtime/error.log) — the redacted, timestamped per-run lines
+ * the run engine appends (outcome / degraded transport / tool failures / exceptions). Plain text; the
+ * reliability drill-down links/shows it. Returns undefined when nothing is served.
+ */
+export async function fetchErrorLog(id: string): Promise<string | undefined> {
+  if (!id) return undefined;
+  try {
+    const res = await fetch(`/e/${id}/runtime/error.log`, { cache: "no-store" });
+    if (!res.ok) return undefined;
+    const t = await res.text();
+    return t || "";
   } catch {
     return undefined;
   }

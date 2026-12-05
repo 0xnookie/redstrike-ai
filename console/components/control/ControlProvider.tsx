@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/lib/control";
-import type { ControlStatus, PendingItem, RunEvent, InitBody, RunBody, AuditBody, AccountBody, CliResult, AuthSnapshot, SetAuthBody, LoginStatus, OrchState, CoverageLedger } from "@/lib/control";
+import type { ControlStatus, PendingItem, RunEvent, InitBody, RunBody, AuditBody, AccountBody, CliResult, AuthSnapshot, SetAuthBody, LoginStatus, OrchState, CoverageLedger, SteerBody } from "@/lib/control";
 import { ControlError, loadToken, saveToken, ingestRunLine, emptyOrch, getCoverage } from "@/lib/control";
 
 // Connection state machine:
@@ -43,6 +43,7 @@ interface ControlCtx {
   doApprove: (ids: string[] | "all") => Promise<boolean>;
   doResume: () => Promise<boolean>;
   doStop: () => Promise<void>;
+  doSteer: (body: SteerBody) => Promise<boolean>;
   doDelete: (id: string) => Promise<boolean>;
   doAddAccount: (id: string, body: AccountBody) => Promise<CliResult | null>;
   clearEvents: () => void;
@@ -569,6 +570,29 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
     }
   }, [activeId, refresh]);
 
+  // Send a free-text operator STEER to the active engagement's mid-run inbox (ORDER + context for the
+  // NEXT leg of the autonomous loop). Does NOT set `busy` (no run-state mutation) so it can be sent while
+  // a run streams without disabling the approvals controls. The steer flows ONLY through the runloop's
+  // strategist re-rank + continue-prompt — it can never skip a class, lower the recall floor, or approve
+  // a gated action; approvals stay the sole gate (enforced server/runloop-side, not here).
+  const doSteer = useCallback(
+    async (body: SteerBody): Promise<boolean> => {
+      if (!activeId) {
+        setLastError("Select an engagement first.");
+        return false;
+      }
+      try {
+        const r = await api.steer(tokenRef.current, activeId, body);
+        if (!r.ok) setLastError((r.stderr || r.error || "steer failed").trim());
+        return !!r.ok;
+      } catch (e) {
+        setLastError(msgOf(e));
+        return false;
+      }
+    },
+    [activeId],
+  );
+
   const doDelete = useCallback(
     async (id: string): Promise<boolean> => {
       if (!id) return false;
@@ -726,6 +750,7 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
       doApprove,
       doResume,
       doStop,
+      doSteer,
       doDelete,
       doAddAccount,
       clearEvents,
@@ -741,7 +766,7 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
     [
       conn, token, status, engagements, runs, activeId, setActiveId, running, coverage, pending,
       lastError, busy, connect, disconnect, refresh, doInit, doAudit, doRun, doRunFor, doApprove, doResume,
-      doStop, doDelete, doAddAccount, clearEvents, auth, refreshAuth, setProviderAuth, disconnectProvider,
+      doStop, doSteer, doDelete, doAddAccount, clearEvents, auth, refreshAuth, setProviderAuth, disconnectProvider,
       setModel, startLogin, pollLogin, submitLoginCode,
     ],
   );

@@ -42,6 +42,9 @@ init validation is minimal (delegated to the CLI), and only autonomous runs are 
       POST /api/engagements/<id>/approve        -> redstrike approve <id> (body: ids[] | all; resume:true auto-resumes)
       POST /api/engagements/<id>/stop           -> terminate the tracked run process group
       POST /api/engagements/<id>/delete         -> remove the engagement directory (refused while running)
+      POST /api/engagements/<id>/steer          -> redstrike steer <id> (body: text, kind) — append an
+                                                   operator steering directive to the mid-run inbox the
+                                                   runloop folds at the NEXT leg (ORDER + context only)
 
     Run:
       python scripts/console_control.py --enable-control                 # all engagements/
@@ -78,6 +81,10 @@ except Exception:  # pragma: no cover - the queue endpoints degrade to 503 if th
     fleetmod = None  # type: ignore
 
 import http.server  # noqa: E402
+
+# operator-steering kinds the mid-run inbox accepts (mirrors runloop.STEERING_KINDS / the CLI `steer`
+# --kind choices); an unknown kind is clamped to "note" rather than letting the CLI argparse hard-fail.
+_STEER_KINDS = ("focus", "deprioritize", "note", "enablement", "scope-fact")
 
 # in-flight runs: engagement id -> Popen (process-group leader)
 _RUNS: dict[str, subprocess.Popen] = {}
@@ -715,6 +722,8 @@ def make_control_handler(target: Path, token: str):
                     return self._delete(eid, eng)
                 if verb == "accounts":
                     return self._accounts(eid, eng, body)
+                if verb == "steer":
+                    return self._steer(eid, eng, body)
             return self._json(HTTPStatus.NOT_FOUND, {"error": "unknown api route"})
 
         # -- actions (thin wrappers over the redstrike CLI) ------------------
@@ -937,6 +946,26 @@ def make_control_handler(target: Path, token: str):
             p = _run_cli(args)
             return self._json(HTTPStatus.OK if p.returncode == 0 else HTTPStatus.BAD_REQUEST,
                               {"ok": p.returncode == 0, "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr})
+
+        def _steer(self, eid: str, eng: Path, body: dict):
+            """Append an operator STEERING record to the engagement's mid-run inbox by shelling to
+            `redstrike steer <eng> --kind <kind> -- <text>`. The autonomous loop folds it at the NEXT
+            leg boundary (no stop/relaunch) as ORDER + context for the strategist re-rank. It can NEVER
+            skip a class, lower the recall floor, or pre-approve a gated exploit — the CLI/runloop enforce
+            that invariant; approvals stay the SOLE approval path, and this adds no new authority. argv is
+            a list (no shell) and the free-text steer is passed AFTER `--` so a leading-dash message can
+            never be mis-parsed as an option."""
+            text = (body.get("text") or "").strip()
+            if not text:
+                return self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "text required"})
+            kind = (body.get("kind") or "note").strip()
+            if kind not in _STEER_KINDS:
+                kind = "note"
+            p = _run_cli(["steer", str(eng), "--kind", kind, "--", text])
+            ok = p.returncode == 0
+            return self._json(HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                              {"ok": ok, "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr,
+                               "kind": kind})
 
         # -- LLM provider auth ----------------------------------------------
         def _set_auth(self, provider: str, body: dict):
