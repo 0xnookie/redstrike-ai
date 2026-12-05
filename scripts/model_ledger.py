@@ -308,6 +308,56 @@ def diversity_assessment(engagement) -> dict:
     }
 
 
+def reviewer_cross_model(engagement) -> dict:
+    """Did a REVIEWER run on a model FAMILY different from the executors? This is the SPECIFIC cross-model
+    guarantee the High/Critical block (verify_completion B1) enforces, and it is NARROWER than
+    diversity_assessment's `cross_model_available`.
+
+    The designed invariant (reviewer-model-tiering.md) is that the PRIMARY `*-verify` reviewer (sonnet) runs
+    a DIFFERENT family than the executor (opus) — NOT that the second reviewer does: `adversarial-verify` is
+    pinned opus = the SAME family as the executor, BY DESIGN. So the High/Crit guarantee rests on the
+    REVIEWER axis (the `reviewer` + `secondary-review` populations grouped by _families_by_role), and this
+    helper deliberately IGNORES the exhaustion-adversary axis (which diversity_assessment folds into
+    cross_model_available) — a High/Crit accept whose reviewers all collapsed to the executor family is NOT
+    cross-model-verified even if the adversary happened to run on a different family.
+
+    Returns {reviewer_diverse, measurable, executors_models, reviewers_models, reason}:
+      * reviewer_diverse — True iff >=1 reviewer family is NOT among the executor families (the designed
+        sonnet-primary-vs-opus-executor state). This is what must hold for a High/Crit accept to ship.
+      * measurable — True iff BOTH an executor family AND a reviewer family were recorded, so the comparison
+        is grounded. False means the reviewer axis (or the executor axis) is absent/unpopulated, so
+        cross-model-vs-executor CANNOT BE RULED OUT (the block must fire for a High/Crit accept). When not
+        measurable, reviewer_diverse is forced False (an un-grounded comparison can never assert diversity).
+      * reason — one honest sentence (goes into the block/warning + the deliverable).
+    Pure read; never raises."""
+    fams = _families_by_role(read(engagement).get("entries"))
+    exec_f, rev_f = fams["exec"], fams["reviewer"]
+    executors_models, reviewers_models = sorted(exec_f), sorted(rev_f)
+    measurable = bool(exec_f) and bool(rev_f)
+    if not measurable:
+        if not exec_f and not rev_f:
+            reason = ("no executor or reviewer model recorded in runtime/model_ledger.json - a reviewer's "
+                      "cross-model diversity vs the executor cannot be measured (the ledger is empty/missing)")
+        elif not rev_f:
+            reason = (f"no reviewer model recorded (executors ran on {executors_models}) - whether a reviewer "
+                      "ran on a different family than the executor cannot be ruled out")
+        else:
+            reason = (f"no executor model recorded (reviewers ran on {reviewers_models}) - whether a reviewer "
+                      "ran on a different family than the executor cannot be ruled out")
+        return {"reviewer_diverse": False, "measurable": False,
+                "executors_models": executors_models, "reviewers_models": reviewers_models, "reason": reason}
+    diverse = bool(rev_f - exec_f)
+    if diverse:
+        reason = (f"a reviewer ran on {sorted(rev_f - exec_f)} - a different family than the executors "
+                  f"{executors_models} (the designed sonnet-primary-vs-opus-executor cross-model state)")
+    else:
+        reason = (f"every reviewer ran on the SAME model family as the executors {executors_models} - the "
+                  "primary reviewer's cross-model-vs-executor guarantee COLLAPSED (e.g. a safeguard forced "
+                  "the sonnet-pinned reviewer onto the executor's model)")
+    return {"reviewer_diverse": diverse, "measurable": True,
+            "executors_models": executors_models, "reviewers_models": reviewers_models, "reason": reason}
+
+
 # --- routing-$ observability (Wave-2 measurement activation) ----------------------------------------- #
 # The `reviewers -> sonnet` tiering (reviewer-model-tiering.md) is the findings-per-$ lever: reviewers are the
 # largest agent population and were retiered to the cheaper model. But that cost saving only MATERIALIZES if
@@ -512,14 +562,29 @@ def selftest() -> int:
         assert a["cross_model_available"] is False, a          # all opus so far
         assert a["executors_models"] == ["opus"], a
         assert a["adversary_model"] is None, a
+        # reviewer_cross_model (B1): the only reviewer-axis record so far is the opus `reviewer` above (same
+        # family as the executors) -> measurable, but COLLAPSED (not diverse).
+        rc0 = reviewer_cross_model(eng)
+        assert rc0["measurable"] is True and rc0["reviewer_diverse"] is False, rc0
+        assert rc0["reviewers_models"] == ["opus"], rc0
         record(eng, "exhaustion-adversary", None, "sonnet", agent_id="exhaustion-adversary")
         a2 = diversity_assessment(eng)
         assert a2["cross_model_available"] is True, a2          # adversary on a different family
         assert a2["adversary_model"] == "sonnet", a2
+        # reviewer_cross_model STILL not diverse: the sole reviewer-axis record is the opus `reviewer` above
+        # (same family as the executors) — a diverse ADVERSARY does NOT make the REVIEWER axis cross-model.
+        rc1 = reviewer_cross_model(eng)
+        assert rc1["measurable"] is True and rc1["reviewer_diverse"] is False, rc1
+        record(eng, "reviewer", "idor", "sonnet", agent_id="idor-verify")  # a sonnet primary reviewer lands
+        rc2 = reviewer_cross_model(eng)
+        assert rc2["measurable"] is True and rc2["reviewer_diverse"] is True, rc2  # now cross-model vs executor
+        assert rc2["executors_models"] == ["opus"] and "sonnet" in rc2["reviewers_models"], rc2
     # empty / missing ledger -> not measurable, never raises
     with tempfile.TemporaryDirectory() as d:
         a3 = diversity_assessment(Path(d))
         assert a3["cross_model_available"] is False and a3["executors_models"] == [], a3
+        rc3 = reviewer_cross_model(Path(d))  # B1: empty ledger -> unmeasurable, never diverse (block fires)
+        assert rc3["measurable"] is False and rc3["reviewer_diverse"] is False, rc3
     # record_safe: non-raising, skips a falsy model, swallows a bad role
     with tempfile.TemporaryDirectory() as d:
         eng = Path(d)
@@ -586,7 +651,8 @@ def selftest() -> int:
         sp = reviewer_split(eng)
         assert sp["measured"] and sp["by_family"].get("sonnet", 0) >= 1, sp
     print("model_ledger.py selftest: OK (family-normalize, record/read round-trip, diversity True/False, "
-          "empty-ledger safe, record_safe, reviewer_split, source-provenance, frontmatter-pin inference)")
+          "reviewer_cross_model True/False/unmeasurable, empty-ledger safe, record_safe, reviewer_split, "
+          "source-provenance, frontmatter-pin inference)")
     return 0
 
 

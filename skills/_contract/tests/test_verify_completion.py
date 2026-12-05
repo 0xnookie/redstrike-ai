@@ -52,6 +52,10 @@ def valid_finding(**over) -> dict:
         "evidence": [{"type": "request_response", "ref": "findings/evidence/xss-1.txt",
                       "receipt_id": "operator-captured"}],
         "reproduction": ["Send `GET /search?q=<svg/onload=alert(1)>`", "Observe script execution"],
+        # Measured evidence-sufficiency score (W0.2 + B2): a real reviewer records this on every accepted
+        # dynamic/Medium+ finding (score>=75 => PASS). A report-ready fixture carries it just as a real run does;
+        # the B2 floor gate's own enforcement (absent block => open-proof-gap) is covered in its dedicated tests.
+        "evidence_score": {"score": 90, "decision": "pass"},
         "review": {"verdict": "accepted", "reviewer": "xss-reflected-verify",
                    "scope_ok": True, "rubric": {"reflection_vs_execution": "pass"}},
         # Cross-model SECOND verdict (R3): the model-pinned adversarial-verify reviewer re-ran the base
@@ -120,20 +124,47 @@ def substantiate_attempted(led: dict) -> dict:
     return led
 
 
-def write_exhaustion_review(eng: pathlib.Path, *, verdict="no_gaps_found", gaps=None, model="sonnet") -> None:
+def write_model_ledger(eng: pathlib.Path) -> None:
+    """Stage the cross-model dispatch ledger a real COMPLETE run self-populates (Wave A): the executors ran
+    opus, the PRIMARY `*-verify` reviewer ran sonnet (a DIFFERENT family than the executor — the designed
+    cross-model state, reviewer-model-tiering.md), the exhaustion-adversary sonnet, and the SECOND
+    (adversarial-verify) reviewer opus. So model_ledger.reviewer_cross_model(eng).reviewer_diverse is True and
+    the B1 cross-model reviewer-diversity BLOCK is GREEN — exactly as for an honest engagement whose reviewers
+    ran on the pinned family. A report-ready happy-path fixture must carry this just as it carries the
+    exhaustion review + the verdict files. IDEMPOTENT: it skips when a ledger already exists, so a test that
+    crafts its OWN ledger (the diversity tests) is never polluted."""
+    if (eng / "runtime" / "model_ledger.json").is_file():
+        return
+    ml.record(eng, "executor", "xss", "opus", agent_id="exec-xss", source="executor-convention-pin")
+    ml.record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify", source="agent-frontmatter-pin")
+    ml.record(eng, "exhaustion-adversary", None, "sonnet", agent_id="exhaustion-adversary",
+              source="agent-frontmatter-pin")
+    ml.record(eng, "secondary-review", None, "opus", agent_id="adversarial-verify",
+              source="agent-frontmatter-pin")
+
+
+def write_exhaustion_review(eng: pathlib.Path, *, verdict="no_gaps_found", gaps=None, model="sonnet",
+                            model_ledger=True) -> None:
     """Write a passing cross-model exhaustion-adversary verdict to runtime/exhaustion_review.json so a
     report-present fixture satisfies the exhaustion-adversary HARD gate WITHOUT weakening it. A complete,
     report-ready engagement must carry this artifact exactly as it must carry a per-finding secondary_review
     — the cross-model adversary ran and could not disprove 'engagement complete'. Mirrors how the executor
     records its own depth (substantiate_attempted): the fixtures model a real complete engagement, not a
     gate dodge. Pass verdict='found_gaps' / explicit gaps to build the NEGATIVE cases; pass `model=` to drive
-    the model-diversity self-report cross-check (the SELF-REPORTED model vs the model ledger)."""
+    the model-diversity self-report cross-check (the SELF-REPORTED model vs the model ledger).
+
+    Also stages the cross-model model_ledger (write_model_ledger, idempotent) by default — a real complete run
+    self-populates it (Wave A) and the B1 cross-model reviewer-diversity block needs it GREEN. Pass
+    `model_ledger=False` for a fixture that CRAFTS its own ledger (the diversity tests), so it is never
+    polluted."""
     (eng / "runtime").mkdir(parents=True, exist_ok=True)
     doc = {"version": 1, "verdict": verdict, "model": model, "reviewer": "exhaustion-adversary",
            "reviewed_at": "2026-01-01T02:00:00Z",
            "checked": ["coverage_ledger", "surface_ledger", "findings", "recall_audit", "audit_trail"],
            "gaps": gaps if gaps is not None else []}
     (eng / "runtime" / "exhaustion_review.json").write_text(json.dumps(doc), encoding="utf-8")
+    if model_ledger:
+        write_model_ledger(eng)
 
 
 SCOPE_YAML = """engagement: "acme-2026"
@@ -2339,7 +2370,12 @@ class TestModelDiversityVisibility(unittest.TestCase):
         sf = vc._try_import_surface()
         self.assertIsNotNone(cov)
         self.assertIsNotNone(sf)
-        f = valid_finding()
+        # MEDIUM finding on purpose: these tests exercise the warn-only DIVERSITY-VISIBILITY layer, which is
+        # severity-INDEPENDENT. A Medium accept keeps the fixture out of the B1 cross-model reviewer-diversity
+        # BLOCK's High/Crit/composite scope, so the crafted ledgers (same-model, missing, etc.) drive the
+        # WARNING under test without the hard block interfering. (B1's own both-directions proof lives in
+        # TestReviewerCrossModelBlock.)
+        f = valid_finding(severity="medium")
         for item in f.get("evidence", []):
             p = eng / item["ref"]
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -2348,7 +2384,8 @@ class TestModelDiversityVisibility(unittest.TestCase):
         (eng / "report" / "findings_consolidated.json").write_text(
             json.dumps({"engagement": "acme-2026", "findings": [f]}), encoding="utf-8")
         (eng / "scope.yaml").write_text(SCOPE_YAML, encoding="utf-8")
-        write_exhaustion_review(eng, model=exhaustion_model)
+        # model_ledger=False: this class CRAFTS its own ledger per-test (ml.record below) — don't auto-stage one.
+        write_exhaustion_review(eng, model=exhaustion_model, model_ledger=False)
         led = cov.plan(cov.load_map(), None, {"web"})
         for c in led["categories"]:
             if c["status"] == "pending":
@@ -2500,7 +2537,7 @@ class TestModelDiversityVisibility(unittest.TestCase):
             eng = self._complete_report_eng(d, exhaustion_model="sonnet")
             write_exhaustion_review(eng, verdict="found_gaps",
                                     gaps=[{"category": "sqli", "gap": "never ran", "remediation": "run it",
-                                           "status": "open"}], model="sonnet")
+                                           "status": "open"}], model="sonnet", model_ledger=False)
             ml.record(eng, "executor", "xss", "opus")
             ml.record(eng, "exhaustion-adversary", None, "sonnet")  # genuine cross-model, but a found_gap
             payload, _ = self._run(eng)
@@ -2695,15 +2732,53 @@ class TestWave0EvidenceScoreFloor(unittest.TestCase):
             hard, _ = vc._evidence_score_floor_check(eng, [f])
             self.assertTrue(hard, "a sub-kill score must hard-fail even with no explicit decision recorded")
 
-    def test_absent_block_on_high_accept_warns_only(self):
+    def test_absent_block_on_medium_plus_accept_routes_to_open_proof_gap_at_close(self):
+        """B2: an accepted Medium+ finding with NO evidence_score block HARD-fails at close and routes to
+        open-proof-gap (recall-safe) — the measured accept floor must have been recorded (it is no longer a
+        mere warning). Before close it is a loud WARNING only."""
         with tempfile.TemporaryDirectory() as d:
             eng = pathlib.Path(d)
             self._arm_report(eng)
             f = {"id": "RS-2026-022", "severity": "high",
                  "review": {"verdict": "accepted", "reviewer": "idor-verify"}}  # no evidence_score block
             hard, warns = vc._evidence_score_floor_check(eng, [f])
-            self.assertEqual(hard, [], "an absent block must not hard-fail (floor unmeasured, not violated)")
-            self.assertTrue(any("NO evidence_score block" in w for w in warns))
+            self.assertTrue(hard, "B2: an armed Medium+ accept with no evidence_score must HARD-fail")
+            self.assertIn("RS-2026-022", " ".join(hard))
+            self.assertIn("open-proof-gap", " ".join(hard).lower())  # recall-safe routing, never a drop
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)  # mid-hunt: not armed -> a loud WARNING, not a hard fail
+            f = {"id": "RS-2026-022", "severity": "high",
+                 "review": {"verdict": "accepted", "reviewer": "idor-verify"}}
+            hard, warns = vc._evidence_score_floor_check(eng, [f])
+            self.assertEqual(hard, [], "mid-hunt: an absent block is a warning, not a hard fail")
+            self.assertTrue(any("RS-2026-022" in w and "NO evidence_score block" in w for w in warns))
+
+    def test_absent_block_on_dynamic_low_accept_routes_to_open_proof_gap(self):
+        """B2: a LOW accept resting on DYNAMIC evidence (request_response) with no evidence_score block is
+        ALSO in scope — the dynamic-evidence scope mirrors the execution-provenance gate, so a thin dynamic
+        low finding can't skip the measured floor."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm_report(eng)
+            f = {"id": "RS-2026-026", "severity": "low",
+                 "evidence": [{"type": "request_response", "ref": "e.txt"}],
+                 "review": {"verdict": "accepted", "reviewer": "idor-verify"}}
+            hard, _ = vc._evidence_score_floor_check(eng, [f])
+            self.assertTrue(hard, "a dynamic-evidence low accept with no score must route to open-proof-gap")
+            self.assertIn("RS-2026-026", " ".join(hard))
+
+    def test_absent_block_on_static_low_accept_is_not_forced(self):
+        """B2 carve-out: a purely-static / below-Medium accept (no dynamic artifact) is NOT forced to carry a
+        measured evidence_score — a legitimately-static low finding stays clean, armed or not."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm_report(eng)
+            f = {"id": "RS-2026-027", "severity": "low",
+                 "evidence": [{"type": "code_citation", "file": "a.php", "line": 10, "snippet": "x"}],
+                 "review": {"verdict": "accepted", "reviewer": "idor-verify"}}
+            hard, warns = vc._evidence_score_floor_check(eng, [f])
+            self.assertEqual(hard, [], "a static/low accept must not be forced to carry a score")
+            self.assertEqual(warns, [])
 
     def test_passing_score_is_clean(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2782,6 +2857,282 @@ class TestWave0ReviewerFailOpenLoudWarning(unittest.TestCase):
             hard, warns = vc._independent_review_check(eng, [f])
             self.assertFalse(any("UNRESOLVABLE" in w for w in warns),
                              "pre-close the structural fallback stays silent (legacy-safe)")
+
+
+# --------------------------------------------------------------------------- #
+# B1: cross-model REVIEWER-diversity BLOCK for accepted High/Critical/composite.
+# It BITES on a same-model collapse / an unmeasured reviewer axis, stays GREEN in
+# the designed sonnet-primary-vs-opus-executor state, routes to needs-evidence
+# (never a drop), and keeps Medium/Low out of scope.
+# --------------------------------------------------------------------------- #
+class TestReviewerCrossModelBlock(unittest.TestCase):
+    def _arm(self, eng):
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme", "findings": []}), encoding="utf-8")
+
+    def _high(self, **over):
+        f = {"id": "RS-2026-040", "severity": "high",
+             "review": {"verdict": "accepted", "reviewer": "xss-reflected-verify"}}
+        f.update(over)
+        return f
+
+    def _cross_model_ledger(self, eng):
+        ml.record(eng, "executor", "xss", "opus")
+        ml.record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify")  # primary != executor
+
+    def _collapsed_ledger(self, eng):
+        ml.record(eng, "executor", "xss", "opus")
+        ml.record(eng, "reviewer", "xss", "opus", agent_id="xss-reflected-verify")  # forced onto opus too
+
+    # -- GREEN: a cross-model reviewer vs the executor is the designed-correct state --
+    def test_cross_model_reviewer_is_green(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            self._cross_model_ledger(eng)
+            hard, warns = vc._reviewer_cross_model_check(eng, [self._high()])
+            self.assertEqual(hard, [], hard)
+            self.assertEqual(warns, [])
+
+    # -- BLOCK: a same-model collapse on an accepted High finding, at close --
+    def test_collapsed_reviewer_axis_blocks_at_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            self._collapsed_ledger(eng)
+            hard, _ = vc._reviewer_cross_model_check(eng, [self._high()])
+            self.assertTrue(hard)
+            self.assertIn("RS-2026-040", " ".join(hard))
+            self.assertIn("needs-evidence", " ".join(hard).lower())  # recall-safe routing, never a drop
+
+    # -- BLOCK: an absent/unpopulated reviewer axis can't rule out a collapse --
+    def test_absent_ledger_blocks_at_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)  # no runtime/model_ledger.json at all
+            hard, _ = vc._reviewer_cross_model_check(eng, [self._high()])
+            self.assertTrue(hard, "an unmeasurable reviewer axis cannot rule out a collapse -> block")
+            self.assertIn("open-proof-gap", " ".join(hard).lower())
+
+    # -- pre-close: a collapse is a WARNING only (legacy-safe) --
+    def test_pre_close_is_warning_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)  # not armed (no report / terminal run)
+            self._collapsed_ledger(eng)
+            hard, warns = vc._reviewer_cross_model_check(eng, [self._high()])
+            self.assertEqual(hard, [])
+            self.assertTrue(warns)
+
+    # -- Medium/Low are OUT of this block's scope (warn-only diversity visibility) --
+    def test_medium_accept_out_of_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            self._collapsed_ledger(eng)
+            hard, warns = vc._reviewer_cross_model_check(eng, [self._high(severity="medium")])
+            self.assertEqual(hard, [])
+            self.assertEqual(warns, [])
+
+    # -- a composite/chain finding is in scope regardless of severity --
+    def test_composite_in_scope_blocks_on_collapse(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            self._collapsed_ledger(eng)
+            chain = {"id": "RS-2026-041", "severity": "low", "composite": True,
+                     "review": {"verdict": "accepted", "reviewer": "attack-chain-discovery-verify"}}
+            hard, _ = vc._reviewer_cross_model_check(eng, [chain])
+            self.assertTrue(hard, "a composite finding is in scope regardless of severity")
+
+    # -- a diverse ADVERSARY does NOT substitute for a cross-model REVIEWER (the invariant's crux) --
+    def test_adversary_diverse_but_reviewer_collapsed_still_blocks(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            ml.record(eng, "executor", "xss", "opus")
+            ml.record(eng, "reviewer", "xss", "opus", agent_id="xss-reflected-verify")  # collapsed reviewer
+            ml.record(eng, "exhaustion-adversary", None, "sonnet")  # a DIVERSE adversary — but not a reviewer
+            hard, _ = vc._reviewer_cross_model_check(eng, [self._high()])
+            self.assertTrue(hard, "adversary-only diversity must NOT clear the reviewer-axis block")
+
+    # -- end-to-end: a full report-ready engagement with a collapsed vs cross-model ledger --
+    def _complete_eng(self, d, *, collapsed):
+        eng = pathlib.Path(d)
+        f = valid_finding()  # accepted High, carries evidence_score + secondary_review
+        for item in f["evidence"]:
+            p = eng / item["ref"]
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("req\n\nHTTP/1.1 200\n<svg/onload=alert(1)>\n", encoding="utf-8")
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme-2026", "findings": [f]}), encoding="utf-8")
+        (eng / "scope.yaml").write_text(SCOPE_YAML, encoding="utf-8")
+        cov = vc._try_import_coverage()
+        led = cov.plan(cov.load_map(), None, {"web"})
+        for c in led["categories"]:
+            if c["status"] == "pending":
+                c["status"], c["findings_count"] = "attempted", 0
+        substantiate_attempted(led)
+        (eng / "coverage_ledger.json").write_text(json.dumps(led), encoding="utf-8")
+        sf = vc._try_import_surface()
+        sled = sf.plan_from_items("acme-2026", [{"kind": "endpoint", "value": "/s", "discovered_by": "recon"}])
+        for s in sled["surfaces"]:
+            if s["status"] == "discovered":
+                s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])
+        (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
+        write_verdicts(eng)
+        # self-report the exhaustion model to MATCH the ledger adversary, so the only hard difference between
+        # the two cases is the REVIEWER family (collapsed opus vs cross-model sonnet) — isolating the B1 gate.
+        write_exhaustion_review(eng, model=("opus" if collapsed else "sonnet"), model_ledger=False)
+        ml.record(eng, "executor", "xss", "opus")
+        ml.record(eng, "reviewer", "xss", ("opus" if collapsed else "sonnet"), agent_id="xss-reflected-verify")
+        ml.record(eng, "exhaustion-adversary", None, ("opus" if collapsed else "sonnet"))
+        return eng
+
+    def _run(self, eng):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            vc.validate_engagement(eng, as_json=True)
+        return json.loads(buf.getvalue())
+
+    def test_e2e_cross_model_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            payload = self._run(self._complete_eng(d, collapsed=False))
+            self.assertTrue(payload["pass"], payload)
+            self.assertEqual(payload["reviewer_cross_model_errors"], [])
+
+    def test_e2e_collapse_blocks(self):
+        with tempfile.TemporaryDirectory() as d:
+            payload = self._run(self._complete_eng(d, collapsed=True))
+            self.assertFalse(payload["pass"], payload)
+            self.assertTrue(payload["reviewer_cross_model_errors"])
+            self.assertIn("needs-evidence", " ".join(payload["reviewer_cross_model_errors"]).lower())
+
+
+# --------------------------------------------------------------------------- #
+# B3a: a hand-`Write`-able screenshot/poc_script backing an accepted High/Critical
+# finding must be receipt-backed OR operator-captured — closing the fabrication
+# surface the dynamic-only provenance gate left open.
+# --------------------------------------------------------------------------- #
+class TestScreenshotPocProvenanceB3a(unittest.TestCase):
+    def _arm(self, eng):
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme", "findings": []}), encoding="utf-8")
+
+    def _finding(self, evidence, *, severity="high", **over):
+        f = {"id": "RS-2026-050", "severity": severity, "confidence": "confirmed",
+             "evidence": evidence, "review": {"verdict": "accepted", "reviewer": "xss-reflected-verify"}}
+        f.update(over)
+        return f
+
+    def test_screenshot_only_high_no_receipt_blocks_at_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            f = self._finding([{"type": "screenshot", "ref": "s.png"}])
+            hard, _ = vc._execution_provenance_check(eng, [f])
+            self.assertTrue(hard, "a fabricable screenshot-only High accept must block")
+            self.assertIn("RS-2026-050", " ".join(hard))
+            self.assertIn("open-proof-gap", " ".join(hard).lower())  # recall-safe routing
+
+    def test_poc_script_only_high_no_receipt_blocks_at_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            f = self._finding([{"type": "poc_script", "ref": "poc.py"}])
+            hard, _ = vc._execution_provenance_check(eng, [f])
+            self.assertTrue(hard)
+
+    def test_screenshot_operator_captured_is_green(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            f = self._finding([{"type": "screenshot", "ref": "s.png", "receipt_id": "operator-captured"}])
+            hard, _ = vc._execution_provenance_check(eng, [f])
+            self.assertEqual(hard, [], "a human-attested screenshot is backed -> clean")
+
+    def test_screenshot_only_medium_is_out_of_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            # Medium confirmed, screenshot-only: B3a is bounded to High/Critical for the attestable types.
+            f = self._finding([{"type": "screenshot", "ref": "s.png"}], severity="medium")
+            hard, _ = vc._execution_provenance_check(eng, [f])
+            self.assertEqual(hard, [], "Medium screenshot-only is out of the B3a high-cost scope")
+
+    def test_code_citation_only_high_is_exempt(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            f = self._finding([{"type": "code_citation", "file": "a.php", "line": 3, "snippet": "x"}])
+            hard, _ = vc._execution_provenance_check(eng, [f])
+            self.assertEqual(hard, [], "a white-box finding with no attestable wire/screenshot item is exempt")
+
+    def test_pre_close_is_warning_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)  # not armed
+            f = self._finding([{"type": "screenshot", "ref": "s.png"}])
+            hard, warns = vc._execution_provenance_check(eng, [f])
+            self.assertEqual(hard, [])
+            self.assertTrue(warns)
+
+
+# --------------------------------------------------------------------------- #
+# B3b: a findings-present engagement that is AT CLOSE but has no structured report
+# + no terminal diagnostics must still arm (a written report.md / a non-terminal
+# diagnostics run), and a bare findings-only engagement gets a loud close-readiness
+# warning — never a silent "clean/complete". The no-findings carve-out is preserved.
+# --------------------------------------------------------------------------- #
+class TestGatesArmingB3b(unittest.TestCase):
+    def test_report_md_without_consolidated_arms(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "findings.json").write_text(json.dumps([valid_finding()]), encoding="utf-8")
+            (eng / "report").mkdir(parents=True, exist_ok=True)
+            (eng / "report" / "report.md").write_text("# Report\nhardened\n", encoding="utf-8")  # claims done
+            self.assertFalse(vc._report_present(eng))      # no structured consolidated report
+            self.assertTrue(vc._gates_armed(eng))          # yet armed via the human deliverable doc
+
+    def test_non_terminal_diagnostics_arms(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "findings.json").write_text(json.dumps([valid_finding()]), encoding="utf-8")
+            (eng / "runtime").mkdir(parents=True, exist_ok=True)
+            # a run was recorded but its latest outcome is NON-terminal (an unconcluded / crashed close)
+            (eng / "runtime" / "diagnostics.json").write_text(
+                json.dumps({"runs": [{"outcome": "running", "findings_count": 0}]}), encoding="utf-8")
+            self.assertFalse(vc._run_is_terminal(eng))
+            self.assertTrue(vc._gates_armed(eng))
+
+    def test_bare_findings_not_armed_but_warns(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            findings = [valid_finding()]
+            (eng / "findings.json").write_text(json.dumps(findings), encoding="utf-8")
+            self.assertFalse(vc._gates_armed(eng, findings))   # bare: indistinguishable from early mid-hunt
+            warns = vc._close_readiness_warnings(eng, findings)
+            self.assertTrue(warns)
+            self.assertIn("close-readiness", warns[0])
+
+    def test_no_findings_carve_out_preserved(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)  # no findings, no report, no diagnostics
+            self.assertFalse(vc._gates_armed(eng, []))
+            self.assertEqual(vc._close_readiness_warnings(eng, []), [])  # no-findings mid-hunt: silent
+
+    def test_terminal_diagnostics_still_arms_and_no_readiness_warning(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            findings = [valid_finding()]
+            (eng / "findings.json").write_text(json.dumps(findings), encoding="utf-8")
+            (eng / "runtime").mkdir(parents=True, exist_ok=True)
+            (eng / "runtime" / "diagnostics.json").write_text(
+                json.dumps({"runs": [{"outcome": "produced-findings", "findings_count": 1}]}), encoding="utf-8")
+            self.assertTrue(vc._gates_armed(eng, findings))                 # existing terminal-run trigger
+            self.assertEqual(vc._close_readiness_warnings(eng, findings), [])  # armed -> no readiness nudge
 
 
 if __name__ == "__main__":
