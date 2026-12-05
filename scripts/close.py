@@ -332,6 +332,81 @@ def reap_residuals(eng: Path) -> dict | None:
         return None
 
 
+# --- close-time MEASUREMENT hook: score a benchmarked engagement into the committed time-series ---------- #
+# A benchmarked engagement (one that scores against a labelled benchmark/targets/<t>.json) should, at close,
+# turn its result into a DURABLE, DATED trend — not a one-shot number asserted once and forgotten. This hook
+# path-loads scripts/benchmark.py and calls its score_series(): score this run's reported findings, append one
+# dated row to the committed series (benchmark/score_series.jsonl), and print the recall delta vs the recorded
+# baseline. Best-effort and OPT-IN: it runs only when a target is resolvable (explicit --benchmark-target, or a
+# one-line runtime/benchmark_target marker file a benchmarked engagement drops); a real client engagement names
+# no target, so this is a silent no-op there and never blocks or fails the close.
+
+def _load_benchmark():
+    """Path-load scripts/benchmark.py (not an installed package), mirroring the atomicio/residuals fallback."""
+    import importlib.util as _ilu
+    p = Path(__file__).resolve().parent / "benchmark.py"
+    if not p.is_file():
+        return None
+    spec = _ilu.spec_from_file_location("rs_close_benchmark", str(p))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def resolve_benchmark_target(eng: Path, explicit: str = "") -> str:
+    """The benchmark target this engagement scores against: the explicit --benchmark-target, else a one-line
+    runtime/benchmark_target (or <eng>/benchmark_target) marker file, else "" (not benchmarked → skip). A
+    comment (# ...) or blank marker reads as unset. Stdlib-only, fail-safe."""
+    if explicit and explicit.strip():
+        return explicit.strip()
+    for cand in (eng / "runtime" / "benchmark_target", eng / "benchmark_target"):
+        try:
+            if cand.is_file():
+                for ln in cand.read_text(encoding="utf-8").splitlines():
+                    ln = ln.strip()
+                    if ln and not ln.startswith("#"):
+                        return ln
+        except Exception:
+            pass
+    return ""
+
+
+def score_time_series(eng: Path, target: str, *, tolerance: float = 0.0) -> dict | None:
+    """Close-time MEASUREMENT hook: score this finished engagement against benchmark `target`, append a dated
+    row to the committed score time-series, and print the recall delta vs baseline. Best-effort — a missing
+    target / missing findings / absent harness never blocks or fails the close. Returns the result, or None
+    when skipped."""
+    if not target:
+        return None
+    try:
+        bench = _load_benchmark()
+    except Exception as e:
+        print(f"[close] benchmark scoring skipped ({target}): harness unavailable ({type(e).__name__})",
+              file=sys.stderr)
+        return None
+    if bench is None:
+        return None
+    try:
+        out = bench.score_series(target, eng, tolerance=tolerance)
+    except SystemExit as e:  # _score_one/_load_findings bail on an unusable input (unknown target / no findings)
+        print(f"[close] benchmark scoring skipped ({target}): {e}", file=sys.stderr)
+        return None
+    except Exception as e:
+        print(f"[close] benchmark scoring skipped ({target}): {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+    row = out.get("row") or {}
+    rec, delta, regressed = row.get("recall"), row.get("recall_delta"), row.get("regressed")
+    msg = (f"[close] benchmark score [{target}]: recall="
+           + (f"{rec:.1%}" if isinstance(rec, (int, float)) else "n/a"))
+    if delta is not None:
+        msg += f"  delta vs baseline {delta:+.3f}"
+    if regressed:
+        msg += "  REGRESSION"
+    msg += f"  -> {out.get('series_path')}"
+    print(msg)
+    return out
+
+
 def close(eng: Path, *, session: str = "") -> dict:
     """Record one honest run outcome for `eng` into runtime/diagnostics.json runs[], and return the record.
     Prefers the engine's diagnostics.assemble()/write() (its transport + empty-vs-clean classification), then
@@ -382,6 +457,12 @@ def main(argv=None) -> int:
                     "(so runs[-1] is not stale). Run before the completion gate / reporting.")
     ap.add_argument("--engagement", required=True, help="engagement directory")
     ap.add_argument("--session", default="", help="optional session id to stamp on the record")
+    ap.add_argument("--benchmark-target", dest="benchmark_target", default="",
+                    help="score this engagement against benchmark/targets/<t>.json at close and append a dated "
+                         "row to the committed score time-series (default: a runtime/benchmark_target marker "
+                         "file if present, else no scoring)")
+    ap.add_argument("--benchmark-tolerance", dest="benchmark_tolerance", type=float, default=0.0,
+                    help="allowed recall/precision drop vs baseline before the series row flags a regression")
     args = ap.parse_args(argv)
     eng = Path(args.engagement)
     if not eng.is_dir():
@@ -413,6 +494,13 @@ def main(argv=None) -> int:
                 print(f"[close] residuals: {_unc} un-cleaned test artifact(s) ({_flg} FLAGGED non-reversible) "
                       f"· {_rpd} background job(s) reaped — see runtime/residuals_summary.json "
                       f"(surface the flagged ones in the report).")
+    # Close-time MEASUREMENT hook: for a BENCHMARKED engagement (a resolvable target), score this run into the
+    # committed score time-series + print the recall delta vs baseline. Best-effort; a no-op for a real client
+    # engagement (no target). Runs before the Option A gate so the measurement is recorded regardless of it.
+    bench_target = resolve_benchmark_target(eng, getattr(args, "benchmark_target", "") or "")
+    if bench_target:
+        score_time_series(eng, bench_target, tolerance=getattr(args, "benchmark_tolerance", 0.0) or 0.0)
+
     # Option A: FAIL the close when a report-bound inline-accepted finding lacks its authoritative, id-keyed
     # verdict file — the diagnostics record above is still written (honest), but the close does not SUCCEED
     # until the independent reviewer's reviews/<id>.verdict.json exists (an inline review{} block alone is

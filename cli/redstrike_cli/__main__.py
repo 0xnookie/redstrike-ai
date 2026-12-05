@@ -584,6 +584,8 @@ def cmd_run(args, repo: Path) -> int:
     _prelaunch_artifacts(eng_dir, repo)
 
     if args.autonomous:
+        if getattr(args, "auto_resume", False) and not args.dry_run:
+            return _run_autonomous_supervised(args, repo, eng_dir, engine)
         return _run_autonomous(args, repo, eng_dir, engine)
 
     try:
@@ -634,6 +636,11 @@ def cmd_run(args, repo: Path) -> int:
     print()
     print(ui.ok(f"scope gate armed · launching {engine.name} engine (interactive, gated)…"))
     print()
+    # KEYSTONE A: stamp the model this interactive run dispatches on into runtime/model_ledger.json (the
+    # thin wrapper the interactive orchestrator path uses too), so even an interactive engagement gets a
+    # populated ledger. Best-effort; skips when the model can't be resolved (honest 'not measured').
+    runloop.record_leg_model(repo, eng_dir, getattr(args, "model", None), role="executor",
+                             agent_id="interactive")
     audit = eng_dir / "runtime" / "autorun.jsonl"  # audit the interactive run too (stamped head + footer)
     res = engine.run(prep, eng_dir, inv, mode="interactive", audit=audit)
     rc = _post_run_gate(repo, eng_dir, res, prep=prep, mode="interactive")
@@ -759,11 +766,36 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
             audit=audit,
             engagement_id=prep.engagement_id,
             emit=loop_emit,
+            model=getattr(args, "model", None),
         )
     rc = _post_run_gate(repo, eng_dir, loop.result, prep=prep, mode="autonomous", loop=loop,
                         run_log=collector.lines)
     maybe_launch_console(args, repo)
     return rc
+
+
+def _run_autonomous_supervised(args, repo: Path, eng_dir: Path, engine) -> int:
+    """SOLO ``--auto-resume`` supervisor: run the autonomous loop, then auto-drain approvals + auto-resume
+    resumable partials (max-invocations / wall-clock with work left, or a transport block after a cool-off)
+    the SAME way the fleet does — bounded by REDSTRIKE_MAX_RESUMES — WITHOUT needing the fleet. Each resume is
+    exactly an operator ``--resume`` relaunch (re-runs the completion contract from disk); it NEVER skips a
+    class, lowers the recall floor, or pre-approves a gated action. The decision core is
+    runloop.auto_resume_loop (unit-tested with fakes); this only supplies the real run_once + disk readers."""
+    max_resumes = max(0, runloop._env_int("REDSTRIKE_MAX_RESUMES", fleetmod.DEFAULT_MAX_RESUMES))
+
+    def _run_once(resume: bool) -> int:
+        args.resume = bool(resume)
+        return _run_autonomous(args, repo, eng_dir, engine)
+
+    print(ui.info(f"auto-resume enabled (up to {max_resumes} resumes): resumable partials + drained "
+                  f"approvals auto-continue without the fleet"))
+    return runloop.auto_resume_loop(
+        _run_once,
+        lambda: runloop.read_loop_outcome(eng_dir),
+        lambda: runloop.pending_approvals_count(eng_dir),
+        max_resumes=max_resumes,
+        emit=lambda line: print(ui.info(line)),
+    )
 
 
 def cmd_approve(args, repo: Path) -> int:
@@ -1607,6 +1639,10 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     au.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     au.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
+    au.add_argument("--auto-resume", dest="auto_resume", action="store_true",
+                    help="autonomous: operator-less supervisor — auto-drain approvals + auto-resume resumable "
+                         "partials (max-invocations/wall-clock with work left, transport block after cool-off), "
+                         "bounded by REDSTRIKE_MAX_RESUMES, without the fleet")
     au.add_argument("--allow-no-sandbox", action="store_true",
                     help="autonomous: record an explicit override when required OS network confinement is absent")
     au.add_argument("--model", metavar="MODEL",
@@ -1631,6 +1667,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     r.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     r.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
+    r.add_argument("--auto-resume", dest="auto_resume", action="store_true",
+                   help="autonomous: operator-less supervisor — auto-drain approvals + auto-resume resumable "
+                        "partials (max-invocations/wall-clock with work left, transport block after cool-off), "
+                        "bounded by REDSTRIKE_MAX_RESUMES, without the fleet")
     r.add_argument("--allow-no-sandbox", action="store_true",
                    help="autonomous: record an explicit, audited override to proceed when OS network "
                         "confinement is REQUIRED (require_confinement) but not live on this host")

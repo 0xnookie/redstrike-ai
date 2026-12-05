@@ -25,6 +25,14 @@ composite finding still faces two different review models and no single model's 
 bounded, high-stakes-only scope keeps the opus cost small. `exhaustion-adversary` (the end-of-run coverage
 critic, not a per-finding reviewer) stays `sonnet`.
 
+**`recall-audit` — `model: sonnet`.** The engagement-level recall reviewer ("what did we miss?") is read-only
+too (it `Read`/`Grep`/`Glob`/`Bash`-es the coverage ledger + recon signals + `findings.json` and renders a
+recall verdict — it never crafts or sends an attack), so it joins the reviewer (defense) population. Pinning it
+to `sonnet` rather than `inherit` also makes it CROSS-MODEL by construction: it now runs on a different family
+than the Opus executors whose completeness it is auditing, so a shared-model "we covered everything" blind spot
+can't pass both the hunt and its recall audit. The `model_ledger.json` routing-$ assertion
+(`verify_completion._model_diversity_check`) measures that this landed.
+
 ## Why this is ~0 recall cost
 
 A reviewer's job is bounded and checklist-driven — apply the FP gauntlet + evidence-standard + de-dup +

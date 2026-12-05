@@ -43,6 +43,7 @@ class _World:
     def __init__(self):
         self.pending: dict = {}
         self.findings: dict = {}
+        self.outcome: dict = {}    # id -> (loop_reason, redrivable) the worker persisted (KEYSTONE B)
         self.spawns: list = []     # (id, budget, rps_cap, resume)
         self.handles: dict = {}
         self.notes: list = []      # (id, event, detail)
@@ -63,6 +64,9 @@ class _World:
     def find(self, i):
         return self.findings.get(i, 0)
 
+    def loop(self, i):
+        return self.outcome.get(i, (None, 0))
+
     def notify(self, i, ev, detail):
         self.notes.append((i, ev, detail))
 
@@ -78,7 +82,8 @@ def _sched(world, ids, **kw):
     kw.setdefault("max_concurrency", 2)
     return fleet.FleetScheduler(
         ids, run_opts={}, spawn=world.spawn, is_alive=world.is_alive,
-        pending_approvals=world.pend, accepted_findings=world.find, notify=world.notify, **kw)
+        pending_approvals=world.pend, accepted_findings=world.find, loop_outcome=world.loop,
+        notify=world.notify, **kw)
 
 
 class TestPureHelpers(unittest.TestCase):
@@ -204,6 +209,104 @@ class TestAutoResumeAndNotify(unittest.TestCase):
         statuses = {t["id"]: t["status"] for t in snap["targets"]}
         self.assertTrue(all(v == fleet.STOPPED for v in statuses.values()))
         self.assertEqual(len(w.terminated), 2)  # the two running workers were signalled
+
+
+class TestResumablePartial(unittest.TestCase):
+    """AUTO-RESUME of a RESUMABLE PARTIAL (not just a pending approval): a worker that hit its
+    invocations/wall-clock CEILING with re-drivable coverage left auto-resumes NOW; a TRANSPORT block
+    auto-resumes after a timed cool-off; both bounded by max_resumes. Driven off the structured loop_reason
+    + redrivable the worker persists (KEYSTONE B), injected via world.loop."""
+
+    def test_ceiling_partial_with_redrivable_auto_resumes_now(self):
+        w = _World()
+        s = _sched(w, ["a"], max_concurrency=1, max_resumes=3)
+        s.tick()
+        self.assertEqual(s.targets[0].status, fleet.RUNNING)
+        # the worker hit the invocations ceiling with 2 re-drivable categories still pending
+        w.outcome["a"] = (fleet.LR_MAX_INVOCATIONS, 2)
+        w.finish("a")
+        s.tick()
+        # re-queued immediately (cooloff 0) and, the slot being free, re-driven with --resume in this tick
+        self.assertEqual(s.targets[0].status, fleet.RUNNING)
+        self.assertEqual(s.targets[0].resumes, 1)
+        self.assertEqual(s.targets[0].cooloff_until, 0.0)
+        self.assertTrue(any(sp[0] == "a" and sp[3] is True for sp in w.spawns),
+                        "expected a --resume spawn after a ceiling partial")
+        self.assertTrue(any(ev == "auto-resume" for _, ev, _ in w.notes))
+
+    def test_ceiling_partial_without_redrivable_is_done(self):
+        w = _World()
+        s = _sched(w, ["a"], max_concurrency=1, max_resumes=3)
+        s.tick()
+        # hit the ceiling but NOTHING is re-drivable (fully covered) → honest DONE, not a resume
+        w.outcome["a"] = (fleet.LR_MAX_INVOCATIONS, 0)
+        w.finish("a")
+        s.tick()
+        self.assertEqual(s.targets[0].status, fleet.DONE)
+        self.assertEqual(s.targets[0].resumes, 0)
+        self.assertTrue(s.done())
+
+    def test_transport_block_cools_off_then_resumes(self):
+        w = _World()
+        s = _sched(w, ["a"], max_concurrency=1, max_resumes=3)
+        s.tick(now=1000.0)
+        w.outcome["a"] = (fleet.LR_BLOCKED_ON_TRANSPORT, 0)
+        w.finish("a")
+        s.tick(now=1000.0)
+        # re-queued with a cool-off in the FUTURE → NOT re-spawned this tick (egress given time to recover)
+        self.assertEqual(s.targets[0].status, fleet.QUEUED)
+        self.assertEqual(s.targets[0].resumes, 1)
+        self.assertAlmostEqual(s.targets[0].cooloff_until,
+                               1000.0 + fleet.RESUME_COOLOFF_BASE_SECONDS)
+        self.assertEqual(len(w.spawns), 1)  # still the one original launch
+        # before the cool-off elapses → still queued, still not re-spawned
+        s.tick(now=1000.0 + 60)
+        self.assertEqual(s.targets[0].status, fleet.QUEUED)
+        self.assertEqual(len(w.spawns), 1)
+        # after the cool-off elapses → re-driven with --resume
+        s.tick(now=1000.0 + fleet.RESUME_COOLOFF_BASE_SECONDS + 1)
+        self.assertEqual(s.targets[0].status, fleet.RUNNING)
+        self.assertEqual(w.spawns[-1][0], "a")
+        self.assertTrue(w.spawns[-1][3])
+
+    def test_cooloff_target_does_not_block_a_ready_peer(self):
+        # a cooling-off target is SKIPPED (not a slot hog): a ready queued peer still advances.
+        w = _World()
+        s = _sched(w, ["a", "b"], max_concurrency=1, max_resumes=3)
+        s.tick(now=1000.0)  # a running, b queued
+        w.outcome["a"] = (fleet.LR_BLOCKED_ON_TRANSPORT, 0)
+        w.finish("a")
+        s.tick(now=1000.0)  # a → queued-with-cooloff; b takes the freed slot
+        statuses = {t.id: t.status for t in s.targets}
+        self.assertEqual(statuses["a"], fleet.QUEUED)
+        self.assertEqual(statuses["b"], fleet.RUNNING)
+
+    def test_resumable_partial_bounded_by_max_resumes(self):
+        w = _World()
+        s = _sched(w, ["a"], max_concurrency=1, max_resumes=1)
+        s.tick()
+        w.outcome["a"] = (fleet.LR_MAX_INVOCATIONS, 5)
+        w.finish("a")
+        s.tick()  # first ceiling partial → resume 1/1, re-driven
+        self.assertEqual(s.targets[0].resumes, 1)
+        self.assertEqual(s.targets[0].status, fleet.RUNNING)
+        w.finish("a")
+        s.tick()  # ceiling again, but the resume cap is reached → honest DONE (not an infinite spin)
+        self.assertEqual(s.targets[0].status, fleet.DONE)
+        self.assertIn("resume cap", s.targets[0].reason)
+        self.assertTrue(s.done())
+
+    def test_pending_approval_takes_precedence_over_ceiling(self):
+        # a worker that both hit a ceiling AND left a pending approval is BLOCKED (operator must act),
+        # never silently auto-re-driven past the approval.
+        w = _World()
+        s = _sched(w, ["a"], max_concurrency=1, max_resumes=3)
+        s.tick()
+        w.pending["a"] = 1
+        w.outcome["a"] = (fleet.LR_MAX_INVOCATIONS, 5)
+        w.finish("a")
+        s.tick()
+        self.assertEqual(s.targets[0].status, fleet.BLOCKED)
 
 
 class TestPreauthBoundary(unittest.TestCase):

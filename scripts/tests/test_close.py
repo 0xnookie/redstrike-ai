@@ -392,5 +392,75 @@ class TestCloseIndependentReviewReconciliation(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class TestCloseBenchmarkScoring(unittest.TestCase):
+    """The close-time MEASUREMENT hook: a BENCHMARKED engagement (resolvable target) scores itself at close
+    and appends a dated row to the committed score time-series; a real engagement (no target) is a no-op."""
+
+    def _eng(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        return pathlib.Path(self._tmp.name)
+
+    def test_resolve_target_explicit_wins(self):
+        eng = self._eng()
+        self.assertEqual(close.resolve_benchmark_target(eng, "juice-shop"), "juice-shop")
+
+    def test_resolve_target_from_marker_file(self):
+        eng = self._eng()
+        (eng / "runtime").mkdir()
+        (eng / "runtime" / "benchmark_target").write_text("# the lab this run scores\ngeneric-web\n",
+                                                           encoding="utf-8")
+        self.assertEqual(close.resolve_benchmark_target(eng), "generic-web")
+
+    def test_resolve_target_absent_is_empty(self):
+        eng = self._eng()
+        self.assertEqual(close.resolve_benchmark_target(eng), "")
+
+    def test_no_target_skips_scoring(self):
+        # close() on a plain engagement names no target → the hook is a silent no-op (no series written).
+        eng = self._eng()
+        (eng / "findings.json").write_text(json.dumps([_finding()]), encoding="utf-8")
+        _write_verdict(eng)
+        self.assertIsNone(close.score_time_series(eng, ""))
+
+    def test_scores_against_findings_match_target_and_appends_series(self):
+        """A findings-match target scores this run's reported findings and appends ONE dated row to the series
+        file. Uses a temp target spec + series path so nothing touches the committed benchmark/ tree."""
+        bench = close._load_benchmark()
+        if bench is None:
+            self.skipTest("benchmark.py not importable")
+        eng = self._eng()
+        # a CWE-89 accepted finding (reportable) so the expected matcher below hits
+        f = _finding("RS-2026-010")
+        f["category"] = {"cwe": "CWE-89", "owasp": "A03:2021-Injection"}
+        (eng / "findings.json").write_text(json.dumps([f]), encoding="utf-8")
+        with tempfile.TemporaryDirectory() as td:
+            tdir = pathlib.Path(td)
+            series = tdir / "score_series.jsonl"
+            # a minimal findings-match target spec, loaded via a patched TARGETS dir
+            target = {"target": "unit-fm", "answer_key": {"type": "findings-match"},
+                      "expected": [{"id": "sqli", "name": "SQLi", "match": {"cwe": "CWE-89"}},
+                                   {"id": "xss", "name": "XSS", "match": {"cwe": "CWE-79"}}]}
+            orig_targets, orig_series = bench.TARGETS, bench.SERIES
+            try:
+                bench.TARGETS = tdir
+                bench.SERIES = series
+                (tdir / "unit-fm.json").write_text(json.dumps(target), encoding="utf-8")
+                out = bench.score_series("unit-fm", eng, series_path=series)
+            finally:
+                bench.TARGETS, bench.SERIES = orig_targets, orig_series
+            self.assertEqual(out["row"]["recall"], 0.5)      # 1 of 2 expected found (sqli yes, xss no)
+            lines = [json.loads(ln) for ln in series.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(lines[0]["target"], "unit-fm")
+            self.assertEqual(lines[0]["solved"], 1)
+
+    def test_scoring_failure_never_raises(self):
+        # an unknown target makes benchmark.score_series sys.exit; the hook catches it and returns None.
+        eng = self._eng()
+        (eng / "findings.json").write_text(json.dumps([_finding()]), encoding="utf-8")
+        self.assertIsNone(close.score_time_series(eng, "no-such-target-xyz"))
+
+
 if __name__ == "__main__":
     unittest.main()

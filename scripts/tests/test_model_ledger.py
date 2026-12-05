@@ -149,6 +149,63 @@ class Diversity(unittest.TestCase):
             self.assertIn("cannot be measured", a["reason"])
 
 
+class RecordSafe(unittest.TestCase):
+    """The non-raising dispatch-path wrapper (Keystone A): it must NEVER raise and must SKIP an
+    unknown/falsy model rather than fabricate a meaningless entry."""
+
+    def test_skips_falsy_model(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self.assertIsNone(ml.record_safe(eng, "executor", ""))
+            self.assertIsNone(ml.record_safe(eng, "executor", None))
+            self.assertEqual(ml.read(eng)["entries"], [])  # nothing fabricated
+
+    def test_swallows_bad_role(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self.assertIsNone(ml.record_safe(eng, "wizard", "opus"))  # bad role -> swallowed, not raised
+
+    def test_records_a_good_dispatch(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            e = ml.record_safe(eng, "executor", "claude-opus-4-8", "xss", agent_id="xss-reflected")
+            self.assertEqual(e["model_family"], "opus")
+            self.assertEqual(len(ml.read(eng)["entries"]), 1)
+
+
+class ReviewerSplit(unittest.TestCase):
+    """Routing-$ observability: the realized reviewer family split vs the sonnet pin."""
+
+    def test_not_measured_without_reviewers(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "executor", "xss", "opus")       # executors don't count toward the reviewer split
+            sp = ml.reviewer_split(eng)
+            self.assertFalse(sp["measured"])
+            self.assertEqual(sp["total"], 0)
+
+    def test_all_on_pin(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "reviewer", "xss", "sonnet")
+            ml.record(eng, "secondary-review", None, "claude-sonnet-4-5")  # folded into the review population
+            sp = ml.reviewer_split(eng)
+            self.assertTrue(sp["measured"])
+            self.assertEqual(sp["total"], 2)
+            self.assertEqual(sp["off_pin"], 0)
+            self.assertFalse(sp["ran_opus_despite_pin"])
+
+    def test_opus_despite_pin_is_flagged(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "reviewer", "xss", "sonnet")
+            ml.record(eng, "reviewer", "idor", "opus")      # the cost-saving that did NOT materialize
+            sp = ml.reviewer_split(eng)
+            self.assertEqual(sp["off_pin"], 1)
+            self.assertEqual(sp["off_pin_families"], ["opus"])
+            self.assertTrue(sp["ran_opus_despite_pin"])
+
+
 class Schema(unittest.TestCase):
     def test_valid_ledger_validates(self):
         with tempfile.TemporaryDirectory() as d:

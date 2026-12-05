@@ -73,12 +73,43 @@ BLOCKED_ON_TRANSPORT = "blocked-on-transport"   # the egress transport is BLOCKE
                                        # stays re-drivable, so coverage is simply "partial" (fully
                                        # recoverable with --resume once the egress/WAF window cools).
 
+# --- structured loop STOP-REASON (KEYSTONE B) --------------------------------
+# The terminal reason above is also the MACHINE-READABLE `loop_reason` persisted onto the diagnostics run
+# record (annotate_record), so the fleet supervisor + the solo auto-resume wrapper + the console can BRANCH on
+# WHY a run stopped instead of pattern-matching the prose `degraded_reason`. These groupings are the typed
+# contract other code keys off:
+#   * LOOP_REASONS            — every reason the loop can persist (the closed enum).
+#   * CEILING_PARTIAL_REASONS — hit a per-run ceiling (invocations / wall-clock) with work left: budget may
+#                               remain, so an auto-resume with --resume makes immediate forward progress.
+#   * COOLOFF_REASONS         — paused on a transient external block (estate-wide 403/429): resumable, but
+#                               only AFTER a timed cool-off so we don't resume blind into the same wall.
+#   * APPROVAL_REASONS        — parked on an operator approval: resumable only once the pending queue drains.
+#   * TERMINAL_STOP_REASONS   — a genuine stop (done / budget spent / stuck / crashed): NOT auto-resumable.
+LOOP_REASONS = frozenset({
+    DONE, BUDGET_EXHAUSTED, MAX_INVOCATIONS, WALL_CLOCK,
+    BLOCKED_ON_APPROVAL, NO_PROGRESS, ENGINE_CRASH, BLOCKED_ON_TRANSPORT,
+})
+CEILING_PARTIAL_REASONS = frozenset({MAX_INVOCATIONS, WALL_CLOCK})
+COOLOFF_REASONS = frozenset({BLOCKED_ON_TRANSPORT})
+APPROVAL_REASONS = frozenset({BLOCKED_ON_APPROVAL})
+TERMINAL_STOP_REASONS = frozenset({DONE, BUDGET_EXHAUSTED, NO_PROGRESS, ENGINE_CRASH})
+
+# auto-resume cool-off for a transport-blocked partial: exponential, anchored at ~15m, capped at 6h.
+RESUME_COOLOFF_BASE_SECONDS = 15 * 60          # env REDSTRIKE_RESUME_COOLOFF_SECONDS
+RESUME_COOLOFF_CAP_SECONDS = 6 * 3600          # env REDSTRIKE_RESUME_COOLOFF_CAP
+
 # --- ceilings / thresholds ---------------------------------------------------
 DEFAULT_MAX_INVOCATIONS = 10            # env REDSTRIKE_MAX_INVOCATIONS
 DEFAULT_MAX_WALL_SECONDS = 24 * 3600    # env REDSTRIKE_MAX_WALL_SECONDS (generous backstop)
 BUDGET_FLOOR = 0.25                     # stop once remaining global budget <= this
-NO_PROGRESS_TOOLCALLS = 1              # "~zero new tool calls" for a leg == did nothing
-STALL_LIMIT = 2                        # consecutive no-progress legs that trip the breaker
+NO_PROGRESS_TOOLCALLS = 1              # (legacy) tool-call threshold — NO LONGER a progress signal on its own
+                                       # (see made_progress: progress is LEDGER advancement, not raw tool calls)
+STALL_LIMIT = 3                        # consecutive LEDGER-no-advancement legs that trip the breaker. Raised
+                                       # 2->3 with the ledger-advancement redefinition of made_progress: a busy
+                                       # leg no longer counts as progress just for making tool calls, so a deep
+                                       # single-class leg that spends one pass escalating without yet landing a
+                                       # new finding must not be false-stalled — it gets 3 strikes, with the
+                                       # hard ceilings (budget / max-invocations / wall-clock) as the backstop.
 DEFAULT_CRASH_RETRIES = 2              # env REDSTRIKE_CRASH_RETRIES — bounded retries of a CRASHED
                                        # leg (rc!=0) with backoff BEFORE it counts as a failure
 RETRY_BACKOFF_SECONDS = 2.0           # env REDSTRIKE_RETRY_BACKOFF_SECONDS — linear per-attempt base
@@ -136,6 +167,113 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+# --- AUTONOMY SUPERVISOR: shared resume decision (pure) ----------------------
+# ONE place that decides, from the persisted structured loop_reason (KEYSTONE B), whether a stopped run is
+# auto-resumable — so the FLEET supervisor and the SOLO `--auto-resume` wrapper can never diverge on when to
+# re-drive. Pure (no I/O, no clock) so it is unit-tested directly. It is ORDER/TIMING only: it NEVER skips a
+# class, lowers the recall floor, or pre-approves a gated exploit — it only decides whether to re-drive the
+# SAME engagement with --resume (which re-runs the completion contract from the on-disk state).
+RESUME_NOW = "resume-now"            # re-drive immediately (ceiling partial with work left, or approvals drained)
+RESUME_COOLOFF = "resume-cooloff"    # re-drive AFTER a timed cool-off (transient transport block)
+WAIT_APPROVAL = "wait-approval"      # parked on a pending approval that has NOT drained — hold, don't resume
+STOP = "stop"                        # a genuine terminal stop (done / budget / stuck / crashed / cap reached)
+
+
+def resume_cooloff_seconds(resumes: int, *, base: float | None = None, cap: float | None = None) -> float:
+    """Cool-off before auto-resuming a TRANSPORT-blocked partial: exponential in the number of prior resumes
+    (``base * 2**resumes``) capped at ``cap`` — anchored at ~15m so a throttling egress IP / WAF window has
+    time to recover before we spend another leg. Pure (no clock)."""
+    base = _env_float("REDSTRIKE_RESUME_COOLOFF_SECONDS", RESUME_COOLOFF_BASE_SECONDS) if base is None else base
+    cap = _env_float("REDSTRIKE_RESUME_COOLOFF_CAP", RESUME_COOLOFF_CAP_SECONDS) if cap is None else cap
+    return min(max(0.0, base) * (2 ** max(0, int(resumes))), max(0.0, cap))
+
+
+def classify_resume(loop_reason, redrivable, pending_approvals, *, resumes, max_resumes) -> str:
+    """Decide the auto-resume ACTION for a stopped run from its structured loop_reason + outstanding work.
+
+    Returns one of RESUME_NOW / RESUME_COOLOFF / WAIT_APPROVAL / STOP:
+      * resumes already at the bound ⇒ STOP (an un-clearable partial can't spin forever);
+      * a CEILING partial (max-invocations / wall-clock) with re-drivable work left ⇒ RESUME_NOW (budget may
+        remain — more legs make immediate progress);
+      * a TRANSPORT block ⇒ RESUME_COOLOFF (resumable, but only after the cool-off so we don't resume blind);
+      * BLOCKED_ON_APPROVAL ⇒ RESUME_NOW iff the pending queue has DRAINED (operator approved), else
+        WAIT_APPROVAL (hold — never spin waiting on a human);
+      * anything else (done / budget-exhausted / no-progress / engine-crash) ⇒ STOP. Pure."""
+    try:
+        redriv = int(redrivable or 0)
+        pend = int(pending_approvals or 0)
+    except (TypeError, ValueError):
+        redriv, pend = 0, 0
+    if int(resumes or 0) >= int(max_resumes or 0):
+        return STOP
+    if loop_reason in CEILING_PARTIAL_REASONS and redriv > 0:
+        return RESUME_NOW
+    if loop_reason in COOLOFF_REASONS:
+        return RESUME_COOLOFF
+    if loop_reason in APPROVAL_REASONS:
+        return RESUME_NOW if pend == 0 else WAIT_APPROVAL
+    return STOP
+
+
+def read_loop_outcome(eng_dir: Path) -> tuple[str | None, int]:
+    """(loop_reason, redrivable) from the LATEST runtime/diagnostics.json run (the structured stop-reason
+    KEYSTONE B persists). (None, 0) when there is no concluded run. Fail-safe; never raises."""
+    diag = _read_json(Path(eng_dir) / "runtime" / "diagnostics.json")
+    runs = diag.get("runs") if isinstance(diag, dict) else None
+    run = runs[-1] if isinstance(runs, list) and runs and isinstance(runs[-1], dict) else None
+    if not run:
+        return None, 0
+    try:
+        redriv = int(run.get("redrivable") or 0)
+    except (TypeError, ValueError):
+        redriv = 0
+    return run.get("loop_reason"), redriv
+
+
+def auto_resume_loop(run_once, read_outcome, read_pending, *, max_resumes: int,
+                     sleep=None, emit=None) -> int:
+    """The SOLO ``--auto-resume`` supervisor (the fleet's single-engagement analogue): run ONE autonomous
+    invocation, then auto-DRAIN approvals + auto-RESUME resumable partials the SAME way the fleet does, with
+    NO fleet — bounded by ``max_resumes``. Each resume is exactly an operator ``--resume`` relaunch (it
+    re-runs the completion contract from the on-disk state), so this never skips a class, lowers the recall
+    floor, or pre-approves a gated action — a WAIT_APPROVAL holds (never spins on a human).
+
+    ``run_once(resume: bool) -> int`` runs one invocation and returns its rc; ``read_outcome() ->
+    (loop_reason, redrivable)``; ``read_pending() -> int``. All injectable so the decision loop is unit-tested
+    without a real engine. Returns the final rc."""
+    sleep = sleep or time.sleep
+    emit = emit or (lambda _l: None)
+    rc = run_once(False)
+    resumes = 0
+    while resumes < max(0, int(max_resumes)):
+        reason, redriv = read_outcome()
+        try:
+            pend = int(read_pending() or 0)
+        except (TypeError, ValueError):
+            pend = 0
+        action = classify_resume(reason, redriv, pend, resumes=resumes, max_resumes=max_resumes)
+        if action == STOP:
+            break
+        if action == WAIT_APPROVAL:
+            emit(f"auto-resume: {pend} action(s) await operator approval and nothing else is re-drivable — "
+                 f"holding (approve in the console, then relaunch --resume); never spinning on a human")
+            break
+        if action == RESUME_COOLOFF:
+            delay = resume_cooloff_seconds(resumes)
+            emit(f"auto-resume: transport blocked — cooling off {delay:.0f}s before resume "
+                 f"{resumes + 1}/{max_resumes} (let the egress/WAF window recover)")
+            try:
+                sleep(delay)
+            except Exception:
+                pass
+        else:  # RESUME_NOW
+            emit(f"auto-resume: resumable partial ({reason}, {redriv} re-drivable) — resuming "
+                 f"{resumes + 1}/{max_resumes}")
+        resumes += 1
+        rc = run_once(True)
+    return rc
+
+
 # --- ledger reads (fail-safe) ------------------------------------------------
 def _read_json(path: Path):
     try:
@@ -146,6 +284,61 @@ def _read_json(path: Path):
 
 def read_ledger(eng_dir: Path) -> dict | None:
     return _read_json(Path(eng_dir) / "coverage_ledger.json")
+
+
+# --- KEYSTONE A: auto-stamp the dispatched model into runtime/model_ledger.json ----------------------
+# Cross-model diversity is ASSERTED by the `model:` frontmatter pin, but the model each agent ACTUALLY ran on
+# was recorded only if the orchestrator PROSE remembered to call `scripts/model_ledger.py record` — so ~4/5
+# engagements had NO model_ledger.json and diversity/cost went unmeasured. This wires the recording into the
+# DISPATCH CODE PATH: every executor leg/shard the runloop dispatches stamps the model it ACTUALLY ran on,
+# so every autonomous engagement gets a populated ledger WITHOUT relying on prose. Best-effort end to end
+# (path-load + record_safe both swallow): a ledger write can NEVER break or stall the hunt it instruments.
+# scripts/ is not on the cli package path, so model_ledger is path-loaded from the repo exactly as
+# verify_completion path-loads it.
+def _load_model_ledger(repo):
+    try:
+        import importlib.util
+        p = Path(repo) / "scripts" / "model_ledger.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_runloop_model_ledger", str(p))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _resolve_leg_model(model) -> str | None:
+    """The model a leg ACTUALLY dispatched on: an explicit ``--model`` / shard model when set, else the global
+    default `claude -p` uses (resolved from the env it reads). None when it genuinely can't be determined (a
+    pure `inherit` default with no env) — the ledger then records NOTHING for that leg and the diversity gate
+    honestly reports 'not measured' rather than a fabricated family (the ledger's whole point is MEASURED, not
+    asserted)."""
+    if str(model or "").strip():
+        return str(model).strip()
+    for ev in ("ANTHROPIC_MODEL", "REDSTRIKE_MODEL", "CLAUDE_MODEL"):
+        v = os.environ.get(ev)
+        if str(v or "").strip():
+            return str(v).strip()
+    return None
+
+
+def record_leg_model(repo, eng_dir, model, *, role="executor", category=None, agent_id=None):
+    """Stamp ONE dispatched leg/shard's model into runtime/model_ledger.json (Keystone A). Resolves the
+    effective model (``_resolve_leg_model``); SKIPS when it can't be determined. Returns the written entry or
+    None. Best-effort — never raises / never affects the leg (it is called from the per-leg + per-shard
+    dispatch, and from the interactive run path)."""
+    try:
+        eff = _resolve_leg_model(model)
+        if not eff:
+            return None
+        ml = _load_model_ledger(repo)
+        if ml is None:
+            return None
+        return ml.record_safe(eng_dir, role, eff, category=category, agent_id=agent_id)
+    except Exception:
+        return None
 
 
 def pending_ids(ledger: dict | None) -> frozenset:
@@ -357,8 +550,61 @@ def chain_pending_ids(eng_dir: Path) -> frozenset:
 class Snapshot:
     pending: frozenset = frozenset()
     findings: int = 0
-    tool_calls: int = 0   # tool calls made DURING this leg (per-leg, from the RunSummary)
+    tool_calls: int = 0   # tool calls made DURING this leg — RECORDED for diagnostics, but NO LONGER a
+                          # progress signal on its own (see made_progress: progress is LEDGER advancement).
     block_rate: float = 0.0   # overall transport block rate so far (0 when the transport is healthy/unknown)
+    # --- on-disk LEDGER advancement signals (the real progress axis) ---
+    surface_tested: int = 0       # surface_ledger.json elements marked `tested`
+    covered: int = 0              # coverage categories in a TERMINAL (non-redrivable) state — a category that
+                                  # moved off pending/blocked (incl. blocked->attempted, which `pending` misses)
+    escalation_depth: int = 0     # total escalation-ladder steps on PRODUCING classes (findings_count>0) — a
+                                  # deep single-class leg that deepens a producing ladder IS progress
+    approvals: int = 0            # deferred actions queued for operator approval — a NEWLY-deferred action is
+                                  # forward motion (the leg found something to do), distinct from idle waiting
+
+
+def _surface_tested_count(eng_dir: Path) -> int:
+    led = _read_json(Path(eng_dir) / "surface_ledger.json")
+    if not isinstance(led, dict):
+        return 0
+    return sum(1 for s in (led.get("surfaces") or [])
+               if isinstance(s, dict) and str(s.get("status", "")).lower() == "tested")
+
+
+def _coverage_advancement(ledger: dict | None) -> tuple[int, int]:
+    """(covered, escalation_depth) from the coverage ledger: how many categories are in a TERMINAL
+    (non-redrivable) state, and the total escalation-ladder depth on PRODUCING classes. Pure."""
+    if not isinstance(ledger, dict):
+        return 0, 0
+    covered = esc = 0
+    for c in ledger.get("categories") or []:
+        if not isinstance(c, dict):
+            continue
+        st = str(c.get("status", "")).lower()
+        if st not in ("pending", "blocked"):      # terminal/accounted — moved off the redrivable set
+            covered += 1
+        try:
+            n = int(c.get("findings_count", 0) or 0)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0 and isinstance(c.get("escalations"), list):
+            esc += len(c["escalations"])
+    return covered, esc
+
+
+def _ledger_snapshot(eng_dir: Path) -> dict:
+    """The on-disk LEDGER-advancement fields of a Snapshot (shared by the single-session `drive` and the
+    concurrent `drive_pool` so both measure progress identically). Pure fail-safe reads."""
+    ledger = read_ledger(eng_dir)
+    covered, esc = _coverage_advancement(ledger)
+    return {
+        "pending": pending_ids(ledger),
+        "findings": _findings_total(eng_dir),
+        "surface_tested": _surface_tested_count(eng_dir),
+        "covered": covered,
+        "escalation_depth": esc,
+        "approvals": pending_approvals_count(eng_dir),
+    }
 
 
 def snapshot(eng_dir: Path, res) -> Snapshot:
@@ -367,28 +613,34 @@ def snapshot(eng_dir: Path, res) -> Snapshot:
         tool_calls = int(getattr(s, "tool_calls", 0) or 0)
     except (TypeError, ValueError):
         tool_calls = 0
-    return Snapshot(
-        pending=pending_ids(read_ledger(eng_dir)),
-        findings=_findings_total(eng_dir),
-        tool_calls=tool_calls,
-        block_rate=transport_block_rate(eng_dir),
-    )
+    led = _ledger_snapshot(eng_dir)
+    return Snapshot(tool_calls=tool_calls, block_rate=transport_block_rate(eng_dir), **led)
 
 
 def made_progress(prev: Snapshot | None, cur: Snapshot,
                   *, tool_threshold: int = NO_PROGRESS_TOOLCALLS) -> bool:
-    """Did THIS leg advance the engagement? A leg progressed if it did real tool work, produced
-    a finding, or moved the remaining-pending set. On the first leg (no baseline) only the
-    absolute signals (tool work / a finding) count."""
-    if cur.tool_calls > tool_threshold:
-        return True
+    """Did THIS leg advance the engagement? Progress is ADVANCEMENT IN THE ON-DISK LEDGERS, NOT raw tool
+    calls — a busy-but-unproductive leg (tool calls made, zero finding/surface/coverage delta) is a STALL,
+    not progress, so it can no longer burn the run to a hard ceiling. A leg progressed when it:
+      * landed a new accepted finding (``findings`` up), OR
+      * tested a new surface element (``surface_tested`` up), OR
+      * moved a category to a terminal/covered state (``covered`` up) or changed the pending set, OR
+      * deepened the escalation ladder on a PRODUCING class (``escalation_depth`` up), OR
+      * queued a NEW action for operator approval (``approvals`` up — the leg found work to defer).
+    On the first leg (no baseline) only a CONCRETE OUTPUT the leg itself produced counts — a finding or a
+    newly-deferred approval — NOT the cumulative-state counts (covered / surface_tested), which may be
+    pre-existing from a resumed ledger and can't be attributed to this leg without a baseline; ``tool_calls``
+    never counts. ``tool_threshold`` is retained for signature back-compat but is intentionally unused."""
     if prev is None:
-        return cur.findings > 0
-    if cur.findings > prev.findings:
-        return True
-    if cur.pending != prev.pending:
-        return True
-    return False
+        return bool(cur.findings > 0 or cur.approvals > 0)
+    return bool(
+        cur.findings > prev.findings
+        or cur.surface_tested > prev.surface_tested
+        or cur.covered > prev.covered
+        or cur.escalation_depth > prev.escalation_depth
+        or cur.approvals > prev.approvals
+        or cur.pending != prev.pending
+    )
 
 
 # --- hunt-plan consumption (deterministic ordering) --------------------------
@@ -1366,6 +1618,16 @@ def annotate_record(record: dict, loop: "LoopResult") -> dict:
     / clean-tested outcome is downgraded to degraded-empty with the gate-refusal reason, so the console
     (which reads the latest run's outcome + degraded_reason) shows the refusal instead of a false green —
     a human/subagent swarm cannot narrate 'hardened' past an open gate."""
+    # KEYSTONE B: persist the STRUCTURED, machine-readable loop stop-reason + the outstanding re-drivable
+    # count onto the diagnostics run record, so the fleet supervisor + the solo --auto-resume wrapper + the
+    # console BRANCH on a typed field instead of pattern-matching the prose `degraded_reason`. loop_reason is
+    # one of runloop.LOOP_REASONS; redrivable is the count of categories still pending/blocked at stop.
+    record["loop_reason"] = loop.reason if loop.reason in LOOP_REASONS else str(loop.reason)
+    try:
+        record["redrivable"] = int(getattr(loop, "pending_count", 0) or 0)
+    except (TypeError, ValueError):
+        record["redrivable"] = 0
+
     gate_rc = record.get("gate_rc")
     if isinstance(gate_rc, int) and gate_rc != 0 and record.get("outcome") in (
             diagnostics.PRODUCED, diagnostics.CLEAN):
@@ -1617,7 +1879,8 @@ def _decide_stop(repo: Path, eng_dir: Path, *, gate_verify, prev: "Snapshot | No
 
 def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_allow: list,
           max_turns: int, max_budget_usd: float, first_resume: bool, audit: Path,
-          engagement_id: str, gate_verify=None, emit=None, now=None, sleep=None) -> LoopResult:
+          engagement_id: str, gate_verify=None, emit=None, now=None, sleep=None,
+          model: str | None = None) -> LoopResult:
     """Run the autonomous engagement to completion across resumed legs. Builds + runs the first
     invocation (honoring an operator ``first_resume``), then resumes the stable session with a
     fresh continue-prompt each time until the completion contract or a ceiling trips. Returns a
@@ -1688,11 +1951,16 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
             # otherwise). ORDER + depth only — every host still owes its full class coverage.
             prompt = continue_prompt(engagement_id, eng_dir) + host_focus_clause(eng_dir)
         budgets.append(leg_budget)
+        # KEYSTONE A: stamp the model this executor leg ACTUALLY dispatched into runtime/model_ledger.json
+        # (best-effort; skips when the model can't be resolved). Every leg auto-populates the ledger so
+        # cross-model diversity / routing-$ is a MEASURED fact, not an assertion that relied on prose.
+        record_leg_model(repo, eng_dir, model, role="executor",
+                         agent_id=f"leg-{invocations + 1}")
         outcome = _run_leg(
             engine, prep, repo, eng_dir, prompt=prompt, resume=resume, extra_allow=extra_allow,
             max_turns=max_turns, audit=audit, engagement_id=engagement_id,
             cost_so_far=cumulative_cost, max_budget_usd=max_budget_usd,
-            crash_retries=crash_retries, sleep=sleep, backoff=backoff,
+            crash_retries=crash_retries, sleep=sleep, backoff=backoff, model=model,
         )
         invocations += 1
         res = outcome.res
@@ -2019,6 +2287,10 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             shard_prompt = (_prompt
                             + class_focus_clause(shard, idx, _n, partitioned=_partitioned)
                             + host_focus_clause(eng_dir, shard_idx=idx, n_shards=_n))
+            # KEYSTONE A: stamp THIS shard's explicit model (always known in the pool) into the model ledger
+            # — the genuine per-shard dispatch is exactly the cross-model diversity the pool exists to buy.
+            # record_safe is lock-safe, so concurrent shard records never clobber each other.
+            record_leg_model(repo, eng_dir, model, role="executor", agent_id=f"shard-{idx}")
             try:
                 outcome = _run_leg(
                     engine, shard_prep, repo, eng_dir, prompt=shard_prompt, resume=resume,
@@ -2096,9 +2368,8 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             break
 
         # --- completion / stop decisions (the SAME shared contract as drive — see _decide_stop) ---
-        cur = Snapshot(pending=pending_ids(read_ledger(eng_dir)),
-                       findings=_findings_total(eng_dir), tool_calls=wave_tool_calls,
-                       block_rate=transport_block_rate(eng_dir))
+        cur = Snapshot(tool_calls=wave_tool_calls, block_rate=transport_block_rate(eng_dir),
+                       **_ledger_snapshot(eng_dir))
         stop, stalls, transport_stalls = _decide_stop(
             repo, eng_dir, gate_verify=gate_verify, prev=prev, cur=cur, stalls=stalls,
             transport_stalls=transport_stalls)
