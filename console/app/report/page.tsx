@@ -25,6 +25,13 @@ export default function ReportPage() {
   const blocked = rep.filter((f) => verdictOf(f) === "blocked");
   const headline = ordered.filter((f) => verdictOf(f) === "accepted").slice(0, 5);
 
+  // W0.3: the critical-issue clause is driven by the ACTUAL critical findings' titles, not a hardcoded
+  // "full database access and administrator takeover" claim that was false for any other critical.
+  const criticalTitles = useMemo(
+    () => rep.filter((f) => f.severity === "critical").map((f) => (f.title || "").trim()).filter(Boolean),
+    [rep]
+  );
+
   const posture = counts.critical > 0 ? "critical" : counts.high > 0 ? "high" : counts.medium > 0 ? "elevated" : "low";
 
   const exportJson = () => {
@@ -68,7 +75,7 @@ export default function ReportPage() {
             <p className="text-sm leading-relaxed">
               The assessment identified <strong>{rep.length}</strong> reportable finding{rep.length === 1 ? "" : "s"} across{" "}
               {eng.target}. Overall risk posture is <strong style={{ color: sevMeta(posture === "elevated" ? "medium" : posture === "critical" ? "critical" : posture === "high" ? "high" : "low").color }}>{posture}</strong>
-              {counts.critical > 0 ? `, driven by ${counts.critical} critical issue${counts.critical === 1 ? "" : "s"} including full database access and administrator takeover.` : "."} Peak severity scored{" "}
+              {counts.critical > 0 ? `, driven by ${counts.critical} critical issue${counts.critical === 1 ? "" : "s"}${criticalTitles.length ? ` (${criticalTitles.slice(0, 3).join("; ")}${criticalTitles.length > 3 ? "; …" : ""})` : ""}.` : "."} Peak severity scored{" "}
               <strong className="tabular-nums">{maxCvss(rep).toFixed(1)}</strong> (CVSS 3.1).
             </p>
             {/* severity table */}
