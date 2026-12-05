@@ -434,17 +434,54 @@ def _run_is_terminal(eng: Path) -> bool:
 
 
 def _gates_armed(eng: Path, findings=None) -> bool:
-    """Gate-arming predicate — the completeness gates fire when the engagement is at CLOSE by EITHER
-    signal: a consolidated report exists (reporting ran), OR executor findings exist AND the run is
-    terminal (a concluded diagnostics run). The second arms the gates even when reporting is skipped or
-    crashed and a hunter swarm wrote findings.json directly. For a ZERO-finding engagement this collapses
-    to exactly `_report_present` (no findings → the findings-trigger can't fire), so the only behavior that
-    CHANGES is a with-findings, concluded-run engagement — which is precisely where the gates must fire."""
+    """Gate-arming predicate — the completeness gates fire when the engagement is at CLOSE. Signals, in order:
+      1. a consolidated report exists (reporting ran); OR
+      2. executor findings exist AND the run is terminal (a concluded diagnostics run); OR
+      3. (B3b) executor findings exist AND a POSITIVE close signal is present even though neither 1 nor 2 is —
+         a human DELIVERABLE doc (report.md / attestation.md / summary.md) was written (the engagement is
+         CLAIMING done), OR a runtime/diagnostics.json exists but its latest run is NON-terminal (an engine run
+         was recorded yet never CONCLUDED). Without B3b, a findings-present engagement that wrote a report.md
+         directly / crashed mid-run with no terminal diagnostics armed NOTHING: every hard gate early-returned
+         [] and a 175-surface-untested audit read "clean/complete" and was narrated "hardened"
+         (shopware-2026-11-19). B3b closes that: a run that produced findings and has any positive close signal
+         CANNOT route around the completeness gates.
+
+    For a ZERO-finding engagement this still collapses to exactly `_report_present` (no findings → none of the
+    findings-triggers can fire), so the no-findings mid-hunt carve-out is preserved byte-for-byte. A BARE
+    findings-only engagement (no report doc, no diagnostics at all) is deliberately NOT force-armed here — it
+    is indistinguishable from an early mid-hunt state — but it is surfaced by `_close_readiness_warnings`
+    (a loud warning, never a silent clean/complete)."""
     if _report_present(eng):
         return True
     if findings is None:
         findings, _ = _discover_engagement_findings(eng)
-    return bool(findings) and _run_is_terminal(eng)
+    if not findings:
+        return False
+    if _run_is_terminal(eng):
+        return True
+    # B3b positive close signals (findings present, no report, not terminal):
+    if any(p.is_file() for p in _deliverable_doc_paths(eng)):
+        return True  # a human report/attestation/summary was written -> claiming done
+    diag = _load_diagnostics(eng)
+    if diag is not None and not _run_is_terminal(eng):
+        return True  # an engine run was recorded but never concluded (a crashed/unconcluded close)
+    return False
+
+
+def _close_readiness_warnings(eng: Path, findings: list) -> list:
+    """SOFT close-readiness nudge (B3b) — a findings-present engagement with NO structured report, NO human
+    deliverable doc, and NO runtime/diagnostics.json has produced findings but nothing marks it CONCLUDED, so
+    it cannot be certified complete/clean. Surfaced as a loud warning (never a silent "clean/complete"). No-op
+    when there are no findings (the mid-hunt carve-out) or when the gates are already armed (a report /
+    deliverable / diagnostics signal exists). Reaching the warning requires NO diagnostics.json at all — a
+    non-terminal diagnostics run already arms via B3b, a terminal one via signal 2."""
+    if not findings or _gates_armed(eng, findings):
+        return []
+    return ["close-readiness: this engagement carries findings but has no consolidated report, no human "
+            "deliverable doc (report.md / attestation.md / summary.md), and no runtime/diagnostics.json — it "
+            "has produced findings yet nothing marks it CONCLUDED, so it cannot be certified complete/clean "
+            "(empty ≠ clean, and neither is an unconcluded run). Emit a terminal runtime/diagnostics.json "
+            "(python scripts/close.py --engagement <dir>) or a report before close."]
 
 
 def _scope_is_source(eng: Path) -> bool:
@@ -1916,6 +1953,12 @@ def _independent_evidence_check(eng: Path, findings: list) -> tuple:
 # SACRED: it routes a failing finding to NEEDS-EVIDENCE / open-proof-gap, NEVER reject-FP; warn-only until a
 # report exists (legacy engagements that predate receipts are never falsely denied).
 _DYNAMIC_EVIDENCE_TYPES = {"request_response", "oob_callback", "dom_capture"}
+# B3a: hand-`Write`-able proof artifacts that are NOT a wire-captured dynamic type but are still the KIND of
+# artifact a fabricated High/Critical accept can forge (a plausible screenshot / poc_script file seals + de-
+# dangles + reads non-circular, yet the capture may never have happened). The dynamic-only T1.1 gate exempts
+# them (dyn == []). For an accepted High/Critical finding they must therefore be receipt-backed OR carry the
+# operator-captured sentinel, exactly like a dynamic artifact — closing the screenshot/poc_script hole.
+_ATTESTABLE_EVIDENCE_TYPES = {"screenshot", "poc_script"}
 _OPERATOR_RECEIPT_SENTINELS = {"operator-captured", "operator"}
 _RECEIPT_SUCCESS = "success"
 
@@ -1985,7 +2028,32 @@ def _execution_provenance_check(eng: Path, findings: list) -> tuple:
         ev = [it for it in (f.get("evidence") or []) if isinstance(it, dict)]
         dyn = [it for it in ev if it.get("type") in _DYNAMIC_EVIDENCE_TYPES]
         if not dyn:
-            continue  # EXEMPT: no dynamic artifact (white-box code_citation / static evidence) — nothing to bind
+            # No wire-captured dynamic artifact. T1.1 exempts this (white-box code_citation / static evidence).
+            # B3a: but an accepted High/Critical finding resting on a hand-`Write`-able screenshot/poc_script
+            # must STILL prove the capture is real — a receipt OR the operator-captured sentinel — else a
+            # fabricated High/Crit accept backed by a plausible screenshot/poc_script would pass the
+            # dynamic-only gate. A finding with no such attestable item (code_citation / log / tool_output
+            # only) stays EXEMPT, and Medium/Low non-dynamic findings are out of this bounded high-cost scope.
+            if sev not in ("critical", "high"):
+                continue
+            attest = [it for it in ev if it.get("type") in _ATTESTABLE_EVIDENCE_TYPES]
+            if not attest or any(_dynamic_item_backed(it, receipts) for it in attest):
+                continue  # no screenshot/poc_script to attest, OR >=1 is receipt-backed/operator-captured → ok
+            fid = f.get("id", "<no-id>")
+            types = ", ".join(sorted({str(it.get("type")) for it in attest}))
+            msg = (f"{fid} [{sev}/{conf or 'n/a'}] is an accepted High/Critical finding resting on a hand-"
+                   f"writable {types} artifact with NO execution receipt and no operator-captured attestation "
+                   f"— a plausible {types} file can be `Write`-n without the capture ever happening. Re-capture "
+                   f"the proof through scripts/evidence_capture.py (it stamps a receipt into "
+                   f"runtime/audit.jsonl), or — if a human captured it by hand — mark the item operator-"
+                   f"captured (receipt_id='operator-captured'). Route the finding to NEEDS-EVIDENCE / "
+                   f"open-proof-gap (never reject-FP).")
+            if armed:
+                hard.append("execution-provenance gate (at close → an accepted High/Critical finding resting "
+                            "on a screenshot/poc_script must be receipt-backed or operator-captured): " + msg)
+            else:
+                warns.append(msg + " [becomes a hard gate once a report exists]")
+            continue
         if any(_dynamic_item_backed(it, receipts) for it in dyn):
             continue  # >=1 dynamic item is receipt-backed (or operator-captured) → ok
         fid = f.get("id", "<no-id>")
@@ -2040,12 +2108,19 @@ def _execution_provenance_check(eng: Path, findings: list) -> tuple:
 # ENFORCES the recorded decision (it does NOT re-score — the reviewer stays the scoring authority; we only
 # hold the floor the reviewer already recorded).
 def _evidence_score_floor_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings) for the evidence-score FLOOR gate (W0.2). For each reportable `accepted`
-    finding: a recorded KILL decision / sub-kill score => HARD at close (report present OR findings + a
-    terminal run), a WARNING before — the finding contradicts its own measured accept floor. A High/Critical
-    accept with the evidence_score block ABSENT => a WARNING always (the floor was never measured; surfaced,
-    never silent). Band constants come from scripts/evidence_score.py (single source of truth), falling back
-    to mirrored constants when it cannot be imported. Stdlib-only; no network; re-implements no scoring."""
+    """(hard_errors, warnings) for the evidence-score FLOOR gate (W0.2 + B2). For each reportable `accepted`
+    finding:
+      * a recorded KILL decision / sub-kill score => HARD at close (report present OR findings + a terminal
+        run), a WARNING before — the finding contradicts its own measured accept floor; AND
+      * (B2) a finding that RESTS ON DYNAMIC evidence (mirror _execution_provenance_check's
+        _DYNAMIC_EVIDENCE_TYPES scope) OR is Medium+ carrying NO evidence_score block at all => the measured
+        accept floor was never recorded, so a sub-kill evidence level cannot be ruled out: route it to
+        OPEN-PROOF-GAP (recall-safe — held as an open proof gap, never silently accepted, never dropped).
+        HARD once the gates arm, a loud WARNING before. A purely-static / low finding (no dynamic artifact,
+        below Medium) is NOT forced to carry a score — so a legitimately-static/low accept stays clean.
+    Band constants come from scripts/evidence_score.py (single source of truth), falling back to mirrored
+    constants when it cannot be imported. Stdlib-only; no network; re-implements no scoring (it only ENFORCES
+    the recorded decision — the reviewer stays the scoring authority)."""
     es = _try_import_evidence_score()
     kill_band = getattr(es, "BAND_KILL", _EVIDENCE_BAND_KILL)
     kill_decision = str(getattr(es, "DECISION_KILL", _EVIDENCE_DECISION_KILL)).lower()
@@ -2061,12 +2136,26 @@ def _evidence_score_floor_check(eng: Path, findings: list) -> tuple:
         sev = str(f.get("severity", "")).lower()
         blk = f.get("evidence_score") if isinstance(f.get("evidence_score"), dict) else None
         if not blk:
-            if sev in ("critical", "high"):
-                warns.append(
-                    f"{fid} [{sev}] is ACCEPTED but carries NO evidence_score block — the measured "
-                    f"accept/downgrade FLOOR (scripts/evidence_score.py) was never recorded, so a sub-kill "
-                    f"evidence level cannot be ruled out. Record the reviewer's evidence_score on this "
-                    f"High/Critical accept (python scripts/evidence_score.py --file <findings> --id {fid}).")
+            # B2: REQUIRE a recorded evidence_score for an accepted finding in scope — one that rests on
+            # dynamic evidence OR is Medium+. A missing required block => route to OPEN-PROOF-GAP (surfaced,
+            # recall-safe). A purely-static / below-Medium accept is NOT forced to carry one.
+            ev = [it for it in (f.get("evidence") or []) if isinstance(it, dict)]
+            rests_dynamic = any(it.get("type") in _DYNAMIC_EVIDENCE_TYPES for it in ev)
+            if not (rests_dynamic or sev in _MEDIUM_PLUS_SEVERITIES):
+                continue  # purely-static / low accept — the measured floor is not required here
+            why = ("rests on dynamic evidence" if rests_dynamic and sev not in _MEDIUM_PLUS_SEVERITIES
+                   else f"is {sev or 'Medium+'} severity")
+            msg = (f"{fid} [{sev or 'n/a'}] is ACCEPTED and {why} but carries NO evidence_score block — the "
+                   f"measured accept/downgrade FLOOR (scripts/evidence_score.py) was never recorded, so a "
+                   f"sub-kill evidence level cannot be ruled out. Record the reviewer's evidence_score "
+                   f"(python scripts/evidence_score.py --file <findings> --id {fid}), or route the finding to "
+                   f"open-proof-gap (recall-safe — held as an open proof gap, never silently accepted or "
+                   f"dropped).")
+            if armed:
+                hard.append("evidence-score floor gate (at close → an accepted dynamic/Medium+ finding must "
+                            f"carry a measured evidence_score, else it routes to open-proof-gap): {msg}")
+            else:
+                warns.append(msg + " [becomes a hard gate at close]")
             continue
         decision = str(blk.get("decision") or "").strip().lower()
         raw = blk.get("score")
@@ -2342,6 +2431,76 @@ def _model_diversity_check(eng: Path, findings: list) -> tuple:
                 f"all-opus-fallback regression). Surfaced as a measured fact. [warning — never a hard fail]")
             summary["warned"] = True
     return warnings, summary
+
+
+# --- B1: cross-model REVIEWER-diversity HARD block for accepted High/Critical/composite --------------- #
+# _model_diversity_check (above) MEASURES + WARNS about cross-model diversity as a deliverable FACT, but it
+# NEVER blocks — so a High/Critical/composite finding could ship even when its verification silently collapsed
+# to the SAME model family as the executor (a safeguard fallback forced the sonnet-pinned primary reviewer onto
+# opus too), or when the reviewer axis was never recorded so the collapse CANNOT be ruled out.
+#
+# The designed cross-model guarantee for a high-cost finding (reviewer-model-tiering.md) is that the PRIMARY
+# `*-verify` reviewer (sonnet) ran a DIFFERENT family than the executor (opus) — NOT that the second reviewer
+# did: `adversarial-verify` is pinned opus = the SAME family as the executor, BY DESIGN, and the two REVIEW
+# layers (sonnet primary vs opus adversarial) are cross-model to EACH OTHER. So this block keys on the REVIEWER
+# axis (model_ledger.reviewer_cross_model — the `reviewer` + `secondary-review` populations vs the executors),
+# NOT diversity_assessment's broader cross_model_available (which also passes on an adversary-only diverse
+# case). It must therefore stay GREEN in the normal sonnet-primary-vs-opus-executor state (>=1 reviewer family
+# != the executor family), and bite only a genuine collapse OR an unmeasurable (absent/unpopulated) reviewer
+# axis. SACRED / recall-first: on block it routes the finding to NEEDS-EVIDENCE (bounce for a cross-model
+# re-review / flag to open-proof-gap), NEVER a drop, NEVER reject-FP, and NEVER touches the recall floor;
+# Medium/Low stay warn-only (surfaced by _model_diversity_check's engagement-level warning). WARN before close,
+# HARD once the gates arm. Bounded to the high-cost-to-be-wrong set (mirrors _secondary_review_check): an
+# accepted High/Critical finding, or ANY composite/chain finding.
+def _reviewer_cross_model_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the B1 cross-model reviewer-diversity block. In scope: an accepted
+    High/Critical finding, or ANY composite/chain finding. Such a finding BLOCKS when model_ledger shows no
+    reviewer family different from the executor family (a genuine collapse), OR the reviewer axis is
+    absent/unpopulated so cross-model-vs-executor cannot be ruled out (not measurable). GREEN when a reviewer
+    ran on a family != the executor family (the designed state). No-op ([],[]) when nothing is in scope, or
+    when model_ledger.py isn't importable (fail-open — the diversity deliverable fact already reports 'not
+    measured', and this must never crash the completion gate)."""
+    ml = _try_import_model_ledger()
+    if not ml or not hasattr(ml, "reviewer_cross_model"):
+        return [], []
+    in_scope = []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        is_chain = bool(f.get("composite") or f.get("_composite"))
+        verdict, _ = _review_of(f, eng)
+        sev = str(f.get("severity", "")).lower()
+        if is_chain or (verdict == "accepted" and sev in _SECONDARY_REQUIRED_SEVERITIES):
+            in_scope.append(f)
+    if not in_scope:
+        return [], []  # no High/Crit accept, no composite → the block has nothing to guard
+    try:
+        info = ml.reviewer_cross_model(eng)
+    except Exception:  # noqa: BLE001 — a diversity read must never crash the completion gate
+        return [], []
+    if info.get("reviewer_diverse"):
+        return [], []  # a cross-model reviewer vs the executor is proven → the designed-correct state, GREEN
+    armed = _gates_armed(eng, findings)
+    reason = str(info.get("reason") or "")
+    hard, warns = [], []
+    for f in in_scope:
+        fid = f.get("id", "<no-id>")
+        is_chain = bool(f.get("composite") or f.get("_composite"))
+        what = ("composite/chain finding" if is_chain
+                else f"accepted {str(f.get('severity', '')).lower()}-severity finding")
+        msg = (f"{fid} ({what}) cannot be shown to have a CROSS-MODEL reviewer vs the executor: {reason}. The "
+               f"High/Critical guarantee is that the PRIMARY *-verify reviewer ran a DIFFERENT family than the "
+               f"executor (sonnet-primary vs opus-executor) — re-review this finding on a reviewer of a "
+               f"different family and record the dispatch (scripts/model_ledger.py record --role reviewer "
+               f"--model <family>), and hold the finding at NEEDS-EVIDENCE / open-proof-gap until that "
+               f"cross-model re-review lands (recall-safe — the finding is bounced for re-review, never "
+               f"dropped).")
+        if armed:
+            hard.append("cross-model reviewer-diversity gate (report present → an accepted High/Critical or any "
+                        f"composite finding needs a reviewer of a different family than the executor): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
 
 
 # --- Deliverable-consistency HARD gate (R4): attestation bound to measured recall ---------------- #
@@ -2808,6 +2967,14 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # a silent same-model pass; the exhaustion hard-gate's no_gaps_found pass condition is untouched.
     diversity_warns, diversity_summary = _model_diversity_check(eng, findings)
     top_warnings.extend(diversity_warns)
+    # Cross-model REVIEWER-diversity BLOCK (B1): the diversity check above only WARNS. This BLOCKS an accepted
+    # High/Critical finding or any composite when model_ledger cannot show the PRIMARY reviewer ran a different
+    # family than the executor (a genuine same-model collapse, or an absent/unpopulated reviewer axis). Keys on
+    # the reviewer axis (reviewer-model-tiering.md: sonnet-primary vs opus-executor), NOT the adversary. Routes
+    # to NEEDS-EVIDENCE / open-proof-gap (recall-safe). Warn while hunting, HARD once a report exists. Medium/Low
+    # stay warn-only (the diversity visibility warning above). Green in the normal cross-model reviewer state.
+    reviewer_xmodel_errors, reviewer_xmodel_warns = _reviewer_cross_model_check(eng, findings)
+    top_warnings.extend(reviewer_xmodel_warns)
     # Deliverable-consistency gate (R4): a report/attestation must not assert a clean/hardened posture
     # while recall gaps are unadjudicated or the run was degraded/failed. HARD once a report exists.
     deliverable_errors = _deliverable_consistency_errors(eng, findings)
@@ -2824,6 +2991,10 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # silent reject). Warn while hunting, HARD once a report exists. Non-FP rejections + accepts untouched.
     fp_control_errors, fp_control_warns = _fp_rejection_control_check(eng, findings)
     top_warnings.extend(fp_control_warns)
+    # Close-readiness nudge (B3b): a findings-present engagement with no report, no human deliverable doc, and
+    # no runtime/diagnostics.json has produced findings but nothing marks it CONCLUDED — surfaced as a loud
+    # warning so it can never silently read clean/complete (the gates arm on any positive close signal instead).
+    top_warnings.extend(_close_readiness_warnings(eng, findings))
 
     results = []
     for f in findings:
@@ -2876,7 +3047,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
                and (not recon_depth_errors) and (not objective_errors)
-               and (not fp_control_errors))
+               and (not fp_control_errors) and (not reviewer_xmodel_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -2902,6 +3073,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "recon_depth_errors": recon_depth_errors,
                           "objective_errors": objective_errors,
                           "fp_rejection_control_errors": fp_control_errors,
+                          "reviewer_cross_model_errors": reviewer_xmodel_errors,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -3011,6 +3183,12 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "control — an unsupported reject that can hide a real bug; downgrade it to open-proof-gap):")
             for fpe in fp_control_errors:
                 print(f"  - {fpe}")
+        if reviewer_xmodel_errors:
+            print("\n✗ cross-model reviewer-diversity gate FAILED (an accepted High/Critical or composite "
+                  "finding cannot be shown to have a reviewer of a different family than the executor — a "
+                  "same-model collapse or an unmeasured reviewer axis; route to needs-evidence):")
+            for rxe in reviewer_xmodel_errors:
+                print(f"  - {rxe}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -3053,6 +3231,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(recon_depth_errors)} recon-depth error(s), "
               f"{len(objective_errors)} objectives error(s), "
               f"{len(fp_control_errors)} fp-rejection-control error(s), "
+              f"{len(reviewer_xmodel_errors)} cross-model-reviewer error(s), "
               f"{len(all_warnings)} warning(s).")
         if failed:
             print("A failed finding is missing a required field or cites missing/empty evidence => fix before reporting.")
@@ -3142,6 +3321,12 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
             print("A false-positive rejection cites no negative/in-path control => DOWNGRADE it to "
                   "rejection_class open-proof-gap (recall-safe, surfaced), or cite the negative-control "
                   "artifact / decisive control note that disproves it, before reporting.")
+        if reviewer_xmodel_errors:
+            print("An accepted High/Critical or composite finding cannot be shown to have a CROSS-MODEL "
+                  "reviewer vs the executor (a same-model collapse, or the reviewer axis was never recorded) "
+                  "=> re-review it on a reviewer of a different family than the executor and record the "
+                  "dispatch (scripts/model_ledger.py record --role reviewer), and hold it at needs-evidence / "
+                  "open-proof-gap until that cross-model re-review lands — never drop it.")
     return gate_ok
 
 
