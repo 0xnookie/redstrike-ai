@@ -1237,6 +1237,75 @@ else:
         if not tiers:
             err("hunt_plan.schema.json: $defs/depth_budget/tier must declare an enum (floor/standard/deep)")
 
+# 18 — estate-planner / estate_plan registration: the Tier-3 `estate-planner` planning skill sits one
+# altitude ABOVE the strategist (it reasons across the whole internal/assumed-breach estate — many hosts +
+# an AD domain + services — building an attack graph + objective-driven cross-host plan). Like the
+# strategist it is review-only (emits estate_plan.json, NOT findings, so it must NOT grow a verify.md), and
+# its estate_plan.schema.json must be a valid, versioned schema whose planning-only + CONFIRMED-vs-CANDIDATE
+# INVARIANT holds in the shape itself: a closed root, `ledger_owner` pinned to coverage.py (it writes no
+# ledger), an edge `status` that is EXACTLY {confirmed, candidate} (no third 'assumed'/'hypothesized' state
+# that could launder an unproven transition into a solid edge), an evidence $def so a confirmed edge can cite
+# its source finding/chain/AD-path, and a path `status` that is also {confirmed, candidate}. Mirrors how the
+# strategist/hunt_plan wiring (#17) is guarded, keeping the Tier-3 planner wiring from silently rotting.
+estate_dir = skills_dir / "estate-planner"
+if estate_dir.is_dir():
+    checked["estate_planner"] = 1
+    for req in ("SKILL.md", "checklist.md", "review.md"):
+        if not (estate_dir / req).is_file():
+            err(f"estate-planner: missing {req} (the planning skill contract)")
+    if (estate_dir / "verify.md").is_file():
+        err("estate-planner: must be review-only (emits estate_plan.json, not findings) — remove verify.md")
+    ereview = estate_dir / "review.md"
+    if ereview.is_file():
+        eobj, eproblem = load_manifest(ereview)
+        if eproblem:
+            err(f"estate-planner/review.md: {eproblem}")
+        else:
+            arts = eobj.get("artifacts", [])
+            if not any(a.get("path") == "estate_plan.json"
+                       and a.get("schema") == "skills/_contract/estate_plan.schema.json"
+                       for a in arts):
+                err("estate-planner/review.md: manifest must declare estate_plan.json with "
+                    "schema skills/_contract/estate_plan.schema.json")
+            if any(a.get("path") == "findings.json" for a in arts):
+                err("estate-planner/review.md: a planning skill must not declare findings.json")
+
+ep_path = skills_dir / "_contract" / "estate_plan.schema.json"
+if not ep_path.is_file():
+    err("skills/_contract/estate_plan.schema.json missing (the estate-planner's output schema)")
+else:
+    checked["estate_plan_schema"] = 1
+    try:
+        ep = json.loads(ep_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        ep = None
+        err(f"estate_plan.schema.json: invalid JSON: {e}")
+    if ep is not None:
+        eprops = ep.get("properties") or {}
+        if "version" not in eprops:
+            err("estate_plan.schema.json: must declare a root 'version' property (schema-versioning drift)")
+        if ep.get("additionalProperties") is not False:
+            err("estate_plan.schema.json: root must be additionalProperties:false (closed planning artifact)")
+        if (eprops.get("ledger_owner") or {}).get("const") != "coverage.py":
+            err("estate_plan.schema.json: properties.ledger_owner must be const 'coverage.py' — the "
+                "estate-planner is NOT the ledger owner and writes no ledger")
+        edefs = ep.get("$defs") or {}
+        edge = edefs.get("edge") or {}
+        estatus = ((edge.get("properties") or {}).get("status") or {}).get("enum") or []
+        if estatus != ["confirmed", "candidate"]:
+            err("estate_plan.schema.json: $defs/edge/status enum must be EXACTLY ['confirmed', 'candidate'] "
+                "— an unproven transition is a candidate, never laundered into a solid edge (no third state)")
+        if "status" not in (edge.get("required") or []):
+            err("estate_plan.schema.json: $defs/edge must REQUIRE 'status' (every edge is confirmed or candidate)")
+        if "evidence" not in edefs:
+            err("estate_plan.schema.json: $defs must define 'evidence' (a confirmed edge cites its "
+                "finding/chain/AD-path source)")
+        path_def = edefs.get("path") or {}
+        pstatus = ((path_def.get("properties") or {}).get("status") or {}).get("enum") or []
+        if pstatus and pstatus != ["confirmed", "candidate"]:
+            err("estate_plan.schema.json: $defs/path/status enum must be ['confirmed', 'candidate'] "
+                "(a path is confirmed only if every edge is confirmed)")
+
 # 20 — diagnostics schema: the engagement run-diagnostics contract (runtime/diagnostics.json). A
 # closed, versioned coordination artifact the CLI writes and Phase 2 reads back. Registered here so
 # a drift (a dropped root `version`, an opened-up root, or a missing pinned key) fails the suite.

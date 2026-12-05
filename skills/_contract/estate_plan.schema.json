@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/estate_plan.schema.json",
+  "title": "Redstrike Estate Attack-Graph Plan",
+  "description": "An ESTATE-WIDE attack-graph + objective-driven cross-host plan, produced by the Tier-3 `estate-planner` capability skill from the CONFIRMED engagement state (accepted findings.json, accepted attack-chain-discovery chains.json, ad_context.json, host_discovery.json, and the coverage/surface ledgers). It sits ABOVE the per-target `strategist`: where the strategist orders ONE target's pending-class loop, the estate-planner reasons across many hosts + an AD domain + services, building a graph (nodes = assets / credentials / privileges / reached states; edges = exploitable transitions) and emitting ranked objective-reachable paths plus an ordered cross-host next-action queue (which host x class to hunt next to advance toward an operator objective). ABSOLUTE INVARIANT — the estate-planner controls ONLY ordering + objective-prioritization: it never marks a class skipped, never writes coverage_ledger.json / surface_ledger.json / any ledger, and can never LOWER the deterministic recall floor; real exploitation of any edge stays gated by the per-class executors + their `*-verify` reviewers + the approval gate. CONFIRMED-vs-CANDIDATE edge rule (the whole point of the graph): every `confirmed` edge MUST resolve to an already-reviewer-accepted finding / accepted chain / evidenced AD attack path (it carries that evidence); an unproven transition is a `candidate` edge the planner may QUEUE for hunting, clearly marked, NEVER presented as a solid edge. `coverage.py` remains the SOLE ledger owner. Re-invokable: a later pass re-plans the graph as new findings land.",
+  "type": "object",
+  "required": ["version", "engagement", "generated_at", "iteration", "nodes", "edges"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "description": "estate_plan schema version (drift guard; bump on a breaking shape change)." },
+    "engagement": { "type": "string" },
+    "generated_at": { "type": "string", "description": "ISO-8601 timestamp of this (re-)planning pass." },
+    "iteration": { "type": "integer", "minimum": 0, "description": "0 = initial post-foothold graph; incremented each re-invocation that re-plans the graph as findings arrive." },
+    "inputs_seen": {
+      "type": "array", "items": { "type": "string" },
+      "description": "which inputs this pass actually read (e.g. findings.json, chains.json, ad_context.json, host_discovery.json, coverage_ledger.json, surface_ledger.json) — an audit trail of what the graph was built from."
+    },
+    "ledger_owner": {
+      "type": "string",
+      "const": "coverage.py",
+      "description": "MUST remain 'coverage.py' — a constant assertion that the estate-planner is NOT the ledger owner and wrote no ledger. Informational; the planner never touches a ledger regardless of this field."
+    },
+    "objectives": {
+      "type": "array", "items": { "$ref": "#/$defs/objective" },
+      "description": "the operator-defined objectives this plan drives toward (domain-admin, a crown-jewel host, a data store). Each names the graph node that represents its end-state."
+    },
+    "nodes": {
+      "type": "array", "items": { "$ref": "#/$defs/node" },
+      "description": "graph nodes = assets / credentials / privileges / reached states across the estate."
+    },
+    "edges": {
+      "type": "array", "items": { "$ref": "#/$defs/edge" },
+      "description": "graph edges = exploitable transitions between nodes. A `confirmed` edge cites its source finding/chain/AD-path; a `candidate` edge is an unproven transition the planner QUEUES for hunting, never a solid edge."
+    },
+    "paths": {
+      "type": "array", "items": { "$ref": "#/$defs/path" },
+      "description": "ranked objective-reachable paths — ordered sequences of edges toward an objective, ranked by confidence x impact, each carrying its evidence chain (the edges it is built from)."
+    },
+    "next_actions": {
+      "type": "array", "items": { "$ref": "#/$defs/next_action" },
+      "description": "the ordered cross-host next-action queue — which host x class to hunt next to advance toward an objective (typically to confirm a `candidate` edge on a highest-ranked path). ORDER + objective-prioritization ONLY — never a skip, never a lowered floor."
+    },
+    "notes": { "type": "string", "description": "free-form estate-strategy rationale for this pass as a whole." }
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": ["id", "kind", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "graph-unique node id (e.g. 'host:db01', 'cred:svc_sql', 'priv:domain-admin')." },
+        "kind": {
+          "enum": ["asset", "credential", "privilege", "reached-state", "objective"],
+          "description": "asset = a host/service/data-store; credential = a recovered/forgeable principal credential; privilege = a role/right (e.g. local-admin, DCSync); reached-state = a foothold/position already held; objective = an operator goal end-state node."
+        },
+        "label": { "type": "string", "description": "human-readable node label." },
+        "host": { "type": "string", "description": "the in-scope host this node lives on / belongs to (optional)." },
+        "principal": { "type": "string", "description": "the AD principal / SID / account this node represents, when applicable (optional)." },
+        "reached": { "type": "boolean", "description": "true = this node/state is ALREADY held (the assumed-breach foothold or a position reached via a confirmed edge). Absent/false = not yet reached. A ranking input, never a coverage claim." },
+        "notes": { "type": "string" }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["id", "from", "to", "technique", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "graph-unique edge id." },
+        "from": { "type": "string", "description": "source node id (the state you must already hold)." },
+        "to": { "type": "string", "description": "destination node id (the state this transition reaches)." },
+        "technique": { "type": "string", "description": "the exploitable transition / technique (e.g. 'ad-kerberos:kerberoast', 'ad-adcs:esc1', 'ad-lateral-movement:pth', 'idor', 'ssrf-cloud')." },
+        "status": {
+          "enum": ["confirmed", "candidate"],
+          "description": "THE confirmed-vs-candidate rule. `confirmed` = this transition is proven by an already-reviewer-accepted finding / accepted chain / evidenced AD attack path (cited in `evidence`) — a SOLID graph edge. `candidate` = an UNPROVEN transition the planner surfaces as a lead to hunt (cited via `candidate_for`), NEVER presented as solid. There is deliberately NO third 'assumed'/'hypothesized' status: an unproven edge is a candidate, full stop — it can never be laundered into a real edge."
+        },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "candidate_for": {
+          "type": "string",
+          "description": "for a `candidate` edge only: the routed category / class whose hunt would CONFIRM this transition (e.g. 'ad-adcs', 'idor'). It names what to run next — it is a QUEUE pointer, not proof."
+        },
+        "class": { "type": "string", "description": "the owning routed category id this edge maps to (for the next-action queue), e.g. 'ad-kerberos', 'bola-bfla'." },
+        "severity": {
+          "enum": ["critical", "high", "medium", "low", "info"],
+          "description": "the impact of taking this transition — a ranking input for path scoring, never a report cap."
+        },
+        "rationale": { "type": "string", "description": "why this edge exists / what it buys an attacker." }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the proof an edge is CONFIRMED. A `confirmed` edge MUST carry at least one non-empty source here (a reviewer-accepted finding id, an accepted chain id, or an evidenced AD attack path); a `candidate` edge carries none (it uses `candidate_for` instead). The planner never invents an evidence citation — every id must resolve to real engagement state.",
+      "properties": {
+        "finding_ids": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^RS-[0-9]{4}-[0-9]{3,}$" },
+          "description": "reviewer-ACCEPTED finding ids (RS-YYYY-NNN) from the engagement findings.json that prove this transition."
+        },
+        "chain_ids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "accepted attack-chain-discovery chain ids (chains.json) that compose into this transition."
+        },
+        "ad_paths": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ad_path" },
+          "description": "evidenced AD attack-path legs from ad_context.json (each a from/to/via) that back this transition."
+        },
+        "notes": { "type": "string", "description": "how the cited evidence establishes this edge." }
+      }
+    },
+    "ad_path": {
+      "type": "object",
+      "required": ["from", "to", "via"],
+      "additionalProperties": false,
+      "description": "one AD attack-path leg, mirroring ad_context.json attack_paths (from/to/via).",
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "via": { "type": "string" }
+      }
+    },
+    "objective": {
+      "type": "object",
+      "required": ["id", "label", "node"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "objective id, referenced by paths[].objective and next_actions[].objective." },
+        "label": { "type": "string", "description": "operator-facing objective label (e.g. 'Domain Admin', 'Billing DB crown jewel')." },
+        "node": { "type": "string", "description": "the graph node id that represents this objective's end-state." },
+        "kind": {
+          "enum": ["domain-admin", "crown-jewel-host", "data-store", "custom"],
+          "description": "the objective archetype (optional, informational)."
+        },
+        "priority": { "type": "integer", "minimum": 1, "description": "operator priority among objectives (1 = highest); a ranking input for path/next-action ordering." },
+        "rationale": { "type": "string" }
+      }
+    },
+    "path": {
+      "type": "object",
+      "required": ["objective", "edges", "rank", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "objective": { "type": "string", "description": "the objective id this path reaches." },
+        "edges": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "the ordered edge ids forming this path from a reached node to the objective node — the path's EVIDENCE CHAIN (resolve each id in `edges[]`)."
+        },
+        "rank": { "type": "integer", "minimum": 1, "description": "1 = the top path for its objective (highest confidence x impact); the operator/orchestrator works paths in ascending rank." },
+        "status": {
+          "enum": ["confirmed", "candidate"],
+          "description": "`confirmed` = EVERY edge on the path is a confirmed edge (a fully-proven, ready-to-walk path); `candidate` = the path contains >=1 candidate edge (a hypothesised route whose candidate legs must be hunted+confirmed before it is real). A path's status can never be stronger than its weakest edge."
+        },
+        "confidence": {
+          "enum": ["high", "medium", "low"],
+          "description": "aggregate confidence the path is walkable end-to-end (a ranking input)."
+        },
+        "impact": {
+          "enum": ["critical", "high", "medium", "low", "info"],
+          "description": "the impact of reaching the objective via this path (a ranking input)."
+        },
+        "score": { "type": "number", "description": "optional composite ordering score (confidence x impact); informational — `rank` is authoritative." },
+        "rationale": { "type": "string", "description": "why this path ranks here, naming its confirmed legs and any candidate legs still to prove." }
+      }
+    },
+    "next_action": {
+      "type": "object",
+      "required": ["rank", "class", "rationale"],
+      "additionalProperties": false,
+      "description": "one entry in the ordered cross-host next-action queue: which routed class to hunt next (optionally on which host) to advance toward an objective — typically to CONFIRM a candidate edge on a top-ranked path. ORDER + objective-prioritization ONLY: it names an ALREADY-ROUTED class to run sooner; it never skips a class, never lowers the floor, and never authorizes exploitation (the per-class executor + its reviewer + the approval gate own that).",
+      "properties": {
+        "rank": { "type": "integer", "minimum": 1, "description": "1 = hunt this next; the orchestrator/operator works the queue in ascending rank." },
+        "host": { "type": "string", "description": "the in-scope host to hunt on (optional; absent = the class's normal host scope)." },
+        "class": { "type": "string", "description": "the routed category id to hunt next (e.g. 'ad-adcs', 'bola-bfla', 'ssrf-cloud'); it must already be a routed class in coverage_ledger.json." },
+        "objective": { "type": "string", "description": "the objective id this action advances (optional)." },
+        "advances_edge": { "type": "string", "description": "the candidate edge id this action would CONFIRM if it lands (optional)." },
+        "depth_hint": {
+          "enum": ["floor", "standard", "deep"],
+          "description": "an OPTIONAL depth hint that can only ever ADD effort above the escalation floor (same semantics as the strategist's depth_budget tier) — it can NEVER justify stopping short of the ladder the recall gate requires."
+        },
+        "rationale": { "type": "string", "description": "why this host x class is the next best step toward the objective." }
+      }
+    }
+  }
+}
