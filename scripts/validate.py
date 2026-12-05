@@ -719,280 +719,96 @@ else:
                         f"its gap. Add '{c['id']}' to the right KIND_ROUTES kind(s) in scripts/surface.py.")
             checked["kind_routes"] = len(_route_targets)
 
+# --- shared module-selftest runner ------------------------------------------------------------------------
+# ONE implementation of the identical path-load -> exec -> stdout-suppressed .selftest() -> checked[key]=1
+# block the self-testing scripts below each repeated verbatim. Behaviour-preserving: an absent target is
+# skipped (every target ships in-repo; the inline blocks guarded is_file the same way), the module is
+# registered in sys.modules under its lint name so a module that defines dataclasses resolves, an optional
+# extra_check(module) runs AFTER a passing selftest for the few blocks with an extra invariant, and any
+# failure routes to err() with the identical "<file>.py selftest failed: <e>" message.
+def _run_module_selftest(rel_path, key, *, extra_check=None):
+    p = ROOT / rel_path
+    if not p.is_file():
+        return
+    try:
+        import importlib.util
+        import io
+        import contextlib
+        mod_name = f"rs_{key}_lint"
+        spec = importlib.util.spec_from_file_location(mod_name, p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+        with contextlib.redirect_stdout(io.StringIO()):
+            mod.selftest()
+        if extra_check is not None:
+            extra_check(mod)
+        checked[key] = 1
+    except BaseException as e:  # noqa: BLE001 — selftest asserts / may sys.exit on a bad spec
+        err(f"{p.name} selftest failed: {e}")
+
+
+def _reproduce_extra(mod):
+    # the harness threshold must mirror the scorer's race/timing flag threshold (no drift)
+    if mod.RELIABILITY_MIN != 0.8:
+        err(f"reproduce.py: RELIABILITY_MIN {mod.RELIABILITY_MIN} must mirror evidence_score's 0.8")
+
+
 # 8 — coverage.py routing/ledger self-test
-try:
-    import importlib.util
-    _cp = ROOT / "scripts" / "coverage.py"
-    _spec = importlib.util.spec_from_file_location("rs_coverage_lint", _cp)
-    _cov = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(_cov)
-    import io
-    import contextlib
-    with contextlib.redirect_stdout(io.StringIO()):
-        _cov.selftest()
-    checked["coverage"] = 1
-except BaseException as e:  # noqa: BLE001 — selftest may sys.exit on a bad map
-    err(f"coverage.py selftest failed: {e}")
+_run_module_selftest("scripts/coverage.py", "coverage")
 
 # 8b — sqli_union self-test (UNION column-count derivation must stay open-ended; Juice Shop 10-col regression)
-sqliu = ROOT / "scripts" / "sqli_union.py"
-if sqliu.is_file():
-    try:
-        import importlib.util
-        _sspec = importlib.util.spec_from_file_location("rs_sqliunion_lint", sqliu)
-        _su = importlib.util.module_from_spec(_sspec)
-        _sspec.loader.exec_module(_su)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _su.selftest()
-        checked["sqli_union"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"sqli_union.py selftest failed: {e}")
+_run_module_selftest("scripts/sqli_union.py", "sqli_union")
 
 # 8b2 — jwt_placements self-test (forged token must ride a header AND a cookie; no header-only clean)
-jwtp = ROOT / "scripts" / "jwt_placements.py"
-if jwtp.is_file():
-    try:
-        import importlib.util
-        _jspec = importlib.util.spec_from_file_location("rs_jwtplacements_lint", jwtp)
-        _jp = importlib.util.module_from_spec(_jspec)
-        sys.modules["rs_jwtplacements_lint"] = _jp  # dataclass needs its module registered
-        _jspec.loader.exec_module(_jp)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _jp.selftest()
-        checked["jwt_placements"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"jwt_placements.py selftest failed: {e}")
+_run_module_selftest("scripts/jwt_placements.py", "jwt_placements")
 
 # 8b3 — dangling_dns self-test (recon emits asset:dangling-dns so subdomain-takeover isn't skipped)
-ddp = ROOT / "scripts" / "dangling_dns.py"
-if ddp.is_file():
-    try:
-        import importlib.util
-        _ddspec = importlib.util.spec_from_file_location("rs_danglingdns_lint", ddp)
-        _dd = importlib.util.module_from_spec(_ddspec)
-        _ddspec.loader.exec_module(_dd)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _dd.selftest()
-        checked["dangling_dns"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"dangling_dns.py selftest failed: {e}")
+_run_module_selftest("scripts/dangling_dns.py", "dangling_dns")
 
 # 8c — escalation ladder self-test (empty-class escalation decisions stay deterministic)
-escp = ROOT / "scripts" / "escalation.py"
-if escp.is_file():
-    try:
-        import importlib.util
-        _espec = importlib.util.spec_from_file_location("rs_escalation_lint", escp)
-        _esc = importlib.util.module_from_spec(_espec)
-        _espec.loader.exec_module(_esc)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _esc.selftest()
-        checked["escalation"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"escalation.py selftest failed: {e}")
+_run_module_selftest("scripts/escalation.py", "escalation")
 
 # 8e — surface-coverage ledger self-test (route/validate/plan stay deterministic)
-surfp = ROOT / "scripts" / "surface.py"
-if surfp.is_file():
-    try:
-        import importlib.util
-        _sfspec = importlib.util.spec_from_file_location("rs_surface_lint", surfp)
-        _sf = importlib.util.module_from_spec(_sfspec)
-        sys.modules["rs_surface_lint"] = _sf
-        _sfspec.loader.exec_module(_sf)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _sf.selftest()
-        checked["surface"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"surface.py selftest failed: {e}")
+_run_module_selftest("scripts/surface.py", "surface")
 
 # 8f — reconverge self-test (finding->recon re-convergence fixpoint stays deterministic + terminates)
-recp = ROOT / "scripts" / "reconverge.py"
-if recp.is_file():
-    try:
-        import importlib.util
-        _rcspec = importlib.util.spec_from_file_location("rs_reconverge_lint", recp)
-        _rc = importlib.util.module_from_spec(_rcspec)
-        sys.modules["rs_reconverge_lint"] = _rc
-        _rcspec.loader.exec_module(_rc)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _rc.selftest()
-        checked["reconverge"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"reconverge.py selftest failed: {e}")
+_run_module_selftest("scripts/reconverge.py", "reconverge")
 
 # 8f3 — surface_diff self-test (recon-surface diff across runs: auth-gate flips + new-surface routing)
-sdfp = ROOT / "scripts" / "surface_diff.py"
-if sdfp.is_file():
-    try:
-        import importlib.util
-        _sdfspec = importlib.util.spec_from_file_location("rs_surface_diff_lint", sdfp)
-        _sdf = importlib.util.module_from_spec(_sdfspec)
-        sys.modules["rs_surface_diff_lint"] = _sdf
-        _sdfspec.loader.exec_module(_sdf)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _sdf.selftest()
-        checked["surface_diff"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"surface_diff.py selftest failed: {e}")
+_run_module_selftest("scripts/surface_diff.py", "surface_diff")
 
 # 8d — recall_audit self-test (the "what did we miss?" altitude stays deterministic)
-raup = ROOT / "scripts" / "recall_audit.py"
-if raup.is_file():
-    try:
-        import importlib.util
-        _rspec = importlib.util.spec_from_file_location("rs_recallaudit_lint", raup)
-        _ra = importlib.util.module_from_spec(_rspec)
-        sys.modules["rs_recallaudit_lint"] = _ra
-        _rspec.loader.exec_module(_ra)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _ra.selftest()
-        checked["recall_audit"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"recall_audit.py selftest failed: {e}")
+_run_module_selftest("scripts/recall_audit.py", "recall_audit")
 
 # 8f2 — reproduce self-test (the MEASURED per-finding reproducibility harness that PRODUCES the
 # reliability_runs/reliability_hits evidence_score consumes: hit-counting by the finding's own criterion,
 # the bounded-K + rate-limit loop, and the hard refusal to auto-repeat non-idempotent/destructive probes).
-repp = ROOT / "scripts" / "reproduce.py"
-if repp.is_file():
-    try:
-        import importlib.util
-        _rpspec = importlib.util.spec_from_file_location("rs_reproduce_lint", repp)
-        _rp = importlib.util.module_from_spec(_rpspec)
-        sys.modules["rs_reproduce_lint"] = _rp  # dataclasses need the module registered
-        _rpspec.loader.exec_module(_rp)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _rp.selftest()
-        # the harness threshold must mirror the scorer's race/timing flag threshold (no drift)
-        if _rp.RELIABILITY_MIN != 0.8:
-            err(f"reproduce.py: RELIABILITY_MIN {_rp.RELIABILITY_MIN} must mirror evidence_score's 0.8")
-        checked["reproduce"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"reproduce.py selftest failed: {e}")
+# extra_check: the harness threshold must mirror the scorer's race/timing flag threshold (no drift).
+_run_module_selftest("scripts/reproduce.py", "reproduce", extra_check=_reproduce_extra)
 
 # 8g — dedup self-test (deterministic cross-agent de-duplication: canonical key + merge selection)
-ddup = ROOT / "scripts" / "dedup.py"
-if ddup.is_file():
-    try:
-        import importlib.util
-        _dspec = importlib.util.spec_from_file_location("rs_dedup_lint", ddup)
-        _ded = importlib.util.module_from_spec(_dspec)
-        sys.modules["rs_dedup_lint"] = _ded
-        _dspec.loader.exec_module(_ded)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _ded.selftest()
-        checked["dedup"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"dedup.py selftest failed: {e}")
+_run_module_selftest("scripts/dedup.py", "dedup")
 
 # 8h — chain_validate self-test (attack-chain integrity: step->accepted finding + composite flag)
-chvp = ROOT / "scripts" / "chain_validate.py"
-if chvp.is_file():
-    try:
-        import importlib.util
-        _chspec = importlib.util.spec_from_file_location("rs_chainvalidate_lint", chvp)
-        _chv = importlib.util.module_from_spec(_chspec)
-        sys.modules["rs_chainvalidate_lint"] = _chv
-        _chspec.loader.exec_module(_chv)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _chv.selftest()
-        checked["chain_validate"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"chain_validate.py selftest failed: {e}")
+_run_module_selftest("scripts/chain_validate.py", "chain_validate")
 
 # 8i — structvalidate self-test (the shared stdlib structural validator console.py serves artifacts
 # through; keeps strict/lenient + the js-analysis drift-catch deterministic)
-svp = ROOT / "scripts" / "structvalidate.py"
-if svp.is_file():
-    try:
-        import importlib.util
-        _svspec = importlib.util.spec_from_file_location("rs_structvalidate_lint", svp)
-        _sv = importlib.util.module_from_spec(_svspec)
-        sys.modules["rs_structvalidate_lint"] = _sv
-        _svspec.loader.exec_module(_sv)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _sv.selftest()
-        checked["structvalidate"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"structvalidate.py selftest failed: {e}")
+_run_module_selftest("scripts/structvalidate.py", "structvalidate")
 
 # 8j — residuals self-test (the close-time artifact-residual reaper + reconcile + process-reap plan stay
 # deterministic: reconcile cleaned/uncleaned/flagged, collapse folding, and the reaper targeting ONLY
 # engagement-spawned pids — pure logic, no process is spawned/killed)
-resp = ROOT / "scripts" / "residuals.py"
-if resp.is_file():
-    try:
-        import importlib.util
-        _rspec = importlib.util.spec_from_file_location("rs_residuals_lint", resp)
-        _res = importlib.util.module_from_spec(_rspec)
-        sys.modules["rs_residuals_lint"] = _res
-        _rspec.loader.exec_module(_res)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _res.selftest()
-        checked["residuals"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"residuals.py selftest failed: {e}")
+_run_module_selftest("scripts/residuals.py", "residuals")
 
 # 9 — cve_prioritize self-test (KEV/EPSS/reachability/CVSS ranking logic)
-cvep = ROOT / "scripts" / "cve_prioritize.py"
-if cvep.is_file():
-    try:
-        import importlib.util
-        _cspec = importlib.util.spec_from_file_location("rs_cveprio_lint", cvep)
-        _cve = importlib.util.module_from_spec(_cspec)
-        _cspec.loader.exec_module(_cve)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _cve.selftest()
-        checked["cve_prioritize"] = 1
-    except BaseException as e:  # noqa: BLE001
-        err(f"cve_prioritize.py selftest failed: {e}")
+_run_module_selftest("scripts/cve_prioritize.py", "cve_prioritize")
 
 # 10 — recall-benchmark self-test (target specs valid + each category_map in sync with the routing map).
 # This is the benchmark's CI footprint: the recall RUN is an operator workflow (needs a live target), but
 # the harness + specs + mappings are guarded here. See benchmark/README.md.
-bench_py = ROOT / "scripts" / "benchmark.py"
-if bench_py.is_file():
-    try:
-        import importlib.util
-        _bspec = importlib.util.spec_from_file_location("rs_benchmark_lint", bench_py)
-        _bench = importlib.util.module_from_spec(_bspec)
-        _bspec.loader.exec_module(_bench)
-        import io
-        import contextlib
-        with contextlib.redirect_stdout(io.StringIO()):
-            _bench.selftest()
-        checked["benchmark"] = 1
-    except BaseException as e:  # noqa: BLE001 — selftest asserts / may sys.exit on a bad spec
-        err(f"benchmark.py selftest failed: {e}")
+_run_module_selftest("scripts/benchmark.py", "benchmark")
 
 # 11 — SKILL.md section-presence lint: every skill carries the load-bearing sections, so the
 # interview/goal/phases/safety + steps-or-orchestration spine can't silently rot out of a SKILL.md.
