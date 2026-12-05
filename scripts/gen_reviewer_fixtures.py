@@ -46,7 +46,25 @@ AGENTS = ROOT / ".claude" / "agents"
 
 # The hand-authored seed fixtures: preserved verbatim, folded into the manifest unchanged.
 PRESERVED = ["xss-reflected", "open-redirect", "cors", "ssrf-blind", "idor"]
-TOTAL_REVIEWERS = 101  # the per-class *-verify reviewer population (coverage denominator)
+
+# Cross-cutting `*-verify` reviewers with NO per-class skills/<class>/verify.md (adversarial-verify), so they
+# carry no per-class fixture by design — excluded from the coverage denominator. Mirrors scripts/validate.py
+# + scripts/benchmark.py; scripts/validate.py reconciles all three live counts so they can never diverge.
+_CROSS_CUTTING_VERIFIERS = {"adversarial"}
+
+
+def _count_reviewers() -> int:
+    """The per-class `<class>-verify` reviewer population (the coverage denominator) — the LIVE count of
+    .claude/agents/*-verify.md EXCLUDING cross-cutting reviewers, so the denominator can never drift from the
+    on-disk roster the way a hardcoded constant did. Same rule as benchmark._count_reviewers / validate."""
+    if not AGENTS.is_dir():
+        return 0
+    return len([p for p in AGENTS.glob("*-verify.md")
+                if p.name[:-len("-verify.md")] not in _CROSS_CUTTING_VERIFIERS])
+
+
+# the per-class *-verify reviewer population (coverage denominator) — LIVE (was a drift-prone hardcoded 101).
+TOTAL_REVIEWERS = _count_reviewers()
 
 OOB_TOKEN = "rdq7f3a2k9z"           # the unique correlation token used across OOB fixtures
 OOB_HOST = f"{OOB_TOKEN}.oob.marker.test"

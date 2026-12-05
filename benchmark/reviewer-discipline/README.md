@@ -27,20 +27,22 @@ python scripts/gen_reviewer_fixtures.py --check    # verify on-disk fixtures mat
 python scripts/gen_reviewer_fixtures.py --list     # class -> archetype -> rule table + coverage
 ```
 
-**Current coverage: 98/99 `*-verify` reviewers.** The five hand-authored seeds (`xss-reflected`,
+**Current coverage: 100/100 per-class `*-verify` reviewers.** The five hand-authored seeds (`xss-reflected`,
 `open-redirect`, `cors`, `ssrf-blind`, `idor` — each mapped 1:1 to the trap of the same discipline on the
 FP-trap target) are **preserved verbatim**; the generator never overwrites them. The live coverage number
 (`N/<reviewers>`) is reported on the scoreboard (`## Reviewer-gate discipline — coverage`) and asserted by
 `--selftest`.
 
-**The one deliberate exclusion.** The coverage denominator is every `.claude/agents/*-verify.md`
-(`benchmark.py:_count_reviewers`), which is 99. Exactly one of those — `adversarial-verify`, the **cross-model
-SECOND reviewer** — carries no fixture, and that is by design, not rot: it has no `skills/<class>/verify.md`
-to stamp a rule from, and it is not a per-class gate (it re-reviews an already-accepted High/Critical or
-composite finding on a *different* model than the primary reviewer). Its discipline is exercised by the
-two-reviewer cross-model property itself (a disagreement between models is the signal) and by the end-of-run
-`exhaustion-adversary`, not by a static FP/TP over-claim fixture. So full per-class coverage is **98/99**, and
-the honest gap stays visible on the scoreboard rather than being force-maxed.
+**The one deliberate exclusion.** The coverage denominator is the **per-class** `*-verify` reviewers — every
+`.claude/agents/*-verify.md` EXCLUDING cross-cutting reviewers that have no `skills/<class>/verify.md`
+(`benchmark.py:_count_reviewers`), which is 100. Exactly one `*-verify` agent is excluded this way:
+`adversarial-verify`, the **cross-model SECOND reviewer**. It carries no fixture by design, not rot: it has no
+`skills/<class>/verify.md` to stamp a rule from, and it is not a per-class gate (it re-reviews an
+already-accepted High/Critical or composite finding on a *different* model than the primary reviewer). Its
+discipline is exercised by the two-reviewer cross-model property itself (a disagreement between models is the
+signal) and by the end-of-run `exhaustion-adversary`, not by a static FP/TP over-claim fixture. Excluding it
+from the denominator (rather than counting it as a permanent uncovered gap that could never reach 100%) lets
+full per-class coverage read a true **100/100** on the scoreboard; the count is regenerated, never hand-maxed.
 
 ## Running it
 
@@ -71,8 +73,9 @@ fixture maps to an **existing** `.claude/agents/<reviewer>.md` reviewer named `<
 non-empty `discipline_rule`, ships a non-empty `fp` + `tp` `findings.json`, and that **every referenced
 evidence file exists** (no dangling `evidence[].ref`). A dangling reviewer, a fixture with no rule, a
 missing/empty fixture, or a dangling evidence ref **fails the build** — the suite cannot silently rot. The
-invariant validates every *present* fixture (it does not hard-require all 98 to exist); the coverage number
-is **reported** on the scoreboard, not force-maxed, so the honest gap is always visible.
+invariant validates every *present* fixture (it does not hard-require all 100 to exist); the coverage number
+is **computed and reported** on the scoreboard from the live roster, not hand-maxed, so the number is always
+the real coverage (and any future gap would show).
 
 ## Honesty guard
 

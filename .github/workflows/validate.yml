@@ -66,12 +66,14 @@ jobs:
           redstrike --no-banner --no-color init "CI Test" --authorized-by "ci / auth-ref" \
             --domain '*.ci.test' --i-confirm-authorization
           redstrike --no-banner --no-color run "ci-test-$(date -u +%F)" --dry-run
-      - name: Framework validate + scripts/tests unit suite (stdlib; cross-platform)
-        # validate.py + the scripts/tests/* suite are stdlib-only, so exercise them across the same
-        # os × python matrix as the CLI (the `validate` job above runs them on ubuntu/3.11 only).
+      - name: Framework validate + completion-gate + scripts/tests unit suite (stdlib; cross-platform)
+        # validate.py, the _contract/tests/* completion-gate suite, and the scripts/tests/* suite are all
+        # stdlib-only, so exercise them across the same os × python matrix as the CLI (the `validate` job
+        # above runs them on ubuntu/3.11 only). The _contract/tests/* files exercise the 3200-line
+        # verify_completion.py gate logic — without them here that gate was NEVER run on py3.10 or py3.12.
         run: |
           python scripts/validate.py
-          for t in scripts/tests/test_*.py; do echo "· $t"; python "$t" || exit 1; done
+          for t in skills/_contract/tests/test_*.py scripts/tests/test_*.py; do echo "· $t"; python "$t" || exit 1; done
 
   console:
     # Type + lint gate for the web console (TypeScript/Next.js).

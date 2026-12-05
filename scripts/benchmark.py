@@ -80,6 +80,12 @@ RD_DIR = BENCH / "reviewer-discipline"          # the per-class reviewer-gate di
 AGENTS = ROOT / ".claude" / "agents"            # where the <class>-verify reviewer definitions live
 MAP_PATH = ROOT / "skills" / "_contract" / "routing-map.json"
 
+# Cross-cutting `*-verify` reviewers that span MANY classes and have NO per-class skills/<class>/verify.md —
+# so they carry no per-class discipline fixture BY DESIGN and must be excluded from the coverage denominator
+# (keeping it in would cap coverage at N/(N+1), never reaching 100%). Mirrors scripts/validate.py's
+# _CROSS_CUTTING_VERIFIERS; scripts/validate.py reconciles this count against validate + gen_reviewer_fixtures.
+_CROSS_CUTTING_VERIFIERS = {"adversarial"}
+
 
 def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -962,8 +968,14 @@ def _rate_ci(successes, n):
 
 
 def _count_reviewers() -> int:
-    """The per-class `<class>-verify` reviewer population (the reviewer-discipline coverage denominator)."""
-    return len(list(AGENTS.glob("*-verify.md"))) if AGENTS.is_dir() else 0
+    """The per-class `<class>-verify` reviewer population (the reviewer-discipline coverage denominator) —
+    the `*-verify.md` agents EXCLUDING cross-cutting reviewers (e.g. adversarial-verify) that have no
+    per-class `skills/<class>/verify.md` and so carry no fixture by design. Excluding them lets full
+    per-class coverage read a true 100% instead of being capped at N/(N+1)."""
+    if not AGENTS.is_dir():
+        return 0
+    return len([p for p in AGENTS.glob("*-verify.md")
+                if p.name[:-len("-verify.md")] not in _CROSS_CUTTING_VERIFIERS])
 
 
 def rd_coverage(manifest: dict = None) -> dict:

@@ -122,6 +122,10 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · findings accepted.
   artifact-load primitive there; this agent owns the SERVING-PLANE exposure that makes the load reachable.
 - **Model-download / artifact-fetch SSRF** (TorchServe `?url=`, a registry artifact URI) is `ssrf-*`'s class —
   note the fetch sink; the SSRF confirmation is handed off.
+- **The underlying Kubernetes layer is `k8s-attacks`'s class.** Where the serving plane runs on Kubernetes
+  (KubeRay, a model-serving operator, a serving pod's mounted service-account token / RBAC / kubelet / API
+  server), the cluster-substrate RBAC/kubelet/API-server layer under it routes to `k8s-attacks` — this agent
+  owns the ML-serving APPLICATION exposure, not the cluster it runs on.
 - **Path-traversal/LFI** (MLflow artifact path, Gradio `/file=`, Ollama manifest) is a real file-read primitive;
   prove the version-match + the route reachability, do NOT traverse to a secret file (that is exploitation).
 

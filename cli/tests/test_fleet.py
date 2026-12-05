@@ -351,5 +351,34 @@ class TestPreauthBoundary(unittest.TestCase):
             self.assertEqual(fleet.scope_in_scope_hosts(eng), ["app.example.com"])
 
 
+class TestLoopReasonSingleSource(unittest.TestCase):
+    """The fleet's stop-reason constants/sets are SINGLE-SOURCED from runloop (no duplicated literals that a
+    rename could silently desync). This locks the alias relation so a future divergence fails the suite."""
+
+    def test_fleet_reason_constants_alias_runloop(self):
+        from redstrike_cli import runloop
+        self.assertEqual(fleet.LR_MAX_INVOCATIONS, runloop.MAX_INVOCATIONS)
+        self.assertEqual(fleet.LR_WALL_CLOCK, runloop.WALL_CLOCK)
+        self.assertEqual(fleet.LR_BLOCKED_ON_TRANSPORT, runloop.BLOCKED_ON_TRANSPORT)
+
+    def test_fleet_reason_sets_are_runloop_sets(self):
+        from redstrike_cli import runloop
+        self.assertIs(fleet._CEILING_PARTIAL_REASONS, runloop.CEILING_PARTIAL_REASONS)
+        self.assertIs(fleet._COOLOFF_REASONS, runloop.COOLOFF_REASONS)
+
+    def test_fleet_reasons_subset_of_canonical_enum(self):
+        from redstrike_cli import runloop
+        fleet_reasons = (set(fleet._CEILING_PARTIAL_REASONS) | set(fleet._COOLOFF_REASONS)
+                         | {fleet.LR_MAX_INVOCATIONS, fleet.LR_WALL_CLOCK, fleet.LR_BLOCKED_ON_TRANSPORT})
+        self.assertTrue(fleet_reasons <= set(runloop.LOOP_REASONS),
+                        f"fleet reasons {sorted(fleet_reasons - set(runloop.LOOP_REASONS))} not in LOOP_REASONS")
+
+    def test_cooloff_constants_single_sourced(self):
+        from redstrike_cli import runloop
+        self.assertEqual(fleet.RESUME_COOLOFF_BASE_SECONDS, runloop.RESUME_COOLOFF_BASE_SECONDS)
+        self.assertEqual(fleet.RESUME_COOLOFF_CAP_SECONDS, runloop.RESUME_COOLOFF_CAP_SECONDS)
+        self.assertEqual(fleet.BUDGET_FLOOR, runloop.BUDGET_FLOOR)
+
+
 if __name__ == "__main__":
     unittest.main()
