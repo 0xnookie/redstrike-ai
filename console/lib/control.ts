@@ -235,6 +235,17 @@ export const stopRun = (token: string, id: string) =>
 export const deleteEngagement = (token: string, id: string) =>
   request<CliResult>(`/api/engagements/${encodeURIComponent(id)}/delete`, token, { method: "POST", body: "{}" });
 
+// Mid-run operator STEERING: append a free-text directive to the engagement's steering inbox. The
+// autonomous loop folds it at the NEXT leg boundary (no stop/relaunch) as ORDER + context for the
+// strategist re-rank — it can NEVER skip a class, lower the recall floor, or pre-approve a gated
+// exploit (the runloop enforces that; approvals stay the sole gate). Mirrors `redstrike steer`.
+export type SteerKind = "focus" | "deprioritize" | "note" | "enablement" | "scope-fact";
+export interface SteerBody { text: string; kind?: SteerKind; }
+export const steer = (token: string, id: string, body: SteerBody) =>
+  request<CliResult & { kind?: string }>(
+    `/api/engagements/${encodeURIComponent(id)}/steer`, token,
+    { method: "POST", body: JSON.stringify(body) });
+
 /* ---- fleet (run K engagements concurrently under one global budget + egress governor) ---- */
 export interface FleetTargetView {
   id: string;

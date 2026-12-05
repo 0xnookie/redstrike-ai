@@ -14,6 +14,7 @@ import type { Diagnostics } from "@/lib/types";
 import { Panel, PanelHeader, PanelBody, Kpi, ViewHead, LivePill, SeverityBadge, Pill } from "@/components/ui/primitives";
 import { AreaLine, Donut, Legend, Progress } from "@/components/ui/charts";
 import { CyberFeed } from "@/components/dashboard/CyberFeed";
+import { ReliabilityPanel } from "@/components/dashboard/ReliabilityPanel";
 
 export default function DashboardPage() {
   const { activeEngagement, activeId, findings, chains, assets, activity, cveFeed, cveLive, openFinding, freshFindingIds } = useConsole();
@@ -158,6 +159,11 @@ export default function DashboardPage() {
           </button>
         </div>
       )}
+
+      {/* Reliability / diagnostics drill-down — the rich per-run record (tool failures, exceptions,
+          per-host transport, toolchain health, run history, and the structured stop-reason), beyond
+          the one-line banner above. Renders nothing until diagnostics are served. */}
+      <ReliabilityPanel diagnostics={diagnostics} engagementId={activeId} />
 
       {/* KPI tiles */}
       <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5">

@@ -373,5 +373,98 @@ class TestDiagnosticsServing(unittest.TestCase):
             self.assertFalse(entry["has"]["diagnostics.json"])
 
 
+# --------------------------------------------------------------------------- #
+# Wave 3 last-mile: terminal deliverables + retest/remediation-delta + error.log
+# are served/aggregated, all resolved INSIDE the engagement dir (no traversal).
+# --------------------------------------------------------------------------- #
+class TestDeliverables(unittest.TestCase):
+    def test_deliverables_manifest_reports_present_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "report" / "package").mkdir(parents=True)
+            (eng / "report" / "package" / "report.pdf").write_bytes(b"%PDF-1.7\n")
+            (eng / "report" / "exports").mkdir(parents=True)
+            (eng / "report" / "exports" / "findings.sarif").write_text("{}", encoding="utf-8")
+            (eng / "report" / "exports" / "junit.xml").write_text("<testsuites/>", encoding="utf-8")
+            # issues.json deliberately absent -> reported absent
+            man = c.deliverables_manifest(eng)
+            self.assertTrue(man["pdf"])
+            self.assertTrue(man["sarif"])
+            self.assertTrue(man["junit"])
+            self.assertFalse(man["issues"])
+            self.assertFalse(man["retest_rollup"])
+            # the served sub-paths are stable so the frontend builds /e/<id>/<path>
+            self.assertEqual(man["paths"]["pdf"], "report/package/report.pdf")
+            self.assertEqual(man["paths"]["issues"], "report/exports/issues.json")
+
+    def test_deliverables_manifest_all_absent(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "scope.yaml").write_text("x", encoding="utf-8")
+            man = c.deliverables_manifest(eng)
+            self.assertFalse(any(man[k] for k in ("pdf", "sarif", "junit", "issues", "retest_rollup", "scan_diff")))
+
+    def test_deliverable_path_resolves_and_contains(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "report" / "package").mkdir(parents=True)
+            pdf = eng / "report" / "package" / "report.pdf"
+            pdf.write_bytes(b"%PDF-1.7\n")
+            hit = c._deliverable_path(eng, ["report/package/report.pdf"])
+            self.assertEqual(hit, pdf.resolve())
+
+    def test_contained_file_refuses_traversal(self):
+        with tempfile.TemporaryDirectory() as d:
+            parent = pathlib.Path(d)
+            eng = parent / "eng"
+            eng.mkdir()
+            # a secret OUTSIDE the engagement must never resolve
+            (parent / "secret.txt").write_text("top secret", encoding="utf-8")
+            self.assertIsNone(c._contained_file(eng, "../secret.txt"))
+            self.assertIsNone(c._contained_file(eng, "runtime/error.log"))  # absent -> None
+            # a real in-engagement file resolves
+            (eng / "runtime").mkdir()
+            (eng / "runtime" / "error.log").write_text("[ts] outcome=degraded-empty", encoding="utf-8")
+            self.assertIsNotNone(c._contained_file(eng, "runtime/error.log"))
+
+    def test_deliverables_in_served_map(self):
+        # the download routes the report view links are declared in the served deliverable map
+        for key in ("report/package/report.pdf", "report/exports/findings.sarif",
+                    "report/exports/junit.xml", "report/exports/issues.json"):
+            self.assertIn(key, c._DELIVERABLES)
+
+
+class TestRetestReport(unittest.TestCase):
+    def test_retest_report_aggregates_verdicts_rollup_scandiff(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "retest").mkdir()
+            mk(eng / "retest" / "RS-2026-001.verdict.json",
+               {"finding_id": "RS-2026-001", "status": "still-open-fresh-evidence", "class": "idor"})
+            mk(eng / "retest" / "RS-2026-002.verdict.json",
+               {"finding_id": "RS-2026-002", "status": "fixed", "class": "xss-reflected"})
+            (eng / "report" / "exports").mkdir(parents=True)
+            mk(eng / "report" / "exports" / "retest_rollup.json",
+               {"overdue": [{"finding_id": "RS-2026-003", "due": "2025-12-31"}], "delta": {"net_delta": -1}})
+            mk(eng / "report" / "scan_diff.json",
+               {"summary": {"new": 0, "fixed": 1, "unchanged": 1, "net_delta": -1}})
+            rep = c.retest_report(eng)
+            self.assertEqual({v["finding_id"] for v in rep["verdicts"]}, {"RS-2026-001", "RS-2026-002"})
+            self.assertEqual(rep["status_counts"]["still-open-fresh-evidence"], 1)
+            self.assertEqual(rep["status_counts"]["fixed"], 1)
+            self.assertEqual(len(rep["rollup"]["overdue"]), 1)
+            self.assertEqual(rep["scan_diff_summary"]["fixed"], 1)
+
+    def test_retest_report_empty_without_artifacts(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "scope.yaml").write_text("x", encoding="utf-8")
+            rep = c.retest_report(eng)
+            self.assertEqual(rep["verdicts"], [])
+            self.assertEqual(rep["status_counts"], {})
+            self.assertIsNone(rep["rollup"])
+            self.assertIsNone(rep["scan_diff_summary"])
+
+
 if __name__ == "__main__":
     unittest.main()

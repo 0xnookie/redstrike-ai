@@ -1,20 +1,39 @@
 "use client";
 
-import { useMemo } from "react";
-import { Printer, FileDown, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Printer, FileDown, ShieldCheck, FileText, FileCode, Ticket, Download, RotateCcw } from "lucide-react";
 import { useConsole } from "@/lib/store";
 import { useToast } from "@/components/ui/Toast";
 import { reportable, severityCounts, maxCvss } from "@/lib/stats";
 import { SEVERITY, SEVERITY_ORDER, sevMeta, feasMeta } from "@/lib/theme";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { cvssScore, cvssRating } from "@/lib/cvss";
-import { fmtDate, verdictOf } from "@/lib/format";
-import type { Finding } from "@/lib/types";
+import { fmtDate, verdictOf, cx } from "@/lib/format";
+import type { Finding, Deliverables, RetestReport, RetestVerdict } from "@/lib/types";
+import { fetchDeliverables, fetchRetest } from "@/lib/data";
 import { Card, PageHeader, Pill, SeverityBadge } from "@/components/ui/primitives";
 import { RichText } from "@/components/ui/RichText";
 export default function ReportPage() {
-  const { activeEngagement: eng, findings, chains, openFinding } = useConsole();
+  const { activeEngagement: eng, activeId, findings, chains, openFinding } = useConsole();
   const toast = useToast();
+
+  // Terminal deliverables (PDF + SARIF/JUnit/issues) + the retest/remediation-delta loop, served by
+  // scripts/console.py for this engagement. Both are component-local (not in the shared store): fetch
+  // them for the active engagement. Absent (read-only data-source load, or not produced yet) ⇒ the
+  // download block + retest panel simply stay hidden.
+  const [deliverables, setDeliverables] = useState<Deliverables | undefined>(undefined);
+  const [retest, setRetest] = useState<RetestReport | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    setDeliverables(undefined);
+    setRetest(undefined);
+    fetchDeliverables(activeId).then((d) => { if (live) setDeliverables(d); });
+    fetchRetest(activeId).then((r) => { if (live) setRetest(r); });
+    return () => { live = false; };
+  }, [activeId]);
+  const dlUrl = (sub?: string) => (sub ? `/e/${activeId}/${sub}` : "#");
+  const hasExports = !!deliverables && (deliverables.pdf || deliverables.sarif || deliverables.junit || deliverables.issues);
+  const hasRetest = !!retest && (retest.verdicts.length > 0 || !!retest.scan_diff_summary || (retest.rollup?.overdue?.length ?? 0) > 0);
 
   const rep = reportable(findings);
   const counts = severityCounts(rep);
@@ -53,12 +72,46 @@ export default function ReportPage() {
             <button onClick={exportJson} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-card px-3 text-sm font-medium transition hover:border-brand/40">
               <FileDown size={15} /> Export JSON
             </button>
-            <button onClick={() => window.print()} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-medium text-brand-fg transition hover:brightness-110">
-              <Printer size={15} /> Print / PDF
-            </button>
+            {/* When the real client-grade PDF exists, the primary control DOWNLOADS it — never a
+                browser print (which would hand over the wrong artifact). Only when no PDF has been
+                rendered does it fall back to the browser's Print/PDF. */}
+            {deliverables?.pdf ? (
+              <a
+                href={dlUrl(deliverables.paths.pdf)}
+                download
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-medium text-brand-fg transition hover:brightness-110"
+              >
+                <FileText size={15} /> Download report PDF
+              </a>
+            ) : (
+              <button onClick={() => window.print()} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-medium text-brand-fg transition hover:brightness-110">
+                <Printer size={15} /> Print / PDF
+              </button>
+            )}
           </>
         }
       />
+
+      {/* Deliverables — the actual client-grade PDF + the machine-interchange exports the pipeline
+          produced, for download (not a browser print). Hidden until console.py serves them. */}
+      {hasExports && (
+        <Card className="mb-3 p-5">
+          <h2 className="text-sm font-semibold">Deliverables</h2>
+          <p className="mt-1 text-xs text-muted">
+            Download the client-grade report and the machine-interchange exports the reporting pipeline produced.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {deliverables!.pdf && <DownloadLink href={dlUrl(deliverables!.paths.pdf)} icon={<FileText size={14} />} label="Report PDF" primary />}
+            {deliverables!.sarif && <DownloadLink href={dlUrl(deliverables!.paths.sarif)} icon={<FileCode size={14} />} label="SARIF 2.1.0" />}
+            {deliverables!.junit && <DownloadLink href={dlUrl(deliverables!.paths.junit)} icon={<FileCode size={14} />} label="JUnit XML" />}
+            {deliverables!.issues && <DownloadLink href={dlUrl(deliverables!.paths.issues)} icon={<Ticket size={14} />} label="Issues (tracker)" />}
+          </div>
+        </Card>
+      )}
+
+      {/* Retest / remediation delta — new/fixed/unchanged since the last assessment + overdue
+          remediations + per-finding re-proof verdicts. Hidden until a retest/baseline exists. */}
+      {hasRetest && <RetestPanel retest={retest!} onOpen={(id) => { const f = findings.find((x) => x.id === id); if (f) openFinding(f); }} />}
 
       {/* executive summary */}
       <Card className="mb-3 p-5">
@@ -199,6 +252,115 @@ function Meta({ label, value }: { label: string; value: string }) {
     <div className="flex gap-2">
       <span className="w-28 shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted">{label}</span>
       <span className="flex-1">{value}</span>
+    </div>
+  );
+}
+
+/* a styled download anchor (native `download` so the browser saves the served file, not print) */
+function DownloadLink({ href, icon, label, primary = false }: { href: string; icon: React.ReactNode; label: string; primary?: boolean }) {
+  return (
+    <a
+      href={href}
+      download
+      className={cx(
+        "inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition",
+        primary
+          ? "bg-brand text-brand-fg hover:brightness-110"
+          : "border border-line bg-card hover:border-brand/40",
+      )}
+    >
+      {icon} {label}
+      <Download size={13} className={cx("ml-0.5", primary ? "opacity-80" : "text-muted")} />
+    </a>
+  );
+}
+
+/* --- Retest / remediation-delta panel (W3.4) ------------------------------------------------ */
+const RETEST_META: Record<string, { label: string; color: string }> = {
+  "still-open-fresh-evidence": { label: "Still open", color: "#f87171" },
+  "fixed": { label: "Fixed", color: "#34d399" },
+  "changed": { label: "Severity changed", color: "#fbbf24" },
+  "needs-engine": { label: "Deferred (no engine)", color: "#94a3b8" },
+};
+const retestMeta = (s: string) => RETEST_META[s] ?? { label: s, color: "#94a3b8" };
+
+function RetestPanel({ retest, onOpen }: { retest: RetestReport; onOpen: (findingId: string) => void }) {
+  const sd = retest.scan_diff_summary;
+  const overdue = retest.rollup?.overdue ?? [];
+  const delta: { label: string; value: number; color?: string }[] = sd
+    ? [
+        { label: "New", value: sd.new ?? 0, color: "#f87171" },
+        { label: "Fixed", value: sd.fixed ?? 0, color: "#34d399" },
+        { label: "Unchanged", value: sd.unchanged ?? 0 },
+        { label: "Severity changed", value: sd.severity_changed ?? 0, color: "#fbbf24" },
+      ]
+    : [];
+  return (
+    <Card className="mb-3 p-5">
+      <div className="flex items-center gap-2">
+        <RotateCcw size={15} className="text-brand" />
+        <h2 className="text-sm font-semibold">Retest / remediation delta</h2>
+      </div>
+      <p className="mt-1 text-xs text-muted">
+        Changes since the last assessment, overdue remediations, and the fresh re-proof verdict for each re-tested finding.
+      </p>
+
+      {/* scan-diff delta since the baseline */}
+      {sd && (
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+          {delta.map((d) => (
+            <div key={d.label} className="rounded-lg border border-line bg-card2 p-2 text-center">
+              <div className="text-lg font-semibold tabular-nums" style={d.color ? { color: d.color } : undefined}>{d.value}</div>
+              <div className="text-[10px] uppercase tracking-wide text-muted">{d.label}</div>
+            </div>
+          ))}
+          <div className="rounded-lg border border-line bg-card2 p-2 text-center">
+            <div className="text-lg font-semibold tabular-nums">{(sd.net_delta ?? 0) > 0 ? `+${sd.net_delta}` : sd.net_delta ?? 0}</div>
+            <div className="text-[10px] uppercase tracking-wide text-muted">Net delta</div>
+          </div>
+        </div>
+      )}
+
+      {/* overdue remediations (past-due, not yet closed) */}
+      {overdue.length > 0 && (
+        <div className="mt-4">
+          <h3 className="text-xs font-semibold text-amber-400">Overdue remediations ({overdue.length})</h3>
+          <ul className="mt-2 space-y-1">
+            {overdue.map((o) => (
+              <li key={o.finding_id} className="flex items-center gap-2 text-sm">
+                {o.severity && <SeverityBadge severity={o.severity as Finding["severity"]} dot={false} />}
+                <button onClick={() => onOpen(o.finding_id)} className="font-mono text-[11px] text-fg hover:text-brand">{o.finding_id}</button>
+                <span className="text-xs text-muted">due {o.due}{o.status ? ` · ${o.status}` : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* per-finding re-proof verdicts */}
+      {retest.verdicts.length > 0 && (
+        <div className="mt-4">
+          <h3 className="text-xs font-semibold">Re-proof verdicts ({retest.verdicts.length})</h3>
+          <div className="mt-2 divide-y divide-line rounded-lg border border-line">
+            {retest.verdicts.map((v) => <RetestRow key={v.finding_id} v={v} onOpen={onOpen} />)}
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function RetestRow({ v, onOpen }: { v: RetestVerdict; onOpen: (id: string) => void }) {
+  const m = retestMeta(v.status);
+  const title = v.baseline?.title || v.finding_id;
+  return (
+    <div className="flex flex-wrap items-center gap-2 p-3 text-sm">
+      <Pill label={m.label} color={m.color} dot />
+      <button onClick={() => onOpen(v.finding_id)} className="font-medium hover:text-brand">{title}</button>
+      <span className="font-mono text-[11px] text-muted">{v.finding_id}</span>
+      {v.class && <span className="font-mono text-[11px] text-faint">{v.class}</span>}
+      {v.retest?.capability_only && <span className="text-[11px] text-amber-400">capability-only</span>}
+      {v.baseline?.severity && <span className="ml-auto text-[11px] text-muted">baseline {v.baseline.severity}{v.retest?.fresh_severity && v.retest.fresh_severity !== v.baseline.severity ? ` → now ${v.retest.fresh_severity}` : ""}</span>}
     </div>
   );
 }

@@ -782,6 +782,101 @@ def manifest_entries(target: Path) -> list:
     return entries
 
 
+# --- terminal DELIVERABLES + retest/diagnostics drill-down (Wave 3 last-mile) ----------------
+# The read-only viewer served only the JSON artifacts; the operator could not download the actual
+# client-grade PDF or the machine-interchange exports, see the retest/remediation-delta loop, or read
+# the human reliability log. These routes serve those terminal deliverables for download + aggregate
+# the retest/diagnostics artifacts for the console's new panels. Every file is resolved INSIDE the
+# engagement dir with a containment check (no path traversal) — the same discipline the js/ route uses.
+#
+# canonical served sub-path -> (candidate rel paths within the engagement, Content-Type). Served RAW
+# (no _contract schema) under /e/<id>/<served-path>. The report dir sits at the engagement root
+# (reporting SKILL §Outputs), so the canonical relative path is authoritative.
+_DELIVERABLES = {
+    "report/package/report.pdf":         (["report/package/report.pdf"], "application/pdf"),
+    "report/exports/findings.sarif":     (["report/exports/findings.sarif"], "application/json"),
+    "report/exports/junit.xml":          (["report/exports/junit.xml"], "application/xml; charset=utf-8"),
+    "report/exports/issues.json":        (["report/exports/issues.json"], "application/json"),
+    "report/exports/retest_rollup.json": (["report/exports/retest_rollup.json"], "application/json"),
+    "report/scan_diff.json":             (["report/scan_diff.json"], "application/json"),
+}
+
+
+def _contained_file(engagement: Path, rel: str):
+    """Resolve `rel` INSIDE the engagement dir and return the Path only when it is a real file that does
+    not escape the engagement (a `..` / symlink traversal resolves outside and is refused). Mirrors the
+    js/ route's strict containment check. None on any miss — nothing is ever served from outside."""
+    base = engagement.resolve()
+    try:
+        tgt = (engagement / rel).resolve()
+    except OSError:
+        return None
+    if tgt.is_file() and (tgt == base or base in tgt.parents):
+        return tgt
+    return None
+
+
+def _deliverable_path(engagement: Path, candidates):
+    """The first existing, in-engagement deliverable among `candidates` (relative paths), or None."""
+    for rel in candidates:
+        hit = _contained_file(engagement, rel)
+        if hit:
+            return hit
+    return None
+
+
+def deliverables_manifest(engagement: Path) -> dict:
+    """Which terminal DELIVERABLE files exist for this engagement, so the console's Report view offers a
+    download only for the artifacts actually present: the client-grade PDF (render_report.py) + the
+    SARIF / JUnit / issues exports (export_formats.py) + the optional retest-rollup / scan-diff. `paths`
+    gives the served sub-path for each key so the frontend builds `/e/<id>/<path>` with no guessing."""
+    def present(key):
+        cands = _DELIVERABLES[key][0]
+        return bool(_deliverable_path(engagement, cands))
+    return {
+        "pdf": present("report/package/report.pdf"),
+        "sarif": present("report/exports/findings.sarif"),
+        "junit": present("report/exports/junit.xml"),
+        "issues": present("report/exports/issues.json"),
+        "retest_rollup": present("report/exports/retest_rollup.json"),
+        "scan_diff": present("report/scan_diff.json"),
+        "paths": {
+            "pdf": "report/package/report.pdf",
+            "sarif": "report/exports/findings.sarif",
+            "junit": "report/exports/junit.xml",
+            "issues": "report/exports/issues.json",
+            "retest_rollup": "report/exports/retest_rollup.json",
+            "scan_diff": "report/scan_diff.json",
+        },
+    }
+
+
+def retest_report(engagement: Path) -> dict:
+    """Aggregate the retest / remediation-delta artifacts for the console's Retest panel, read-only:
+    every per-finding retest verdict (`retest/<id>.verdict.json`, written by `redstrike retest`), the
+    overdue-SLA rollup (`report/exports/retest_rollup.json`), and the scan-diff summary
+    (`report/scan_diff.json`). A missing artifact simply yields an empty section; never raises."""
+    verdicts = []
+    rt = engagement / "retest"
+    if rt.is_dir():
+        for p in sorted(rt.glob("*.verdict.json")):
+            d = _read_json(p)
+            if isinstance(d, dict):
+                verdicts.append(d)
+    status_counts: dict = {}
+    for v in verdicts:
+        st = str(v.get("status") or "unknown")
+        status_counts[st] = status_counts.get(st, 0) + 1
+    rollup = _read_json(_deliverable_path(engagement, ["report/exports/retest_rollup.json"]))
+    scan_diff = _read_json(_deliverable_path(engagement, ["report/scan_diff.json"]))
+    return {
+        "verdicts": verdicts,
+        "status_counts": status_counts,
+        "rollup": rollup if isinstance(rollup, dict) else None,
+        "scan_diff_summary": (scan_diff.get("summary") if isinstance(scan_diff, dict) else None),
+    }
+
+
 def make_handler(target: Path):
     def resolve(clean: str):
         """Return ('json', bytes) | ('file', Path) | None for a dynamic route."""
@@ -828,6 +923,22 @@ def make_handler(target: Path):
                     # report envelope so its top-level shape matches a real consolidated report.
                     raw = _computed_envelope(eng, findings)
                 return ("json", _json_bytes(_validate("findings_consolidated.json", raw)))
+            # Wave 3 last-mile: computed manifests + raw deliverable / retest / error-log files, all
+            # resolved INSIDE the engagement dir (containment-checked, no traversal).
+            if name == "deliverables.json":
+                return ("json", _json_bytes(deliverables_manifest(eng)))
+            if name == "retest.json":
+                return ("json", _json_bytes(retest_report(eng)))
+            if name in _DELIVERABLES:
+                cands, ctype = _DELIVERABLES[name]
+                hit = _deliverable_path(eng, cands)
+                return ("file", hit, ctype) if hit else None
+            if name == "runtime/error.log":
+                hit = _contained_file(eng, "runtime/error.log")
+                return ("file", hit, "text/plain; charset=utf-8") if hit else None
+            if name.startswith("retest/") and name.endswith(".verdict.json"):
+                hit = _contained_file(eng, name)
+                return ("file", hit, "application/json") if hit else None
             # every other canonical artifact: load + validate + serve JSON (was raw file). An
             # artifact with no _contract schema, or one that won't parse as JSON, falls back to the
             # raw file so nothing is ever hidden by validation.
