@@ -2585,5 +2585,163 @@ class TestSeverityBasisValidate(unittest.TestCase):
             {"severity_basis": "demonstrated-vs-potential", "potential_severity": "high"}), [])
 
 
+# --------------------------------------------------------------------------- #
+# Wave-0 trust fixes: exec-provenance arms at CLOSE (W0.1), the recorded
+# evidence-score KILL floor is enforced (W0.2), and reviewer-independence no
+# longer fails OPEN silently on an unresolved roster (W0.4).
+# --------------------------------------------------------------------------- #
+class TestWave0ExecProvenanceArmsAtClose(unittest.TestCase):
+    """W0.1: _execution_provenance_check arms on `_gates_armed` (report present OR findings + a terminal
+    run), not the narrow `_report_present`. The corrected behavior: a hunt that writes findings.json and
+    CONCLUDES without ever producing a report can no longer route around the ONE gate built to catch a
+    fabricated dynamic artifact. (Before: that case left `_report_present` False, so the gate only warned.)"""
+
+    def _dyn_finding(self):
+        # a confirmed High finding resting on a DYNAMIC request_response with NO receipt_id (never minted
+        # through the stamping path) — the exact fabricated-wire-send case the gate must catch at close.
+        return {"id": "RS-2026-010", "severity": "high", "confidence": "confirmed",
+                "evidence": [{"type": "request_response", "ref": "findings/evidence/x.txt"}],
+                "review": {"verdict": "accepted", "reviewer": "xss-reflected-verify"}}
+
+    def test_warns_before_close_but_hard_at_close_without_a_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            findings = [self._dyn_finding()]
+            # mid-hunt: no report, no terminal run -> not armed -> WARN only.
+            hard, warns = vc._execution_provenance_check(eng, findings)
+            self.assertEqual(hard, [], "must not HARD-fail mid-hunt")
+            self.assertTrue(warns, "must warn mid-hunt")
+            # at close via the findings + terminal-run arm, with NO report file written. This is the W0.1
+            # change: `_report_present` is STILL False here, so the old arming stayed a warning; the gate
+            # must now bite.
+            _write_diag(eng, _diag_doc(outcome="produced-findings", findings_count=1))
+            self.assertFalse(vc._report_present(eng))           # no report file exists
+            self.assertTrue(vc._gates_armed(eng, findings))     # yet armed at close
+            hard2, _ = vc._execution_provenance_check(eng, findings)
+            self.assertTrue(hard2, "W0.1: a fabricated dynamic artifact must HARD-fail at close, report or not")
+            self.assertIn("RS-2026-010", " ".join(hard2))
+
+
+class TestWave0EvidenceScoreFloor(unittest.TestCase):
+    """W0.2: the measured evidence_score KILL floor (scripts/evidence_score.py: score<55 = KILL 'cannot be
+    accepted') is now READ + enforced at close. An `accepted` finding whose OWN recorded decision is kill
+    (or score below the band) HARD-fails; a High/Critical accept with the block ABSENT warns (can't measure);
+    a non-accept is exempt (the floor forbids an ACCEPT, not a report-as-blocked/rejected)."""
+
+    def _arm_report(self, eng):
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme-2026", "findings": []}), encoding="utf-8")
+
+    def test_recorded_kill_decision_hard_fails_at_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm_report(eng)
+            f = {"id": "RS-2026-020", "severity": "high",
+                 "evidence_score": {"score": 40, "decision": "kill"},
+                 "review": {"verdict": "accepted", "reviewer": "xss-reflected-verify"}}
+            hard, _ = vc._evidence_score_floor_check(eng, [f])
+            self.assertTrue(hard, "an accept contradicting its own recorded KILL decision must hard-fail")
+            self.assertIn("RS-2026-020", " ".join(hard))
+
+    def test_sub_kill_score_without_decision_hard_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm_report(eng)
+            f = {"id": "RS-2026-021", "severity": "critical",
+                 "evidence_score": {"score": 50},  # below the kill band (<55), no explicit decision
+                 "review": {"verdict": "accepted", "reviewer": "idor-verify"}}
+            hard, _ = vc._evidence_score_floor_check(eng, [f])
+            self.assertTrue(hard, "a sub-kill score must hard-fail even with no explicit decision recorded")
+
+    def test_absent_block_on_high_accept_warns_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm_report(eng)
+            f = {"id": "RS-2026-022", "severity": "high",
+                 "review": {"verdict": "accepted", "reviewer": "idor-verify"}}  # no evidence_score block
+            hard, warns = vc._evidence_score_floor_check(eng, [f])
+            self.assertEqual(hard, [], "an absent block must not hard-fail (floor unmeasured, not violated)")
+            self.assertTrue(any("NO evidence_score block" in w for w in warns))
+
+    def test_passing_score_is_clean(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm_report(eng)
+            f = {"id": "RS-2026-023", "severity": "high",
+                 "evidence_score": {"score": 80, "decision": "pass"},
+                 "review": {"verdict": "accepted", "reviewer": "idor-verify"}}
+            hard, warns = vc._evidence_score_floor_check(eng, [f])
+            self.assertEqual(hard, [], "a passing score is clean")
+            self.assertEqual(warns, [])
+
+    def test_non_accept_with_kill_is_exempt(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm_report(eng)
+            # a REJECTED finding with a kill score is fine — the floor only forbids an ACCEPT.
+            f = {"id": "RS-2026-024", "severity": "high",
+                 "evidence_score": {"score": 40, "decision": "kill"},
+                 "review": {"verdict": "rejected", "reviewer": "idor-verify"}}
+            hard, warns = vc._evidence_score_floor_check(eng, [f])
+            self.assertEqual(hard, [], "a rejected finding is not an accept -> the floor doesn't apply")
+
+    def test_kill_warns_before_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)  # no report, not armed
+            f = {"id": "RS-2026-025", "severity": "high",
+                 "evidence_score": {"score": 40, "decision": "kill"},
+                 "review": {"verdict": "accepted", "reviewer": "idor-verify"}}
+            hard, warns = vc._evidence_score_floor_check(eng, [f])
+            self.assertEqual(hard, [], "pre-close: a kill is a loud warning, not yet a hard fail")
+            self.assertTrue(any("RS-2026-025" in w for w in warns))
+
+
+class TestWave0ReviewerFailOpenLoudWarning(unittest.TestCase):
+    """W0.4: when the reviewer roster can't be resolved (empty agent-files ∪ routing-map),
+    `_is_independent_reviewer` falls back to the bare '*-verify' suffix. At close that used to be a SILENT
+    accept of any made-up name; it is now surfaced as a LOUD warning (independence unverifiable). The
+    structural suffix fallback stays silent BEFORE close (legacy-safe: a mid-hunt engagement is no claim)."""
+
+    def setUp(self):
+        self._real_roster = vc._verify_roster
+        vc._verify_roster = lambda: set()  # force the unresolved-roster (fail-open) path
+
+    def tearDown(self):
+        vc._verify_roster = self._real_roster
+
+    def _finding(self):
+        # verdict from the id-keyed verdict FILE (authoritative, no inline block), so ONLY the roster-
+        # resolution path is under test (no inline-accept sub-check to trip).
+        return {"id": "RS-2026-030", "severity": "high", "category": {"cwe": "CWE-79"}}
+
+    def _write_verdict_file(self, eng, fid, reviewer):
+        (eng / "reviews").mkdir(parents=True, exist_ok=True)
+        (eng / "reviews" / f"{fid}.verdict.json").write_text(
+            json.dumps({"verdict": "accepted", "reviewer": reviewer}), encoding="utf-8")
+
+    def test_unresolved_roster_at_close_warns_loudly(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "report").mkdir(parents=True, exist_ok=True)
+            (eng / "report" / "findings_consolidated.json").write_text(
+                json.dumps({"engagement": "acme", "findings": []}), encoding="utf-8")
+            f = self._finding()
+            self._write_verdict_file(eng, f["id"], "ghost-verify")  # a made-up '*-verify' name
+            hard, warns = vc._independent_review_check(eng, [f])
+            self.assertTrue(any("UNRESOLVABLE" in w for w in warns),
+                            f"W0.4: expected a loud roster-unresolvable warning, got: {warns}")
+            self.assertTrue(any("RS-2026-030" in w for w in warns))
+
+    def test_unresolved_roster_pre_close_is_silent(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)  # no report, no terminal run -> not armed
+            f = self._finding()
+            self._write_verdict_file(eng, f["id"], "ghost-verify")
+            hard, warns = vc._independent_review_check(eng, [f])
+            self.assertFalse(any("UNRESOLVABLE" in w for w in warns),
+                             "pre-close the structural fallback stays silent (legacy-safe)")
+
+
 if __name__ == "__main__":
     unittest.main()

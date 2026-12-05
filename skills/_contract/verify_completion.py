@@ -320,6 +320,25 @@ def _try_import_vrt():
         return None
 
 
+def _try_import_evidence_score():
+    """Import scripts/evidence_score.py (the measured evidence-sufficiency scorer) by path. None when
+    unavailable — the evidence-score FLOOR gate then falls back to mirrored band constants (below) rather
+    than crashing. We only ever READ its decision/band constants here; the SCORE itself is computed upstream
+    by the reviewer and recorded in the finding, so this gate only ENFORCES the recorded decision (W0.2)."""
+    try:
+        sys.path.insert(0, str(_repo_root() / "scripts"))
+        import evidence_score  # type: ignore
+        return evidence_score
+    except Exception:
+        return None
+
+
+# W0.2 fallback band constants — mirror scripts/evidence_score.py (the single source of truth). Used ONLY
+# when that module cannot be imported, so the evidence-score FLOOR gate still enforces the recorded decision.
+_EVIDENCE_BAND_KILL = 55
+_EVIDENCE_DECISION_KILL = "kill"
+
+
 def _scope_text(eng: Path) -> str:
     sp = eng / "scope.yaml"
     return sp.read_text(encoding="utf-8", errors="replace") if sp.is_file() else ""
@@ -1590,10 +1609,11 @@ def _independent_review_check(eng: Path, findings: list) -> tuple:
     the authoritative record. This promotes the former soft hygiene warning to a hard close-gate: an inline
     `review{accepted}` with no verdict file is self-attestation, the exact forge Option A closes."""
     roster = _verify_roster()
+    roster_unresolved = not roster  # W0.4: empty agent-files ∪ routing-map → the fail-open path
     accepts = _self_verified_accepts(eng)
     report = _gates_armed(eng, findings)
     verdict_ids = _collect_verdict_ids(eng)
-    flagged, accepted = [], []
+    flagged, accepted, fallback_only = [], [], []
     for f in findings:
         if not isinstance(f, dict):
             continue
@@ -1608,6 +1628,15 @@ def _independent_review_check(eng: Path, findings: list) -> tuple:
         inline_verdict = inline.get("verdict")
         inline_reviewer = str(inline.get("reviewer") or "").strip()
         _, file_reviewer = _verdict_file_review(eng, f.get("id"))
+
+        # W0.4: when the roster can't be resolved, `_is_independent_reviewer` falls back to the structural
+        # '<x>-verify' suffix — so any made-up `*-verify` name passes the independence check. Record each
+        # reportable finding that clears ONLY on that fallback (no resolvable roster to confirm the reviewer
+        # is a REAL agent). Below, a resolved roster stays authoritative; an unresolved roster at close makes
+        # this a LOUD warning (independence unverifiable) instead of a silent accept of the bare suffix.
+        if roster_unresolved and str(reviewer or "").strip().lower().endswith("-verify") \
+                and _is_independent_reviewer(reviewer, roster):
+            fallback_only.append((fid, hint, who))
 
         msg = None
         if not _is_independent_reviewer(reviewer, roster):
@@ -1643,6 +1672,22 @@ def _independent_review_check(eng: Path, findings: list) -> tuple:
     for fid, hint, who, msg in accepted:
         warns.append(f"self-verification operator-accepted: {fid} [{hint}] by '{who}' — "
                      f"{accepts[fid]} (backfill a {hint} *-verify reviewer to remove this exception)")
+    # W0.4: fail-open guard. At CLOSE with an UNRESOLVED roster (no agent files ∪ routing-map), a reportable
+    # finding clears the independence check on the bare '<x>-verify' suffix alone — a made-up reviewer name
+    # would pass unnoticed. Rather than SILENTLY accept that (the old fail-open), surface it LOUDLY: one
+    # warning naming the findings whose reviewer independence could NOT be verified. It is a warning, not a
+    # hard error — an unresolvable roster is an environment gap (a stripped deployment), not proof of a forged
+    # reviewer — but it is never again silent. Pre-close the structural suffix fallback stays silent (legacy-
+    # safe: a mid-hunt engagement is not a close claim). A resolved roster never reaches here.
+    if report and fallback_only:
+        shown = ", ".join(f"{fid} [{hint}] by '{who}'" for fid, hint, who in fallback_only[:5])
+        warns.append(
+            "independent-review: reviewer roster UNRESOLVABLE (no .claude/agents/*-verify.md and no "
+            f"routing-map) — {len(fallback_only)} reportable finding(s) cleared the independence check on the "
+            f"'*-verify' suffix ALONE, which cannot be confirmed against a real reviewer agent ({shown}). "
+            "Independence is UNVERIFIABLE for this engagement; restore the agent roster / routing-map so the "
+            "reviewer names can be checked, or record operator-accepts — do not treat these as independently "
+            "reviewed on the bare suffix.")
     return hard, warns
 
 
@@ -1912,10 +1957,19 @@ def _dynamic_item_backed(item: dict, receipts: dict) -> bool:
 
 
 def _execution_provenance_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings) for the execution-provenance gate (T1.1). HARD once a report exists; a soft
-    warning before (legacy-safe). Only findings that actually reach reporting (verdict accepted/blocked) and
-    read confirmed OR Medium+ are in scope; a finding with no dynamic artifact is exempt by construction."""
-    armed = _report_present(eng)
+    """(hard_errors, warnings) for the execution-provenance gate (T1.1). HARD at CLOSE; a soft warning
+    before (legacy-safe). Only findings that actually reach reporting (verdict accepted/blocked) and read
+    confirmed OR Medium+ are in scope; a finding with no dynamic artifact is exempt by construction.
+
+    W0.1: this gate now arms on the SAME broad `_gates_armed` signal as every sibling evidence/review gate,
+    NOT the narrow `_report_present`. `_gates_armed` exists precisely because reports get skipped/crashed —
+    a hunt that writes findings.json directly but never produces report/findings_consolidated.json (the
+    documented close-without-report fabrication case). Arming on `_report_present` alone meant the ONE gate
+    built to stop fabricated DYNAMIC artifacts was the only completeness gate that did NOT fire in that case.
+    For a zero-finding engagement `_gates_armed` collapses to exactly `_report_present` (no findings → the
+    findings-trigger can't fire), so the only NEW behaviour is the with-findings-but-no-report-yet, concluded-
+    run case — exactly where a fabricated dynamic artifact must be caught before it is narrated as proven."""
+    armed = _gates_armed(eng, findings)
     receipts = _load_audit_receipts(eng)
     hard, warns = [], []
     for f in findings:
@@ -1958,18 +2012,77 @@ def _execution_provenance_check(eng: Path, findings: list) -> tuple:
         # request_response / oob_callback / dom_capture — so a dynamic artifact with NO resolvable success
         # receipt genuinely means the sanctioned proof path was not used: it is a CONTRADICTION (a claimed
         # receipt_id that does not resolve to success, a tampering signal) OR mere ABSENCE (no receipt_id — a
-        # hand-`Write`n file, which seals + resolves clean yet never hit the wire). Once a report exists BOTH
-        # HARD-fail, routing the finding to NEEDS-EVIDENCE / open-proof-gap (never reject-FP; never touches the
-        # recall floor; the code_citation + operator-captured exemptions above still apply). Before a report it
-        # stays a loud WARNING so a mid-hunt engagement is never falsely denied. (Legacy on-disk engagements
-        # that predate receipts hard-fail at REPORT post-flip — intended: the gate only bites findings that
-        # reach reporting, and a new engagement captured through the sanctioned path stamps the receipt.)
+        # hand-`Write`n file, which seals + resolves clean yet never hit the wire). At CLOSE (report present,
+        # OR findings + a terminal run) BOTH HARD-fail, routing the finding to NEEDS-EVIDENCE / open-proof-gap
+        # (never reject-FP; never touches the recall floor; the code_citation + operator-captured exemptions
+        # above still apply). Before close it stays a loud WARNING so a mid-hunt engagement is never falsely
+        # denied. (Legacy on-disk engagements that predate receipts hard-fail at close — intended: the gate
+        # only bites findings that reach reporting, and a new engagement captured through the sanctioned path
+        # stamps the receipt.)
         if armed:
-            hard.append("execution-provenance gate (report present → a confirmed/Medium+ dynamic-evidence "
+            hard.append("execution-provenance gate (at close → a confirmed/Medium+ dynamic-evidence "
                         "finding must resolve to a REAL successful wire execution; a missing receipt means "
                         f"the sanctioned proof path was not used): {msg}")
         else:
             warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
+# --- Evidence-score FLOOR gate (W0.2) ------------------------------------------------------------ #
+# scripts/evidence_score.py computes a 0-100 evidence-sufficiency score + a mechanical band DECISION:
+#   score < 55  -> KILL      ("the evidence is too thin — the finding cannot be accepted"),
+#   55 <= s < 75 -> downgrade (real but under-proven),
+#   score >= 75  -> pass.
+# The reviewer contract (verify-base.md) treats a KILL score as a HARD FLOOR that FORBIDS an accept — the
+# semantic reviewer may not accept above it. The score is computed + stored in each finding's
+# `evidence_score` block, but the CLOSE gate never READ it: an `accepted` finding whose OWN recorded
+# `evidence_score.decision == "kill"` (or score below the kill band) sailed straight through. This gate
+# ENFORCES the recorded decision (it does NOT re-score — the reviewer stays the scoring authority; we only
+# hold the floor the reviewer already recorded).
+def _evidence_score_floor_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the evidence-score FLOOR gate (W0.2). For each reportable `accepted`
+    finding: a recorded KILL decision / sub-kill score => HARD at close (report present OR findings + a
+    terminal run), a WARNING before — the finding contradicts its own measured accept floor. A High/Critical
+    accept with the evidence_score block ABSENT => a WARNING always (the floor was never measured; surfaced,
+    never silent). Band constants come from scripts/evidence_score.py (single source of truth), falling back
+    to mirrored constants when it cannot be imported. Stdlib-only; no network; re-implements no scoring."""
+    es = _try_import_evidence_score()
+    kill_band = getattr(es, "BAND_KILL", _EVIDENCE_BAND_KILL)
+    kill_decision = str(getattr(es, "DECISION_KILL", _EVIDENCE_DECISION_KILL)).lower()
+    armed = _gates_armed(eng, findings)
+    hard, warns = [], []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        verdict, _ = _review_of(f, eng)
+        if verdict != "accepted":
+            continue  # the KILL floor forbids an ACCEPT; a blocked/rejected finding was not accepted
+        fid = f.get("id", "<no-id>")
+        sev = str(f.get("severity", "")).lower()
+        blk = f.get("evidence_score") if isinstance(f.get("evidence_score"), dict) else None
+        if not blk:
+            if sev in ("critical", "high"):
+                warns.append(
+                    f"{fid} [{sev}] is ACCEPTED but carries NO evidence_score block — the measured "
+                    f"accept/downgrade FLOOR (scripts/evidence_score.py) was never recorded, so a sub-kill "
+                    f"evidence level cannot be ruled out. Record the reviewer's evidence_score on this "
+                    f"High/Critical accept (python scripts/evidence_score.py --file <findings> --id {fid}).")
+            continue
+        decision = str(blk.get("decision") or "").strip().lower()
+        raw = blk.get("score")
+        sub_kill = isinstance(raw, (int, float)) and not isinstance(raw, bool) and float(raw) < kill_band
+        if decision == kill_decision or sub_kill:
+            why = (f"its recorded evidence_score.decision == '{kill_decision}'"
+                   if decision == kill_decision
+                   else f"its recorded evidence_score.score {raw} is below the kill band (<{kill_band})")
+            msg = (f"{fid} [{sev or 'n/a'}] is ACCEPTED yet {why} — a KILL score is a HARD FLOOR: the "
+                   f"evidence is too thin to accept (scripts/evidence_score.py). Re-capture decisive proof to "
+                   f"clear the floor, or DOWNGRADE / route the finding to open-proof-gap (recall-safe) — it "
+                   f"cannot ship as an accepted finding.")
+            if armed:
+                hard.append(msg)
+            else:
+                warns.append(msg + " [becomes a hard gate at close]")
     return hard, warns
 
 
@@ -2643,9 +2756,17 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # (request_response/oob_callback/dom_capture) needs >=1 evidence item whose receipt_id resolves to a real
     # runtime/audit.jsonl execution receipt with outcome:success — proof the artifact backs a REAL wire send,
     # not a hand-written file that merely seals + resolves clean. White-box code_citation + operator-captured
-    # artifacts are exempt. Warn before a report, HARD once a report exists (routes to needs-evidence).
+    # artifacts are exempt. Warn before close, HARD at close — report present OR findings + a terminal run
+    # (W0.1: arms on `_gates_armed` like its siblings, so a hunt that skips reporting can't route around it).
     exec_prov_errors, exec_prov_warns = _execution_provenance_check(eng, findings)
     top_warnings.extend(exec_prov_warns)
+    # Evidence-score FLOOR gate (W0.2): scripts/evidence_score.py computes a measured accept floor (score<55 =
+    # KILL "cannot be accepted"). An `accepted` finding whose OWN recorded evidence_score.decision == 'kill'
+    # (or score below the kill band) contradicts its measured floor => HARD at close, warn before. A
+    # High/Critical accept with NO evidence_score block => a warning (the floor was never measured). This
+    # only ENFORCES the recorded decision — it never re-scores; the reviewer stays the scoring authority.
+    evscore_errors, evscore_warns = _evidence_score_floor_check(eng, findings)
+    top_warnings.extend(evscore_warns)
     # Cross-model second-verification gate (R3): a High/Critical accepted finding or any chain needs a
     # second, model-pinned (adversarial-verify) verdict. Warn while hunting, HARD once a report exists.
     secondary_errors, secondary_warns = _secondary_review_check(eng, findings)
@@ -2726,7 +2847,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not chain_errors) and (not diagnostics_errors)
                and (not whitebox_errors) and (not candidate_errors)
                and (not cvss_errors) and (not vrt_errors) and (not evidence_errors)
-               and (not exec_prov_errors)
+               and (not exec_prov_errors) and (not evscore_errors)
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
                and (not recon_depth_errors) and (not objective_errors)
@@ -2748,6 +2869,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "vrt_governance_errors": vrt_errors,
                           "independent_evidence_errors": evidence_errors,
                           "execution_provenance_errors": exec_prov_errors,
+                          "evidence_score_floor_errors": evscore_errors,
                           "secondary_review_errors": secondary_errors,
                           "exhaustion_review_errors": exhaustion_errors,
                           "deliverable_consistency_errors": deliverable_errors,
@@ -2824,6 +2946,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "wire-execution receipt — the artifact was never proven sent):")
             for epe in exec_prov_errors:
                 print(f"  - {epe}")
+        if evscore_errors:
+            print("\n✗ evidence-score floor FAILED (an accepted finding contradicts its OWN recorded "
+                  "evidence_score KILL decision — too thin to accept):")
+            for ese in evscore_errors:
+                print(f"  - {ese}")
         if secondary_errors:
             print("\n✗ secondary-review gate FAILED (a High/Critical accepted finding or a chain lacks a "
                   "cross-model second verdict):")
@@ -2882,7 +3009,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"candidate-reconciliation error(s), {len(cvss_errors)} cvss-drift error(s), "
               f"{len(vrt_errors)} VRT-governance error(s), "
               f"{len(evidence_errors)} independent-evidence error(s), "
-              f"{len(exec_prov_errors)} execution-provenance error(s), {len(secondary_errors)} "
+              f"{len(exec_prov_errors)} execution-provenance error(s), "
+              f"{len(evscore_errors)} evidence-score-floor error(s), {len(secondary_errors)} "
               f"secondary-review error(s), {len(exhaustion_errors)} exhaustion-adversary error(s), "
               f"{len(deliverable_errors)} deliverable-consistency error(s), "
               f"{len(coverage_floor_errors)} coverage-floor error(s), "
@@ -2943,6 +3071,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "through scripts/evidence_capture.py (it stamps the receipt into runtime/audit.jsonl), or "
                   "mark a hand-captured artifact operator-captured, and route the finding to needs-evidence "
                   "(never reject-FP), before reporting.")
+        if evscore_errors:
+            print("An accepted finding's OWN recorded evidence_score is a KILL (score<55 / decision=kill) — "
+                  "a HARD FLOOR forbidding accept => re-capture decisive evidence to clear the floor, or "
+                  "DOWNGRADE / route the finding to open-proof-gap (recall-safe), before reporting — it "
+                  "cannot ship as an accepted finding.")
         if secondary_errors:
             print("A High/Critical accepted finding or a chain has only one model's verdict => run the "
                   "model-pinned adversarial-verify reviewer and record its secondary_review before reporting.")
