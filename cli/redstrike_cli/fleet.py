@@ -49,6 +49,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import runloop
+
 # --- target states -----------------------------------------------------------
 QUEUED = "queued"       # waiting for a free slot (auto-advances when one frees)
 RUNNING = "running"     # a worker process is driving this engagement now
@@ -62,30 +64,36 @@ STOPPED = "stopped"     # the operator stopped the fleet (or this target) — re
 _TERMINAL = frozenset({DONE, FAILED, STOPPED})
 _ACTIVE = frozenset({RUNNING})
 
-# --- structured loop STOP-REASON (mirrors runloop.LOOP_REASONS; duplicated as literals so the fleet stays
-#     importable WITHOUT the loop, exactly like _read_pending_approvals duplicates runloop's reader) --------
-LR_MAX_INVOCATIONS = "max-invocations"
-LR_WALL_CLOCK = "wall-clock"
-LR_BLOCKED_ON_TRANSPORT = "blocked-on-transport"
+# --- structured loop STOP-REASON — SINGLE-SOURCED from runloop (KEYSTONE B canonical home) --------------
+# These were once duplicated string literals + frozensets here so the fleet could import WITHOUT the loop.
+# That duplication is the exact silent-desync risk a rename would trip — and it is unnecessary: runloop
+# imports cleanly (stdlib-only, no circular dep; runloop never imports fleet — fleet is pulled in only by
+# __main__), so the fleet now ALIASES runloop's canonical constants + sets. ONE source of truth; a future
+# rename in runloop propagates here automatically, and scripts/validate.py asserts the schema/runloop/fleet
+# reason sets stay in agreement as a drift guard. The LR_* names are kept (tests + readers reference them).
+LR_MAX_INVOCATIONS = runloop.MAX_INVOCATIONS
+LR_WALL_CLOCK = runloop.WALL_CLOCK
+LR_BLOCKED_ON_TRANSPORT = runloop.BLOCKED_ON_TRANSPORT
 # a ceiling partial (hit an invocations/wall-clock ceiling with re-drivable work left) is auto-resumable NOW;
 # a transport block is auto-resumable after a timed cool-off.
-_CEILING_PARTIAL_REASONS = frozenset({LR_MAX_INVOCATIONS, LR_WALL_CLOCK})
-_COOLOFF_REASONS = frozenset({LR_BLOCKED_ON_TRANSPORT})
+_CEILING_PARTIAL_REASONS = runloop.CEILING_PARTIAL_REASONS
+_COOLOFF_REASONS = runloop.COOLOFF_REASONS
 # auto-resume cool-off for a transport-blocked partial: exponential, anchored at ~15m, capped at 6h.
-RESUME_COOLOFF_BASE_SECONDS = 15 * 60
-RESUME_COOLOFF_CAP_SECONDS = 6 * 3600
+RESUME_COOLOFF_BASE_SECONDS = runloop.RESUME_COOLOFF_BASE_SECONDS
+RESUME_COOLOFF_CAP_SECONDS = runloop.RESUME_COOLOFF_CAP_SECONDS
 
 
 def resume_cooloff_seconds(resumes: int, *, base: float = RESUME_COOLOFF_BASE_SECONDS,
                            cap: float = RESUME_COOLOFF_CAP_SECONDS) -> float:
-    """Cool-off before re-queuing a TRANSPORT-blocked partial: exponential in prior resumes, capped. Mirrors
-    runloop.resume_cooloff_seconds (duplicated stdlib-only so the fleet needs no runloop import). Pure."""
+    """Cool-off before re-queuing a TRANSPORT-blocked partial: exponential in prior resumes, capped. Thin
+    wrapper over the single-sourced constants above (the fleet's blocking tick loop wants fixed defaults, not
+    the env-reading knobs runloop.resume_cooloff_seconds honours). Pure."""
     return min(max(0.0, base) * (2 ** max(0, int(resumes))), max(0.0, cap))
 
 # --- defaults ----------------------------------------------------------------
 DEFAULT_MAX_CONCURRENCY = 2       # how many engagements run AT ONCE (the first WAF-egress lever)
 DEFAULT_GLOBAL_RPS = 0.0          # 0 ⇒ no fleet rps cap (each run still honours its own scope rps)
-BUDGET_FLOOR = 0.25              # a slice is never smaller than this (matches runloop.BUDGET_FLOOR)
+BUDGET_FLOOR = runloop.BUDGET_FLOOR   # single-sourced; a slice is never smaller than this
 DEFAULT_MAX_RESUMES = 8          # bound auto-resumes per target so an un-clearable block can't spin
 DEFAULT_POLL_SECONDS = 2.0       # tick cadence for the blocking run loop
 DEFAULT_MAX_TURNS = 200          # per-worker per-invocation turn cap forwarded to `redstrike run`
