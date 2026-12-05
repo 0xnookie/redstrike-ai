@@ -518,6 +518,15 @@ def _emit_diagnostics(eng_dir: Path, res, *, prep, mode: str, gate_rc: int, loop
     if loop is not None:
         record = runloop.annotate_record(record, loop)
     diagnostics.write(eng_dir, record)
+    # A5: for an AUTONOMOUS run, derive + persist the per-engagement auto-resume outcome (trigger reason, #
+    # resumes, final reason, reached_done) from the now-written diagnostics runs[] — MEASURED from the real run
+    # records, so `benchmark.py --resume-success` can later summarize how often auto-resume drove partials to
+    # DONE. Best-effort; a no-op for an interactive run. Runs AFTER diagnostics.write so the current run counts.
+    if loop is not None or mode == "autonomous":
+        try:
+            runloop.write_resume_outcome(eng_dir)
+        except Exception:
+            pass
     _print_outcome(eng_dir, record)
     return record
 

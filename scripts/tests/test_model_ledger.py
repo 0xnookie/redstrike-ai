@@ -234,6 +234,70 @@ class Schema(unittest.TestCase):
         self.assertFalse(ok, note)
 
 
+class SourceProvenance(unittest.TestCase):
+    """A3/A4 honesty: the optional `source` tag is stored + schema-valid, absent when not given."""
+
+    def test_source_stored_and_absent(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            e1 = ml.record(eng, "executor", "xss", "opus", source="executor-convention-pin")
+            self.assertEqual(e1["source"], "executor-convention-pin")
+            e2 = ml.record(eng, "executor", "xss", "opus")
+            self.assertNotIn("source", e2)
+
+    def test_schema_accepts_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "reviewer", "cors", "sonnet", agent_id="cors-verify",
+                      source="agent-frontmatter-pin")
+            ok, note = vc._validate_against_schema(ml.read(eng), SCHEMA_REL)
+            self.assertTrue(ok, note)
+
+
+class FrontmatterPinInference(unittest.TestCase):
+    """A3: record reviewer/adversary model FAMILIES at close from the agent `model:` frontmatter pins."""
+
+    def _repo_with_agents(self, base):
+        adir = base / "_repo" / ".claude" / "agents"
+        adir.mkdir(parents=True)
+        (adir / "cors-verify.md").write_text("---\nname: cors-verify\nmodel: sonnet\n---\nbody\n", encoding="utf-8")
+        (adir / "exhaustion-adversary.md").write_text("---\nmodel: sonnet\n---\n", encoding="utf-8")
+        (adir / "adversarial-verify.md").write_text("---\nmodel: opus\n---\n", encoding="utf-8")
+        return base / "_repo"
+
+    def test_agent_model_pin(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._repo_with_agents(pathlib.Path(d))
+            self.assertEqual(ml.agent_model_pin(repo, "cors-verify"), "sonnet")
+            self.assertEqual(ml.agent_model_pin(repo, "adversarial-verify.md"), "opus")
+            self.assertIsNone(ml.agent_model_pin(repo, "no-such"))
+
+    def test_records_roles_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            repo = self._repo_with_agents(base)
+            eng = base / "eng"
+            ml.record(eng, "executor", "xss", "opus", agent_id="leg-1", source="executor-convention-pin")
+            (eng / "reviews").mkdir(parents=True)
+            (eng / "reviews" / "RS-1.verdict.json").write_text(
+                json.dumps({"verdict": "accepted", "reviewer": "cors-verify"}), encoding="utf-8")
+            (eng / "reviews" / "RS-1.secondary.verdict.json").write_text(
+                json.dumps({"verdict": "accepted", "reviewer": "adversarial-verify"}), encoding="utf-8")
+            (eng / "runtime").mkdir(parents=True, exist_ok=True)
+            (eng / "runtime" / "exhaustion_review.json").write_text(
+                json.dumps({"verdict": "no_gaps_found"}), encoding="utf-8")
+            wrote = ml.record_review_models_from_pins(eng, repo)
+            self.assertEqual(sorted(w["role"] for w in wrote),
+                             ["exhaustion-adversary", "reviewer", "secondary-review"])
+            self.assertTrue(all(w["source"] == "agent-frontmatter-pin" for w in wrote))
+            # a second close must NOT duplicate the inferred records (idempotent)
+            self.assertEqual(ml.record_review_models_from_pins(eng, repo), [])
+            # with a sonnet adversary over opus executors, cross-model is now MEASURED available
+            a = ml.diversity_assessment(eng)
+            self.assertTrue(a["cross_model_available"])
+            self.assertEqual(a["adversary_model"], "sonnet")
+
+
 class SelfTest(unittest.TestCase):
     def test_selftest_passes(self):
         import io

@@ -62,6 +62,14 @@ RUNTIME_DIR = "runtime"
 LEDGER_NAME = "model_ledger.json"
 # the dispatched-agent roles this ledger records (mirrors the schema enum). `other` is the catch-all.
 ROLES = ("executor", "reviewer", "exhaustion-adversary", "secondary-review", "other")
+# PROVENANCE tags (HONESTY): how a record's model was determined, so a ledger entry never over-claims a
+# runtime-proven dispatch it didn't observe. `source` is optional + free text (these are the sanctioned
+# values; an unknown one is still stored verbatim), but the console/report read it to grade confidence.
+#   dispatch-explicit      — an explicit --model / ANTHROPIC_MODEL-style string the CLI really passed to the engine
+#   executor-convention-pin— the no-flag default leg: the KNOWN opus executor convention, NOT an observed string
+#   agent-frontmatter-pin  — inferred AT CLOSE from the producing agent's `model:` frontmatter pin (reviewer/adversary)
+#   subagent-stop          — observed from a SubagentStop event (only when the event reliably carries the model)
+SOURCES = ("dispatch-explicit", "executor-convention-pin", "agent-frontmatter-pin", "subagent-stop")
 _FAMILY_TOKENS = ("opus", "sonnet", "haiku")
 
 
@@ -154,7 +162,7 @@ def _empty(engagement) -> dict:
     return {"version": SCHEMA_VERSION, "engagement": Path(engagement).name, "entries": []}
 
 
-def record(engagement, role, category, model, agent_id=None, ts=None) -> dict:
+def record(engagement, role, category, model, agent_id=None, ts=None, source=None) -> dict:
     """Append ONE dispatched-agent record to runtime/model_ledger.json (lock-safe + atomic, like coverage.py).
 
     role     — one of ROLES (executor / reviewer / exhaustion-adversary / secondary-review / other).
@@ -162,6 +170,12 @@ def record(engagement, role, category, model, agent_id=None, ts=None) -> dict:
                role (exhaustion-adversary / secondary-review).
     model    — the model the agent ACTUALLY ran on (whatever the dispatcher really dispatched, NOT the pin).
     agent_id — the dispatched agent/subagent id, when known (optional).
+    source   — PROVENANCE of this record (optional, HONESTY tag): HOW the model was determined, so a record
+               never over-claims a runtime-proven dispatch it didn't observe. One of SOURCES — e.g.
+               `dispatch-explicit` (an explicit --model/env string the CLI really passed), `executor-convention-pin`
+               (the no-flag default: the KNOWN opus executor convention, not an observed dispatch string),
+               `agent-frontmatter-pin` (inferred at close from the producing agent's `model:` pin), or
+               `subagent-stop` (observed from a SubagentStop event). Absent on older records (back-compatible).
 
     Records the raw `model` AND its derived `model_family` so the console + the diversity check never
     recompute. Returns the written entry. Raises ValueError on an unknown role / an empty model."""
@@ -179,6 +193,8 @@ def record(engagement, role, category, model, agent_id=None, ts=None) -> dict:
     }
     if agent_id:
         entry["agent_id"] = str(agent_id)
+    if source not in (None, ""):
+        entry["source"] = str(source).strip()
     path = _ledger_path(engagement)
     with _FileLock(path):
         led = _read_raw(path)
@@ -192,7 +208,7 @@ def record(engagement, role, category, model, agent_id=None, ts=None) -> dict:
     return entry
 
 
-def record_safe(engagement, role, model, category=None, agent_id=None, ts=None):
+def record_safe(engagement, role, model, category=None, agent_id=None, ts=None, source=None):
     """NON-RAISING thin wrapper around ``record`` for the DISPATCH code path (Keystone A).
 
     The whole point of the model ledger is that it is populated for EVERY engagement without relying on the
@@ -200,11 +216,12 @@ def record_safe(engagement, role, model, category=None, agent_id=None, ts=None):
     interactive run path, where a raise or a slow write must NEVER break or stall a hunt. This swallows every
     exception (returns None) and SKIPS a falsy/unknown model (an un-resolvable `inherit` default is recorded
     NOWHERE rather than as a meaningless entry — the diversity gate then honestly reports 'not measured'
-    instead of a fabricated family). Returns the written entry, or None when it skipped/failed."""
+    instead of a fabricated family). ``source`` tags the record's provenance (see ``record``). Returns the
+    written entry, or None when it skipped/failed."""
     try:
         if not str(model or "").strip():
             return None
-        return record(engagement, role, category, model, agent_id=agent_id, ts=ts)
+        return record(engagement, role, category, model, agent_id=agent_id, ts=ts, source=source)
     except Exception:  # noqa: BLE001 — a ledger write can never break the dispatch it instruments
         return None
 
@@ -338,6 +355,141 @@ def reviewer_split(engagement, pin: str = REVIEWER_PIN_FAMILY) -> dict:
     }
 
 
+# --- A3: record reviewer / adversary model FAMILIES at close, from the agent `model:` frontmatter PIN ------
+# Today only the EXECUTOR leg auto-records (runloop.record_leg_model) — the reviewer + exhaustion-adversary +
+# secondary-review models are recorded NOWHERE in code, so diversity_assessment() returns
+# cross_model_available=False ("the exhaustion-adversary's dispatched model was never recorded") on essentially
+# every autonomous run and reviewer_split stays dark. The SubagentStop event does NOT reliably carry the
+# finishing subagent's model (chain_pressure.py drains + discards the payload and derives the engagement from
+# --scope, not the event), so instead of over-claiming a runtime-observed dispatch this infers each
+# reviewer/adversary model DETERMINISTICALLY from the `model:` frontmatter PIN of the agent that produced each
+# artifact — which IS the selection mechanism here (reviewer model = the frontmatter pin). Every such record is
+# tagged source="agent-frontmatter-pin" so it never pretends to be a runtime-proven dispatch. Idempotent (a
+# re-run at a later close does not duplicate) and best-effort end to end (never raises). Stdlib only.
+_FRONTMATTER_MODEL_RE = re.compile(r"^\s*model\s*:\s*(.+?)\s*$", re.IGNORECASE)
+
+
+def agent_model_pin(repo, agent_name):
+    """The `model:` frontmatter pin of `.claude/agents/<agent_name>.md` under `repo`, or None when the file /
+    pin is absent. Reads ONLY the leading `---`…`---` frontmatter block. Pure read; never raises."""
+    try:
+        name = str(agent_name or "").strip()
+        if name.endswith(".md"):
+            name = name[:-3]
+        if not name:
+            return None
+        p = Path(repo) / ".claude" / "agents" / f"{name}.md"
+        if not p.is_file():
+            return None
+        text = p.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != "---":
+            return None
+        for ln in lines[1:]:
+            if ln.strip() == "---":
+                break
+            m = _FRONTMATTER_MODEL_RE.match(ln)
+            if m:
+                val = m.group(1).strip().strip('"').strip("'")
+                return val or None
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _existing_pin_keys(engagement) -> set:
+    """The (role, agent_id) keys already recorded with source='agent-frontmatter-pin' — so a re-run at a later
+    close never DUPLICATES the inferred reviewer/adversary records (the executor leg records are untouched: a
+    different source + per-leg agent_id)."""
+    keys = set()
+    for e in read(engagement).get("entries") or []:
+        if isinstance(e, dict) and e.get("source") == "agent-frontmatter-pin":
+            keys.add((str(e.get("role") or ""), str(e.get("agent_id") or "")))
+    return keys
+
+
+def _reviewer_names_and_categories(engagement) -> dict:
+    """{reviewer_agent_name: category} for every reviewer that wrote a verdict FILE this engagement — the
+    root vault `reviews/<id>.verdict.json` + each per-skill `*/reviews/<id>.verdict.json`. The reviewer name
+    is the verdict file's `reviewer` field (e.g. 'cors-verify'); the category is that name minus '-verify'.
+    One entry per DISTINCT reviewer agent (a reviewer reviews its class's findings in one dispatch — recording
+    once per class is the honest per-dispatch signal, not once per finding). Pure read; never raises."""
+    eng = Path(engagement)
+    out: dict = {}
+    vfiles = list(eng.glob("reviews/*.verdict.json")) + list(eng.glob("*/reviews/*.verdict.json"))
+    for vp in vfiles:
+        if vp.name.endswith(".secondary.verdict.json"):
+            continue  # secondary (cross-model) verdicts are handled separately
+        try:
+            vd = json.loads(vp.read_text(encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001
+            continue
+        rev = str((vd.get("reviewer") or "")).strip()
+        if not rev or not rev.lower().endswith("-verify"):
+            continue
+        cat = rev[: -len("-verify")] if rev.lower().endswith("-verify") else None
+        out.setdefault(rev, cat)
+    return out
+
+
+def _has_secondary_review(engagement) -> bool:
+    """True iff any cross-model SECONDARY (adversarial-verify) verdict exists this engagement — a sidecar
+    `reviews/<id>.secondary.verdict.json` (root or per-skill). Pure read; never raises."""
+    eng = Path(engagement)
+    for vp in list(eng.glob("reviews/*.secondary.verdict.json")) + \
+            list(eng.glob("*/reviews/*.secondary.verdict.json")):
+        try:
+            vd = json.loads(vp.read_text(encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001
+            continue
+        if vd.get("verdict"):
+            return True
+    return False
+
+
+def record_review_models_from_pins(engagement, repo, *, source="agent-frontmatter-pin") -> list:
+    """AT CLOSE: record the reviewer / exhaustion-adversary / secondary-review model FAMILIES this engagement
+    actually used, inferred from each producing agent's `model:` frontmatter PIN (the honest deterministic
+    fallback — the SubagentStop event does not reliably carry the subagent model). Records, idempotently:
+      * one `reviewer` record per DISTINCT `<class>-verify` agent that wrote a verdict file (model = its pin,
+        category = the class, agent_id = the reviewer name);
+      * one `exhaustion-adversary` record when runtime/exhaustion_review.json exists (model = the
+        exhaustion-adversary.md pin, agent_id = 'exhaustion-adversary');
+      * one `secondary-review` record when any `*.secondary.verdict.json` exists (model = the
+        adversarial-verify.md pin, agent_id = 'adversarial-verify').
+    Every record is tagged ``source`` (default 'agent-frontmatter-pin') so it never over-claims a
+    runtime-proven dispatch. Best-effort: returns the list of written entries; never raises."""
+    written: list = []
+    try:
+        eng = Path(engagement)
+        existing = _existing_pin_keys(eng)
+
+        def _emit(role, model, *, category=None, agent_id):
+            if not model:
+                return
+            if (role, str(agent_id)) in existing:
+                return
+            ent = record_safe(eng, role, model, category=category, agent_id=agent_id, source=source)
+            if ent:
+                written.append(ent)
+                existing.add((role, str(agent_id)))
+
+        # per-class reviewers (one per distinct <class>-verify that produced a verdict)
+        for rev, cat in sorted(_reviewer_names_and_categories(eng).items()):
+            _emit("reviewer", agent_model_pin(repo, rev), category=cat, agent_id=rev)
+        # the cross-model exhaustion adversary
+        if (eng / "runtime" / "exhaustion_review.json").is_file():
+            _emit("exhaustion-adversary", agent_model_pin(repo, "exhaustion-adversary"),
+                  agent_id="exhaustion-adversary")
+        # the cross-model second (adversarial) reviewer
+        if _has_secondary_review(eng):
+            _emit("secondary-review", agent_model_pin(repo, "adversarial-verify"),
+                  agent_id="adversarial-verify")
+    except Exception:  # noqa: BLE001 — a close-time inference can never break the teardown it instruments
+        return written
+    return written
+
+
 def selftest() -> int:
     import tempfile
     # family normalization — every spelling of a family collapses to one token
@@ -388,8 +540,53 @@ def selftest() -> int:
         sp2 = reviewer_split(eng)
         assert sp2["off_pin"] == 1 and sp2["off_pin_families"] == ["opus"], sp2
         assert sp2["ran_opus_despite_pin"] is True, sp2
+    # source provenance tag: stored when given, absent when not (back-compatible)
+    with tempfile.TemporaryDirectory() as d:
+        eng = Path(d)
+        e1 = record(eng, "executor", "xss", "opus", source="executor-convention-pin")
+        assert e1["source"] == "executor-convention-pin", e1
+        e2 = record(eng, "executor", "xss", "opus")
+        assert "source" not in e2, e2
+    # A3: record reviewer / adversary / secondary families from agent frontmatter PINS, idempotently
+    with tempfile.TemporaryDirectory() as d:
+        eng = Path(d)
+        # a throwaway repo whose .claude/agents carry the real-world pins (reviewers sonnet, adversary sonnet,
+        # adversarial-verify opus)
+        repo = eng / "_repo"
+        adir = repo / ".claude" / "agents"
+        adir.mkdir(parents=True)
+        (adir / "cors-verify.md").write_text("---\nname: cors-verify\nmodel: sonnet\n---\nbody\n", encoding="utf-8")
+        (adir / "exhaustion-adversary.md").write_text("---\nmodel: sonnet\n---\n", encoding="utf-8")
+        (adir / "adversarial-verify.md").write_text("---\nmodel: opus\n---\n", encoding="utf-8")
+        assert agent_model_pin(repo, "cors-verify") == "sonnet"
+        assert agent_model_pin(repo, "adversarial-verify.md") == "opus"
+        assert agent_model_pin(repo, "no-such-agent") is None
+        # the executor already recorded on opus (the leg); then the engagement's artifacts land
+        record(eng, "executor", "xss", "opus", agent_id="leg-1", source="executor-convention-pin")
+        (eng / "reviews").mkdir()
+        (eng / "reviews" / "RS-2026-001.verdict.json").write_text(
+            json.dumps({"verdict": "accepted", "reviewer": "cors-verify"}), encoding="utf-8")
+        (eng / "reviews" / "RS-2026-001.secondary.verdict.json").write_text(
+            json.dumps({"verdict": "accepted", "reviewer": "adversarial-verify"}), encoding="utf-8")
+        (eng / "runtime").mkdir(exist_ok=True)
+        (eng / "runtime" / "exhaustion_review.json").write_text(
+            json.dumps({"verdict": "no_gaps_found"}), encoding="utf-8")
+        wrote = record_review_models_from_pins(eng, repo)
+        roles = sorted(w["role"] for w in wrote)
+        assert roles == ["exhaustion-adversary", "reviewer", "secondary-review"], wrote
+        assert all(w["source"] == "agent-frontmatter-pin" for w in wrote), wrote
+        # idempotent: a second close does NOT duplicate the inferred records
+        wrote2 = record_review_models_from_pins(eng, repo)
+        assert wrote2 == [], wrote2
+        # the adversary (sonnet) now differs from the executor family (opus) -> cross-model is MEASURED True
+        a = diversity_assessment(eng)
+        assert a["cross_model_available"] is True, a
+        assert a["adversary_model"] == "sonnet", a
+        # reviewer split now shows the sonnet-pinned reviewer + the opus secondary reviewer
+        sp = reviewer_split(eng)
+        assert sp["measured"] and sp["by_family"].get("sonnet", 0) >= 1, sp
     print("model_ledger.py selftest: OK (family-normalize, record/read round-trip, diversity True/False, "
-          "empty-ledger safe, record_safe, reviewer_split)")
+          "empty-ledger safe, record_safe, reviewer_split, source-provenance, frontmatter-pin inference)")
     return 0
 
 

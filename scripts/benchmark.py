@@ -1785,9 +1785,29 @@ def selftest() -> int:
         lines = [json.loads(ln) for ln in sp.read_text(encoding="utf-8").splitlines() if ln.strip()]
         assert len(lines) == 2 and lines[0]["recall"] == 0.6 and lines[1]["regressed"] is True, lines
 
+    # A5: resume-success summary (pure) — reader + aggregation + headline rate
+    rs_recs = [
+        {"trigger_reason": "max-invocations", "resumes": 2, "final_reason": "done", "reached_done": True},
+        {"trigger_reason": "blocked-on-transport", "resumes": 1, "final_reason": "no-progress", "reached_done": False},
+        {"trigger_reason": "done", "resumes": 0, "final_reason": "done", "reached_done": True},  # never resumed
+    ]
+    rsum = resume_success_summary(rs_recs)
+    assert rsum["engagements"] == 3 and rsum["engagements_with_resumes"] == 2, rsum
+    assert rsum["total_resumes"] == 3 and rsum["reached_done"] == 2, rsum
+    assert rsum["resumed_reached_done"] == 1 and rsum["resume_success_rate"] == 0.5, rsum
+    assert rsum["by_trigger"]["max-invocations"]["reached_done"] == 1, rsum
+    assert resume_success_summary([])["resume_success_rate"] is None, "empty summary must be n/a"
+    with tempfile.TemporaryDirectory() as rd0:
+        eng = Path(rd0) / "eng-x"
+        (eng / "runtime").mkdir(parents=True)
+        (eng / "runtime" / "resume_outcome.json").write_text(json.dumps(rs_recs[0]), encoding="utf-8")
+        got = read_resume_outcomes([eng])
+        assert len(got) == 1 and got[0]["engagement"] == "eng-x" and got[0]["reached_done"] is True, got
+        assert [str(p) for p in discover_engagements(Path(rd0))] == [str(eng)], "discovery must find the eng"
+
     print(f"benchmark.py selftest: OK ({len(specs)} target spec(s); recall + precision/FP + cost/time + "
           f"reproducibility + Wilson-CI + scoreboard + labeled-labs + FP-trap/ablation + import-suite "
-          f"(+ shipped sample pinned) + score-series + "
+          f"(+ shipped sample pinned) + score-series + resume-success + "
           f"reviewer-discipline suite ({len(man['fixtures'])} reviewers, coverage {cov['covered']}/"
           f"{cov['total']}) verified)")
     return 0
@@ -1894,6 +1914,94 @@ def score_series(target_name: str, engagement=None, *, base_url: str = None, tol
             "series_path": str(sp), "appended": bool(append)}
 
 
+# --- A5: AUTO-RESUME SUCCESS-RATE reader ------------------------------------------------------------------
+# runloop.write_resume_outcome drops a per-engagement runtime/resume_outcome.json (trigger loop_reason, #
+# resumes, final loop_reason, reached_done). This reader consumes those across engagements so "did auto-resume
+# actually drive partials to DONE?" becomes a MEASURED number — the instrument the resume loop had no reader
+# for. Pure summary + fail-safe reader, so it is unit-tested directly.
+ENGAGEMENTS = ROOT / "engagements"
+
+
+def resume_success_summary(records) -> dict:
+    """Aggregate per-engagement auto-resume outcome records into a resume-success summary. Pure.
+
+    Each record is a runtime/resume_outcome.json dict (trigger_reason / resumes / final_reason / reached_done).
+    Returns engagement totals, the overall done-rate, and — the headline instrument — the RESUME-SUCCESS rate:
+    of the engagements that actually NEEDED a resume (resumes > 0), the share auto-resume drove to DONE, plus a
+    per-trigger-reason breakdown."""
+    recs = [r for r in (records or []) if isinstance(r, dict)]
+    total = len(recs)
+    reached = sum(1 for r in recs if r.get("reached_done"))
+    with_resumes = [r for r in recs if _as_int(r.get("resumes")) > 0]
+    resumed_reached = sum(1 for r in with_resumes if r.get("reached_done"))
+    total_resumes = sum(_as_int(r.get("resumes")) for r in recs)
+    by_trigger: dict = {}
+    for r in with_resumes:
+        t = str(r.get("trigger_reason") or "unknown")
+        b = by_trigger.setdefault(t, {"engagements": 0, "reached_done": 0, "resumes": 0})
+        b["engagements"] += 1
+        b["resumes"] += _as_int(r.get("resumes"))
+        if r.get("reached_done"):
+            b["reached_done"] += 1
+    return {
+        "engagements": total,
+        "engagements_with_resumes": len(with_resumes),
+        "total_resumes": total_resumes,
+        "reached_done": reached,
+        "done_rate": round(reached / total, 4) if total else None,
+        "resumed_reached_done": resumed_reached,
+        "resume_success_rate": round(resumed_reached / len(with_resumes), 4) if with_resumes else None,
+        "by_trigger": dict(sorted(by_trigger.items())),
+    }
+
+
+def _as_int(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def read_resume_outcomes(engagement_dirs) -> list:
+    """The per-engagement runtime/resume_outcome.json records under the given dirs (absent/unreadable ones
+    skipped, engagement name back-filled from the dir). Fail-safe; never raises."""
+    out = []
+    for d in engagement_dirs or []:
+        rec = _read_json(Path(d) / "runtime" / "resume_outcome.json")
+        if isinstance(rec, dict):
+            rec = dict(rec)
+            rec.setdefault("engagement", Path(d).name)
+            out.append(rec)
+    return out
+
+
+def discover_engagements(root: Path = None) -> list:
+    """Every immediate sub-dir of the engagements root that carries a runtime/resume_outcome.json. Fail-safe."""
+    base = Path(root) if root else ENGAGEMENTS
+    if not base.is_dir():
+        return []
+    return [p for p in sorted(base.iterdir())
+            if p.is_dir() and (p / "runtime" / "resume_outcome.json").is_file()]
+
+
+def _print_resume_success(summ: dict) -> None:
+    print("# Auto-resume success (runtime/resume_outcome.json across engagements)")
+    print(f"  engagements scored      : {summ['engagements']}")
+    print(f"  with >=1 auto-resume     : {summ['engagements_with_resumes']}  "
+          f"(total resumes: {summ['total_resumes']})")
+    dr = summ["done_rate"]
+    print(f"  reached DONE (all runs)  : {summ['reached_done']}"
+          + (f"  ({dr:.0%})" if isinstance(dr, (int, float)) else ""))
+    rs = summ["resume_success_rate"]
+    print("  RESUME-SUCCESS RATE      : "
+          + (f"{rs:.0%}" if isinstance(rs, (int, float)) else "n/a (no engagement needed a resume)")
+          + f"  [{summ['resumed_reached_done']}/{summ['engagements_with_resumes']} resumed -> DONE]")
+    if summ["by_trigger"]:
+        print("  by trigger reason:")
+        for t, b in summ["by_trigger"].items():
+            print(f"    {t:<22} {b['reached_done']}/{b['engagements']} -> DONE  ({b['resumes']} resumes)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Redstrike benchmark scorecard (recall + precision + cost + repro).")
     ap.add_argument("--score", action="store_true")
@@ -1912,6 +2020,12 @@ def main() -> int:
     ap.add_argument("--series-path", dest="series_path",
                     help="--series: override the score time-series path (default benchmark/score_series.jsonl)")
     ap.add_argument("--scoreboard", action="store_true", help="regenerate benchmark/SCOREBOARD.md from baselines")
+    ap.add_argument("--resume-success", action="store_true", dest="resume_success",
+                    help="summarize auto-resume outcomes across engagements (runtime/resume_outcome.json): how "
+                         "often auto-resume drove a partial to DONE. Scans --engagement dirs, else "
+                         "--engagements-root (default benchmark/../engagements)")
+    ap.add_argument("--engagements-root", dest="engagements_root",
+                    help="--resume-success: root to discover engagement dirs under (default: engagements/)")
     ap.add_argument("--ablation", action="store_true",
                     help="precision/FP-discipline delta of the gated path vs a bare baseline (--gated/--bare)")
     ap.add_argument("--gated", help="--ablation: engagement dir from the GATED (reviewed) redstrike path")
@@ -1947,6 +2061,21 @@ def main() -> int:
         return selftest()
     if args.scoreboard:
         return generate_scoreboard()
+
+    # --- auto-resume success rate: consume runtime/resume_outcome.json across engagements (A5) ----------
+    if args.resume_success:
+        root = Path(args.engagements_root) if args.engagements_root else None
+        dirs = args.engagement or [str(p) for p in discover_engagements(root)]
+        summ = resume_success_summary(read_resume_outcomes(dirs))
+        if args.out:
+            op = Path(args.out)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            op.write_text(json.dumps(summ, indent=2) + "\n", encoding="utf-8")
+        if args.as_json:
+            print(json.dumps(summ, indent=2))
+        else:
+            _print_resume_success(summ)
+        return 0
 
     # --- field-comparable import: an external labeled task-suite, scored on the same scale --------------
     if args.import_suite:
