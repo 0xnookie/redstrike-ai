@@ -1625,6 +1625,58 @@ def check_execution_provenance():
 
 check_execution_provenance()
 
+
+# 23 — loop_reason drift-lint: the structured stop-reason vocabulary (KEYSTONE B) lives in THREE homes that
+# must never silently desync — runloop.LOOP_REASONS (the canonical frozenset the loop persists), the
+# diagnostics.schema loop_reason enum (the on-disk contract the fleet/solo-resume/console branch on), and
+# the fleet supervisor's reason constants/sets. Assert the schema enum == the canonical set exactly, and the
+# fleet's reasons are a subset of it. (runloop/fleet are relative-import package modules, so load them via
+# the package, not spec_from_file_location.)
+def check_loop_reason_drift():
+    checked["loop_reason_drift"] = 1
+    diag_schema = skills_dir / "_contract" / "diagnostics.schema.json"
+    if not diag_schema.is_file():
+        err("skills/_contract/diagnostics.schema.json missing (loop_reason drift-lint)")
+        return
+    try:
+        schema = json.loads(diag_schema.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"diagnostics.schema.json: invalid JSON: {e}")
+        return
+    enum = ((((schema.get("$defs") or {}).get("run") or {}).get("properties") or {})
+            .get("loop_reason") or {}).get("enum")
+    if not isinstance(enum, list) or not enum:
+        err("diagnostics.schema.json: $defs/run/properties/loop_reason must carry a non-empty enum")
+        return
+    cli_dir = ROOT / "cli"
+    try:
+        import importlib
+        if str(cli_dir) not in sys.path:
+            sys.path.insert(0, str(cli_dir))
+        _runloop = importlib.import_module("redstrike_cli.runloop")
+    except BaseException as e:  # noqa: BLE001
+        err(f"loop_reason drift-lint: cannot import redstrike_cli.runloop: {e}")
+        return
+    canonical = sorted(_runloop.LOOP_REASONS)
+    if sorted(enum) != canonical:
+        err(f"loop_reason drift: diagnostics.schema enum {sorted(set(enum))} != "
+            f"runloop.LOOP_REASONS {canonical} — the on-disk contract and the canonical stop-reason set "
+            "desynced (update skills/_contract/diagnostics.schema.json or runloop.LOOP_REASONS together)")
+    try:
+        _fleet = importlib.import_module("redstrike_cli.fleet")
+        fleet_reasons = (set(_fleet._CEILING_PARTIAL_REASONS) | set(_fleet._COOLOFF_REASONS)
+                         | {_fleet.LR_MAX_INVOCATIONS, _fleet.LR_WALL_CLOCK, _fleet.LR_BLOCKED_ON_TRANSPORT})
+        extra = fleet_reasons - set(_runloop.LOOP_REASONS)
+        if extra:
+            err(f"loop_reason drift: fleet reasons {sorted(extra)} are not in runloop.LOOP_REASONS — the "
+                "fleet supervisor's stop-reason literals desynced from the canonical set (single-source them "
+                "from runloop)")
+    except BaseException as e:  # noqa: BLE001
+        err(f"loop_reason drift-lint: cannot import redstrike_cli.fleet: {e}")
+
+
+check_loop_reason_drift()
+
 check_vrt()
 
 # report — guarded so the module can be imported (e.g. by scripts/tests/test_vrt.py) to exercise its
