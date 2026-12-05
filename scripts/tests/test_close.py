@@ -462,5 +462,29 @@ class TestCloseBenchmarkScoring(unittest.TestCase):
         self.assertIsNone(close.score_time_series(eng, "no-such-target-xyz"))
 
 
+class TestRecordReviewModels(unittest.TestCase):
+    """A3 (manual close path): record reviewer/adversary models from the REAL agent frontmatter pins."""
+
+    def _eng(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        return pathlib.Path(self._tmp.name)
+
+    def test_records_reviewer_from_real_agent_pin(self):
+        # uses the REAL repo .claude/agents pins (xss-reflected-verify is pinned sonnet)
+        eng = self._eng()
+        (eng / "reviews").mkdir()
+        (eng / "reviews" / "RS-2026-001.verdict.json").write_text(
+            json.dumps({"verdict": "accepted", "reviewer": "xss-reflected-verify"}), encoding="utf-8")
+        wrote = close.record_review_models(eng)
+        self.assertTrue(any(w["role"] == "reviewer" for w in wrote), wrote)
+        self.assertTrue(all(w["source"] == "agent-frontmatter-pin" for w in wrote), wrote)
+        led = json.loads((eng / "runtime" / "model_ledger.json").read_text(encoding="utf-8"))
+        self.assertEqual(led["entries"][0]["model_family"], "sonnet")
+
+    def test_noop_when_no_artifacts(self):
+        self.assertEqual(close.record_review_models(self._eng()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

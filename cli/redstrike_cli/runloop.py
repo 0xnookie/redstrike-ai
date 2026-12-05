@@ -230,6 +230,74 @@ def read_loop_outcome(eng_dir: Path) -> tuple[str | None, int]:
     return run.get("loop_reason"), redriv
 
 
+# --- A5: AUTO-RESUME SUCCESS-RATE instrument ---------------------------------
+# The solo `--auto-resume` supervisor (auto_resume_loop) + the fleet `_reap` both track `resumes` but persist no
+# success/failure tally, and no benchmark reader consumes one — so "did auto-resume actually drive partials to
+# DONE?" was unmeasurable. Each autonomous INVOCATION appends one run record to runtime/diagnostics.json (the
+# solo supervisor and the fleet both re-drive the SAME engagement with `--resume`, each a fresh autonomous
+# invocation → one more run record), so the diagnostics `runs[]` IS the authoritative per-engagement resume
+# history regardless of WHICH supervisor drove it. This derives a compact resume-outcome record from it and
+# writes runtime/resume_outcome.json — MEASURED from the real run records, never asserted. Pure helper +
+# best-effort writer, both unit-tested.
+RESUME_OUTCOME_NAME = "resume_outcome.json"
+
+
+def resume_outcome_from_runs(runs) -> dict | None:
+    """The per-engagement auto-resume outcome derived from the diagnostics `runs[]` (AUTONOMOUS runs only, in
+    order). None when there is no autonomous run (an interactive-only engagement has nothing to measure). Pure.
+
+    Fields: trigger_reason (the FIRST autonomous run's loop_reason — what a first resume responded to),
+    resumes (autonomous-run count - 1 — the re-drives the supervisor/fleet performed), final_reason (the LAST
+    autonomous run's loop_reason), reached_done (final_reason == 'done'), total_runs."""
+    if not isinstance(runs, list):
+        return None
+    auto = [r for r in runs if isinstance(r, dict) and str(r.get("mode") or "") == "autonomous"]
+    if not auto:
+        return None
+    first, last = auto[0], auto[-1]
+    final_reason = last.get("loop_reason")
+    return {
+        "trigger_reason": first.get("loop_reason"),
+        "resumes": max(0, len(auto) - 1),
+        "final_reason": final_reason,
+        "reached_done": str(final_reason or "") == DONE,
+        "total_runs": len(auto),
+    }
+
+
+def compute_resume_outcome(eng_dir: Path) -> dict | None:
+    """resume_outcome_from_runs over the engagement's live runtime/diagnostics.json. None when unreadable / no
+    autonomous run. Fail-safe; never raises."""
+    diag = _read_json(Path(eng_dir) / "runtime" / "diagnostics.json")
+    runs = diag.get("runs") if isinstance(diag, dict) else None
+    try:
+        return resume_outcome_from_runs(runs)
+    except Exception:
+        return None
+
+
+def write_resume_outcome(eng_dir: Path, *, now=None) -> Path | None:
+    """Write runtime/resume_outcome.json from the live diagnostics `runs[]` (A5). A no-op (returns None) when
+    there is no autonomous run to measure. Overwrites each autonomous close so the LAST invocation holds the
+    authoritative final tally. Best-effort — never raises / never affects the run it instruments."""
+    try:
+        rec = compute_resume_outcome(eng_dir)
+        if rec is None:
+            return None
+        rec = dict(rec)
+        rec["tool"] = "runloop.write_resume_outcome"
+        rec["generated_at"] = (now or _dt.datetime.now(_dt.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ") \
+            if not isinstance(now, str) else now
+        out = Path(eng_dir) / "runtime" / RESUME_OUTCOME_NAME
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.parent / (out.name + ".tmp")
+        tmp.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, out)
+        return out
+    except Exception:
+        return None
+
+
 def auto_resume_loop(run_once, read_outcome, read_pending, *, max_resumes: int,
                      sleep=None, emit=None) -> int:
     """The SOLO ``--auto-resume`` supervisor (the fleet's single-engagement analogue): run ONE autonomous
@@ -309,34 +377,61 @@ def _load_model_ledger(repo):
         return None
 
 
-def _resolve_leg_model(model) -> str | None:
-    """The model a leg ACTUALLY dispatched on: an explicit ``--model`` / shard model when set, else the global
-    default `claude -p` uses (resolved from the env it reads). None when it genuinely can't be determined (a
-    pure `inherit` default with no env) — the ledger then records NOTHING for that leg and the diversity gate
-    honestly reports 'not measured' rather than a fabricated family (the ledger's whole point is MEASURED, not
-    asserted)."""
+def _load_close(repo):
+    """Path-load scripts/close.py (its benchmark-scoring hooks resolve_benchmark_target / score_time_series are
+    only reachable from close.py main() today — this lets the AUTONOMOUS teardown reuse them). scripts/ is not on
+    the cli package path, so it's path-loaded exactly like model_ledger. None on any failure (best-effort)."""
+    try:
+        import importlib.util
+        p = Path(repo) / "scripts" / "close.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_runloop_close", str(p))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+# A4: the KNOWN executor convention — redstrike executors run on opus (the cyber-safeguard keeps authorized
+# pentest executors on opus; see redstrike-executor-model-opus). On the no-flag/no-env default path the exact
+# dispatched string is NOT observable, but the executor FAMILY is known by convention, so the executor axis is
+# recorded as this convention pin (provenance-tagged `executor-convention-pin`, never claiming an observed
+# dispatch) instead of leaving the whole executor axis empty on a vanilla `redstrike run`.
+EXECUTOR_CONVENTION_MODEL = "opus"
+
+
+def _resolve_leg_model(model) -> tuple[str | None, str | None]:
+    """(effective_model, source) a leg records on. An explicit ``--model`` / shard model, else an
+    ANTHROPIC_MODEL/REDSTRIKE_MODEL/CLAUDE_MODEL env string, is the REAL dispatched string → source
+    `dispatch-explicit`. On the no-flag/no-env default (the engine inherits the session model with no
+    deterministic string) the executor FAMILY is still known by convention → the convention pin
+    (``EXECUTOR_CONVENTION_MODEL``) tagged `executor-convention-pin`, so a vanilla `redstrike run` still
+    captures the executor axis WITHOUT fabricating an observed dispatch. Pure; honest provenance either way."""
     if str(model or "").strip():
-        return str(model).strip()
+        return str(model).strip(), "dispatch-explicit"
     for ev in ("ANTHROPIC_MODEL", "REDSTRIKE_MODEL", "CLAUDE_MODEL"):
         v = os.environ.get(ev)
         if str(v or "").strip():
-            return str(v).strip()
-    return None
+            return str(v).strip(), "dispatch-explicit"
+    return EXECUTOR_CONVENTION_MODEL, "executor-convention-pin"
 
 
 def record_leg_model(repo, eng_dir, model, *, role="executor", category=None, agent_id=None):
     """Stamp ONE dispatched leg/shard's model into runtime/model_ledger.json (Keystone A). Resolves the
-    effective model (``_resolve_leg_model``); SKIPS when it can't be determined. Returns the written entry or
-    None. Best-effort — never raises / never affects the leg (it is called from the per-leg + per-shard
-    dispatch, and from the interactive run path)."""
+    effective model + its PROVENANCE (``_resolve_leg_model``) — an explicit dispatch string when set, else the
+    known executor convention pin on the default path (so the executor axis is captured on the common
+    no-flag run too). Returns the written entry or None. Best-effort — never raises / never affects the leg
+    (it is called from the per-leg + per-shard dispatch, and from the interactive run path)."""
     try:
-        eff = _resolve_leg_model(model)
+        eff, source = _resolve_leg_model(model)
         if not eff:
             return None
         ml = _load_model_ledger(repo)
         if ml is None:
             return None
-        return ml.record_safe(eng_dir, role, eff, category=category, agent_id=agent_id)
+        return ml.record_safe(eng_dir, role, eff, category=category, agent_id=agent_id, source=source)
     except Exception:
         return None
 
@@ -1348,6 +1443,44 @@ def close_artifacts(repo: Path, eng_dir: Path, *, emit=None) -> None:
         if _materialize_report(eng, findings):
             emit(ui.info(f"reporting was skipped — materialized report/findings_consolidated.json from "
                          f"{len(findings)} authoritative finding(s) so the completeness gates arm at close"))
+    except Exception:
+        pass
+
+    # 4. A3 — record the REVIEWER / exhaustion-adversary / secondary-review model families this engagement
+    #    used, inferred from each producing agent's `model:` frontmatter PIN (the honest deterministic fallback:
+    #    the SubagentStop event does not reliably carry the subagent model). Without this the model ledger holds
+    #    only executor-leg records, so diversity_assessment() returns cross_model_available=False on essentially
+    #    every autonomous run and reviewer_split stays dark. Every record is source-tagged 'agent-frontmatter-pin'
+    #    so it never over-claims a runtime-proven dispatch. Idempotent + best-effort; never breaks close.
+    try:
+        ml = _load_model_ledger(repo)
+        if ml is not None:
+            wrote = ml.record_review_models_from_pins(eng, repo)
+            if wrote:
+                roles = sorted({w.get("role") for w in wrote})
+                emit(ui.info(f"model ledger: recorded {len(wrote)} reviewer/adversary dispatch(es) "
+                             f"({', '.join(r for r in roles if r)}) from the agent `model:` frontmatter pins "
+                             f"(provenance: agent-frontmatter-pin) — cross-model diversity is now measurable"))
+    except Exception:
+        pass
+
+    # 5. A2 — close-time MEASUREMENT scoring. score_time_series/resolve_benchmark_target ran ONLY from
+    #    scripts/close.py main() before, so an autonomous `redstrike run` against a lab appended NO
+    #    benchmark/score_series.jsonl row. Fire it here (autonomous teardown) too: a no-op for a real client
+    #    engagement (no runtime/benchmark_target marker), a scored + appended series row for a benchmarked one.
+    #    Best-effort and wrapped — it can NEVER fail the run.
+    try:
+        closemod = _load_close(repo)
+        if closemod is not None:
+            target = closemod.resolve_benchmark_target(eng, "")
+            if target:
+                out = closemod.score_time_series(eng, target)
+                if out:
+                    row = out.get("row") or {}
+                    rec = row.get("recall")
+                    emit(ui.info(f"benchmark score [{target}]: recall="
+                                 + (f"{rec:.1%}" if isinstance(rec, (int, float)) else "n/a")
+                                 + f" -> {out.get('series_path')} (close-time measurement row appended)"))
     except Exception:
         pass
 

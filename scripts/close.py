@@ -353,6 +353,33 @@ def _load_benchmark():
     return mod
 
 
+def _load_model_ledger():
+    """Path-load scripts/model_ledger.py (mirrors _load_benchmark). None on any failure."""
+    import importlib.util as _ilu
+    p = Path(__file__).resolve().parent / "model_ledger.py"
+    if not p.is_file():
+        return None
+    spec = _ilu.spec_from_file_location("rs_close_model_ledger", str(p))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def record_review_models(eng: Path) -> list:
+    """A3 (manual/benchmark close path): record the reviewer / exhaustion-adversary / secondary-review model
+    FAMILIES used, inferred from each producing agent's `model:` frontmatter PIN — the SAME deterministic,
+    provenance-tagged inference the autonomous teardown runs, so a close via `scripts/close.py` ALSO populates
+    the cross-model axis (not just the executor legs). Best-effort; returns the written entries or []."""
+    try:
+        ml = _load_model_ledger()
+        if ml is None:
+            return []
+        repo = Path(__file__).resolve().parent.parent
+        return ml.record_review_models_from_pins(eng, repo)
+    except Exception:
+        return []
+
+
 def resolve_benchmark_target(eng: Path, explicit: str = "") -> str:
     """The benchmark target this engagement scores against: the explicit --benchmark-target, else a one-line
     runtime/benchmark_target (or <eng>/benchmark_target) marker file, else "" (not benchmarked → skip). A
@@ -494,6 +521,14 @@ def main(argv=None) -> int:
                 print(f"[close] residuals: {_unc} un-cleaned test artifact(s) ({_flg} FLAGGED non-reversible) "
                       f"· {_rpd} background job(s) reaped — see runtime/residuals_summary.json "
                       f"(surface the flagged ones in the report).")
+    # A3 — record the reviewer / exhaustion-adversary / secondary-review model families from the agent
+    # frontmatter pins (the cross-model axis the executor-only ledger misses). Best-effort + idempotent.
+    _rm = record_review_models(eng)
+    if _rm:
+        _roles = sorted({str(w.get("role")) for w in _rm if w.get("role")})
+        print(f"[close] model ledger: recorded {len(_rm)} reviewer/adversary dispatch(es) "
+              f"({', '.join(_roles)}) from agent `model:` pins (provenance: agent-frontmatter-pin).")
+
     # Close-time MEASUREMENT hook: for a BENCHMARKED engagement (a resolvable target), score this run into the
     # committed score time-series + print the recall delta vs baseline. Best-effort; a no-op for a real client
     # engagement (no target). Runs before the Option A gate so the measurement is recorded regardless of it.

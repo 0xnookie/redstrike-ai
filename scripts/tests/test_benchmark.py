@@ -664,5 +664,43 @@ class TestGeneratorStampsSuite(unittest.TestCase):
             self.assertNotIn(sp["class"], g.PRESERVED)         # no overlap with the hand-authored seeds
 
 
+class ResumeSuccess(unittest.TestCase):
+    """A5 — auto-resume success-rate reader over per-engagement runtime/resume_outcome.json."""
+
+    def test_summary_headline_rate(self):
+        recs = [
+            {"trigger_reason": "max-invocations", "resumes": 2, "reached_done": True},
+            {"trigger_reason": "blocked-on-transport", "resumes": 1, "reached_done": False},
+            {"trigger_reason": "done", "resumes": 0, "reached_done": True},  # never needed a resume
+        ]
+        s = b.resume_success_summary(recs)
+        self.assertEqual(s["engagements"], 3)
+        self.assertEqual(s["engagements_with_resumes"], 2)
+        self.assertEqual(s["total_resumes"], 3)
+        self.assertEqual(s["reached_done"], 2)
+        self.assertEqual(s["resumed_reached_done"], 1)
+        self.assertEqual(s["resume_success_rate"], 0.5)   # 1 of 2 resumed engagements reached DONE
+        self.assertEqual(s["by_trigger"]["max-invocations"]["reached_done"], 1)
+
+    def test_empty_is_na(self):
+        s = b.resume_success_summary([])
+        self.assertEqual(s["engagements"], 0)
+        self.assertIsNone(s["resume_success_rate"])
+
+    def test_reader_and_discovery(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            eng = root / "eng-a"
+            (eng / "runtime").mkdir(parents=True)
+            (eng / "runtime" / "resume_outcome.json").write_text(
+                json.dumps({"trigger_reason": "wall-clock", "resumes": 1, "reached_done": True}),
+                encoding="utf-8")
+            (root / "eng-no-outcome").mkdir()                 # no resume_outcome.json → not discovered
+            got = b.read_resume_outcomes([eng])
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0]["engagement"], "eng-a")
+            self.assertEqual([p.name for p in b.discover_engagements(root)], ["eng-a"])
+
+
 if __name__ == "__main__":
     unittest.main()
