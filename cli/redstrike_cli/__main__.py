@@ -1569,6 +1569,83 @@ def cmd_retest(args, repo: Path) -> int:
     return 0
 
 
+# --- ci (diff-scoped continuous mode) --------------------------------------
+def _load_ci_scope(repo: Path):
+    """Load scripts/ci_scope.py by path (a repo script, not part of the installed CLI package), with
+    scripts/ on sys.path so its sibling imports (atomicio / surface_diff / scan_diff / coverage) resolve.
+    Returns the module, or None when the repo doesn't carry it."""
+    import importlib.util
+    p = repo / "scripts" / "ci_scope.py"
+    if not p.is_file():
+        return None
+    scripts_dir = str(p.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    spec = importlib.util.spec_from_file_location("redstrike_ci_scope", p)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_ci(args, repo: Path) -> int:
+    """CI diff-scoped continuous mode: SCOPE the engagement to only the CHANGED attack surface, then return
+    a CI-gating result. A SCOPING/orchestration wrapper over the existing pieces (surface_diff routing +
+    coverage.plan + scan_diff + SARIF/JUnit exports) — it is NOT a new attack class, findings producer, or
+    reviewer. The change is reduced to the routing SIGNALS it observably produces and fed through the SAME
+    coverage.plan() the orchestrator uses, so an out-of-scope class is `skipped` WITH a reason (never
+    silently dropped) and an in-scope class keeps its full escalation floor. It writes runtime/ci_scope.json
+    + runtime/diff_scope_signals.json (the restricted signal set a subsequent `redstrike run` / `coverage.py
+    --plan --signals` hunts within) and, when a baseline findings set is given, emits the SARIF/JUnit exports
+    + a new/fixed/unchanged summary and exits non-zero on a new in-scope finding.
+
+    Exit code: 0 = gate pass (or scope-only), 1 = gate FAIL (a new/raised in-scope finding), 2 = usage."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    ci = _load_ci_scope(repo)
+    if ci is None:
+        print(ui.err(f"ci_scope.py not found at {repo / 'scripts' / 'ci_scope.py'}"))
+        return 2
+    if not args.no_banner:
+        ui.print_banner(f"CI diff-scope · {eng_dir.name}")
+
+    # Build the argv for the single-source-of-truth script orchestration (ci_scope.main), forwarding the
+    # engagement + the change inputs + the gate inputs. The source checkout defaults to <engagement>/source
+    # (where `redstrike audit` clones it) when a --base ref is given and no explicit --source-dir.
+    argv = ["--engagement", str(eng_dir)]
+    if args.base:
+        argv += ["--base", args.base, "--head", args.head]
+        src = args.source_dir or str(eng_dir / "source")
+        argv += ["--source-dir", src]
+    for f in (args.changed_file or []):
+        argv += ["--changed-file", f]
+    if args.surface_baseline:
+        argv += ["--surface-baseline", args.surface_baseline]
+    if args.baseline_engagement:
+        argv += ["--baseline-engagement", args.baseline_engagement]
+    if args.baseline_findings:
+        argv += ["--baseline-findings", args.baseline_findings]
+    if args.min_severity:
+        argv += ["--min-severity", args.min_severity]
+    if args.md:
+        argv += ["--md", args.md]
+    if args.json:
+        argv += ["--json"]
+    if args.dry_run:
+        argv += ["--dry-run"]
+
+    try:
+        rc = ci.main(argv)
+    except SystemExit as e:  # argparse errors inside the script surface as a usage exit
+        return int(e.code) if isinstance(e.code, int) else 2
+    if not args.dry_run and not args.json:
+        print(ui.info(f"diff-scope recorded: {eng_dir / 'runtime' / 'ci_scope.json'}  ·  restricted hunt: "
+                      f"redstrike run {eng_dir.name} (routes within the recorded diff-scope signals)"))
+    return rc
+
+
 # --- parser ----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
@@ -1831,6 +1908,35 @@ def build_parser() -> argparse.ArgumentParser:
     acc.add_argument("--cookie", help="raw Cookie header value")
     acc.add_argument("--header", action="append", metavar="K: V", help="extra auth header (repeatable)")
 
+    ci_ = sub.add_parser(
+        "ci",
+        help="CI diff-scoped continuous mode: scope the engagement to only the CHANGED attack surface "
+             "(surface-diff and/or a git-diff of an authorized source checkout), then return a CI-gating "
+             "result (SARIF/JUnit + new/fixed/unchanged; non-zero on a new in-scope finding)")
+    ci_.add_argument("engagement", help="engagement id or path")
+    ci_.add_argument("--base", metavar="REF",
+                     help="git base ref to diff the source checkout against (<engagement>/source by default)")
+    ci_.add_argument("--head", metavar="REF", default="HEAD", help="git head ref (default: HEAD)")
+    ci_.add_argument("--source-dir", metavar="DIR",
+                     help="override the source checkout to git-diff (default: <engagement>/source)")
+    ci_.add_argument("--changed-file", action="append", metavar="PATH",
+                     help="explicit changed file (repeatable) — an alternative to --base git-diff")
+    ci_.add_argument("--surface-baseline", metavar="JSON",
+                     help="prior surface snapshot (normalized snapshot or host_discovery.json) to diff the "
+                          "engagement's current recon against")
+    ci_.add_argument("--baseline-engagement", metavar="ENG",
+                     help="build the baseline surface snapshot from this engagement dir instead")
+    ci_.add_argument("--baseline-findings", metavar="JSON",
+                     help="prior findings_consolidated.json to gate THIS run's findings against (enables the "
+                          "exit-code gate + SARIF/JUnit exports + new/fixed/unchanged summary)")
+    ci_.add_argument("--min-severity", choices=["critical", "high", "medium", "low", "info"],
+                     help="only FAIL the gate on a new/raised finding at or above this severity (default: any)")
+    ci_.add_argument("--md", metavar="PATH", help="also write a Markdown diff-scope + gate summary here")
+    ci_.add_argument("--json", action="store_true", help="print the ci_scope + gate as JSON")
+    ci_.add_argument("--dry-run", action="store_true",
+                     help="compute + print the diff-scope (and the gate, if a baseline is given); write NO "
+                          "files and always exit 0 (a CI preview)")
+
     # retest (T1.6): true one-click retest — re-run the owning class against ONE finding + its gate.
     rt = sub.add_parser(
         "retest",
@@ -1868,6 +1974,7 @@ _DISPATCH = {
     "preauth": cmd_preauth,
     "steer": cmd_steer,
     "retest": cmd_retest,
+    "ci": cmd_ci,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).
