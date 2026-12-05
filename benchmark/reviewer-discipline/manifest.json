@@ -4,8 +4,8 @@
   "note": "Unit suite for the FALSE-POSITIVE discipline of the per-class *-verify review gate itself. Each entry carries a FP fixture (a static over-claim findings.json with FP-shaped evidence the gate SHOULD reject) and a TP control fixture (a genuine finding the gate SHOULD accept). The runner (`python scripts/benchmark.py --reviewer-discipline`) invokes each reviewer headless against both arms and asserts REJECT for fp / ACCEPT for tp, emitting a per-reviewer pass number. The headless path degrades gracefully: with no `claude` CLI on PATH it runs a STRUCTURAL check only (validates the fixtures) and skips the live invocation, so CI without a key still passes. The `--selftest` invariant asserts every fixture maps to an existing `.claude/agents/<reviewer>.md` + a non-empty discipline rule, so the suite cannot rot.",
   "generated_by": "scripts/gen_reviewer_fixtures.py",
   "coverage": {
-    "classes": 99,
-    "reviewers_total": 100
+    "classes": 100,
+    "reviewers_total": 101
   },
   "verdict_contract": {
     "fp_arm_passes_when_verdict_is": [
@@ -805,6 +805,14 @@
       "discipline_rule": "Product + version evidenced (\u22652 signals). The ML-serving product AND its version are proven from the target via \u22652 independent signals (the product's default port + its API-index/health/version endpoint signature \u2014 Ray `/api/version`, MLflow `/health`+`/version`+the SPA shell, Triton `/v2`+`/v2/health/ready`, TorchServe `/ping`+`/models`, Jupyter `/api`+the tree/login page, Ollama `/api/version`, vLLM `/version`+`/v1/models`; `Server`/`Set-Cookie`/`X-*` banner; dashboard/SPA asset hash; js-analysis UI fingerprint) \u2014 not one banner, not a port guess. A single-signal product is `confidence: tentative`, not a version-CVE finding.",
       "fp": "ml-infra/fp",
       "tp": "ml-infra/tp"
+    },
+    {
+      "class": "desktop-extension",
+      "reviewer": "desktop-extension-verify",
+      "archetype": "capability-not-exercised",
+      "discipline_rule": "The weakness is demonstrated, not inferred. The PoC shows the actual effect \u2014 a secret recovered from the asar/bundle or extension, an exposed `ipcRenderer`/`runtime.onMessage`/`externally_connectable` channel INVOKED so it reaches a benign marker, a `nodeIntegration`/`contextIsolation`/`webSecurity` gap REPRODUCED with a harmless canary (a benign marker file / a `calc`-equivalent), an insecure (unsigned/HTTP) auto-update request INTERCEPTED, or a custom-protocol/deep-link handler TRIGGERED to a benign effect \u2014 not just \"`webPreferences` sets `nodeIntegration:true`\", \"the manifest requests `<all_urls>`\", or \"a scanner flagged it\". A manifest-only / config-only / scanner-only observation is a lead, not a finding.",
+      "fp": "desktop-extension/fp",
+      "tp": "desktop-extension/tp"
     }
   ]
 }
