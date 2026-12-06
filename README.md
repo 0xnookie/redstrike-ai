@@ -87,11 +87,11 @@ Those tiers are the *structure*; this is the *flow*. Authorization → recon →
 
 <div align="center">
 
-<img src="assets/engagement-flow-v3.svg" alt="The engagement flow — authorization &amp; scope gate &rarr; recon &rarr; a gated, model-diverse hunt (per-class executor &rarr; independent verify reviewer) with feedback loops &rarr; recall audit &amp; cross-model exhaustion gate &rarr; report" width="100%" />
+<img src="assets/engagement-flow-animated.svg" alt="Animated engagement flow — probes pass the authorization gate and recon, fan out to per-class executors, and stop at an independent &lt;class&gt;-verify reviewer that accepts or rejects each finding; accepted findings pass the recall audit and a cross-model exhaustion adversary before the report. New surface loops back to recon, and a gap the adversary finds reopens the hunt." width="100%" />
 
 </div>
 
-**Legend —** 🟣 gate · 🔴 recon / executor · 🔵 independent reviewer & cross-model adversary · 🟢 output. The two loops are the whole point: **confirmed findings flow back into recon** (re-convergence, until a fixpoint — an SSRF that reveals an internal host reopens that surface), and **a gap the adversary names reopens the hunt** (it's a hard gate, not advice).
+**Legend —** red packets are probes in flight · white packets are reviewer-accepted findings · ✕ marks a finding the reviewer rejected · dashed lines are the feedback loops. The two loops are the whole point: **confirmed findings flow back into recon** (re-convergence, until a fixpoint — an SSRF that reveals an internal host reopens that surface), and **a gap the adversary names reopens the hunt** (it's a hard gate, not advice).
 
 <details>
 <summary>The same flow as a Mermaid diagram (click to expand)</summary>
