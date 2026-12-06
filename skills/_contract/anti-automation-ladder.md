@@ -32,6 +32,11 @@ Imported by every web-touching skill (js-analysis, content-discovery, every vuln
     403/429 shell — hosts that were just 200 now all blocked — your **egress itself** is banned, so the
     "stop that host" above does nothing here: **halt active work from that egress entirely** (field lesson:
     one signature flood flipped ~1200 recon-200 hosts to the WAF 403 shell off a single egress).
+    `scripts/rs_http.py` now enforces this MECHANICALLY: it baselines a benign known-good path per host and,
+    when a recon-200 path flips to 403/429 across ≥2 hosts within a window, trips a **circuit breaker** that
+    raises `EgressBannedError` and HALTS every active send estate-wide (`RS_EGRESS_BREAKER=0` disables it; it
+    auto-clears after a cool-off; `rs_http.py --reset-egress-breaker` clears it after you rotate/back off).
+    It is **detection only** — it never disguises or rotates the client (that stays barred below).
   - **Recovery is halt / back-off / rotate egress — never evade.** After an IP-ban: pause and let the ban
     lapse, or rotate to a fresh *authorized* egress and resume **gently + WAF-safe**. Disguising the client to
     beat the WAF stays barred (`roe-gate.md`); authorized evasion-to-exploit is a separate, scoped capability
