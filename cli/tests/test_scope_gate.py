@@ -320,9 +320,12 @@ class TestWriteGate(unittest.TestCase):
     here). GET is never gated; interactive (non-defer) is untouched; RS_WRITE_GATE=0 disables it."""
 
     POST_URL = "https://app.acme.com/api/comments"
+    # D5(a): a covering production-write grant is write-safe only with a recorded revert route
+    # (cleanup_method/delete_path) or an explicit irreversible_ack.
     COVER = [{"scope_granted": "POST a benign marker to app.acme.com/api/comments",
               "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z",
-              "write_class": "production-write"}]
+              "write_class": "production-write",
+              "cleanup_method": "operator deletes the test comment via the admin UI"}]
 
     def _d(self, cmd, **kw):
         kw.setdefault("defer", True)
@@ -357,11 +360,26 @@ class TestWriteGate(unittest.TestCase):
     def test_parent_grant_covers_subresource(self):
         cover = [{"scope_granted": "DELETE a test record under app.acme.com/api/comments",
                   "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z",
-                  "write_class": "production-write"}]
+                  "write_class": "production-write", "irreversible_ack": True}]
         self.assertEqual(
             self._d("curl -X DELETE https://app.acme.com/api/comments/42", grants=cover)["decision"], "pass")
         self.assertEqual(
             self._d("curl -X DELETE https://app.acme.com/api/profiles/42", grants=cover)["decision"], "deny")
+
+    def test_production_write_without_revert_route_denied(self):
+        # D5(a) parity: a covering production-write grant with NO revert route and NO irreversible_ack is
+        # DENIED with the write-safety remedy (probe for a delete route / prefer a readback).
+        bare = [{"scope_granted": "POST a benign marker to app.acme.com/api/comments", "granted_by": "Op",
+                 "granted_at": "2026-01-01T00:00:00Z", "write_class": "production-write"}]
+        out = self._d(f"curl -X POST {self.POST_URL}", grants=bare)
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("write-safety", out["reason"])
+
+    def test_production_write_with_irreversible_ack_passes(self):
+        acked = [{"scope_granted": "POST a benign marker to app.acme.com/api/comments", "granted_by": "Op",
+                  "granted_at": "2026-01-01T00:00:00Z", "write_class": "production-write",
+                  "irreversible_ack": True}]
+        self.assertEqual(self._d(f"curl -X POST {self.POST_URL}", grants=acked)["decision"], "pass")
 
     def test_reversible_grant_without_delete_path_denied(self):
         norev = [{"scope_granted": "POST to app.acme.com/api/comments", "granted_by": "Op",

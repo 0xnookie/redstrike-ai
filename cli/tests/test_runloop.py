@@ -985,6 +985,64 @@ class TestSoloStopGuidance(unittest.TestCase):
         self.assertIn("--max-budget-usd", g)
         self.assertIn("20.00", g)
 
+    def test_scope_misconfig_is_not_redrivable(self):
+        # D5b: a scope/config misconfig tells the operator to FIX scope.yaml + relaunch WITHOUT --resume
+        # (a bare resume would re-hit the same unfixable wall).
+        g = runloop.solo_stop_guidance(runloop.SCOPE_MISCONFIG, "acme-eng")
+        self.assertIn(runloop.SCOPE_MISCONFIG, g)
+        self.assertIn("NOT redrivable", g)
+        self.assertIn("redstrike run acme-eng --autonomous", g)
+        self.assertNotIn("--resume", g)
+
+
+def _write_scope_json(eng_dir, scope):
+    (pathlib.Path(eng_dir) / "runtime" / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+
+
+class TestScopeMisconfigPreflight(unittest.TestCase):
+    """D5b: a genuine scope/config misconfig (a path in the host-only `domains` field) makes the scope gate
+    deny EVERY active request -> degraded-empty. The loop catches it in a PREFLIGHT and fails FAST, before
+    spending a single leg, with the exact fix — instead of re-driving the same unfixable blocker ~3x."""
+
+    def test_drive_fails_fast_without_running_a_leg(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending", "findings_count": 0}])
+            _write_scope_json(eng, {"in_scope": {"domains": ["acme.com/app/login"], "urls": []}})
+            engine = _FakeEngine([_Leg(cost=5.0, tool_calls=9)])  # would be expensive IF it ran
+            res = _drive(engine, eng, gate=_gate([2]))
+            self.assertEqual(res.reason, runloop.SCOPE_MISCONFIG)
+            self.assertEqual(res.invocations, 0)
+            self.assertEqual(engine.run_count, 0)          # NO leg ran -> $0 wasted
+            self.assertEqual(res.cumulative_cost, 0.0)
+            self.assertIn("MISCONFIGURED", res.stop_detail)
+
+    def test_scope_misconfig_is_terminal_not_resumable(self):
+        # the preflight reason classifies to STOP (non-redrivable) even with outstanding re-drivable work.
+        self.assertIn(runloop.SCOPE_MISCONFIG, runloop.TERMINAL_STOP_REASONS)
+        self.assertEqual(
+            runloop.classify_resume(runloop.SCOPE_MISCONFIG, 5, 0, resumes=0, max_resumes=8),
+            runloop.STOP)
+
+    def test_wellformed_scope_does_not_trip_preflight(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending", "findings_count": 0}])
+            _write_scope_json(eng, {"in_scope": {"domains": ["acme.com", "*.acme.com"],
+                                                 "urls": ["https://acme.com/app/login"]}})
+            engine = _FakeEngine([_Leg(cost=0.1, tool_calls=5, side_effect=lambda e: _write_ledger(
+                e, [{"id": "xss", "status": "attempted", "findings_count": 1}]))])
+            res = _drive(engine, eng, gate=_gate([0]))
+            self.assertEqual(res.reason, runloop.DONE)
+            self.assertEqual(engine.run_count, 1)           # the leg ran normally
+
+    def test_absent_scope_json_does_not_trip_preflight(self):
+        # no runtime/scope.json (fail-safe) => never a false stop; the loop runs as before.
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending", "findings_count": 0}])
+            engine = _FakeEngine([_Leg(cost=0.1, tool_calls=5, side_effect=lambda e: _write_ledger(
+                e, [{"id": "xss", "status": "attempted", "findings_count": 1}]))])
+            res = _drive(engine, eng, gate=_gate([0]))
+            self.assertEqual(res.reason, runloop.DONE)
+
 
 class TestPlanPreSteps(unittest.TestCase):
     """#4: the loop runs the plan scripts ITSELF as deterministic pre-steps instead of relying on the model.
@@ -1498,6 +1556,20 @@ class TestDrivePool(unittest.TestCase):
             self.assertIn("Continue Redstrike engagement", engine.prompts[2])
             self.assertIn("Continue Redstrike engagement", engine.prompts[3])
             self.assertIn("sqli", engine.prompts[2])  # the continue-prompt names the still-outstanding class
+
+    def test_pool_fails_fast_on_scope_misconfig_without_a_wave(self):
+        # D5b: the pool honours the SAME non-redrivable preflight as drive — no shard fans out.
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending"}])
+            _write_scope_json(eng, {"in_scope": {"domains": ["acme.com/app"], "urls": []}})
+            engine = _FakePoolEngine({"A": [_PoolLeg(cost=5.0, tool_calls=9)],
+                                      "B": [_PoolLeg(cost=5.0, tool_calls=9)]})
+            factory = _RecordingFactory()
+            res = _drive_pool(engine, eng, gate=_gate([2]), models="A,B", executor_factory=factory)
+            self.assertEqual(res.reason, runloop.SCOPE_MISCONFIG)
+            self.assertEqual(res.invocations, 0)
+            self.assertEqual(factory.made, 0)        # no executor was even created -> $0 wasted
+            self.assertEqual(res.cumulative_cost, 0.0)
 
 
 # ============================================================================

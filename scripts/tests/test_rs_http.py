@@ -350,16 +350,49 @@ class TestWriteGate(unittest.TestCase):
             rs_http.request("DELETE", self.URL, engagement=eng, scope=SCOPE, opener=_FakeOpener())
 
     def test_covering_grant_allows(self):
+        # D5(a): a covering production-write grant allows the write when it records a revert route
+        # (cleanup_method) — the preferred, confirmable discipline.
         eng = self._ctx_eng(grants=[{
             "scope_granted": "POST a benign marker to app.example.com/api/comments",
             "granted_by": "Op <op@x>", "granted_at": "2026-01-01T00:00:00Z",
-            "write_class": "production-write"}])
+            "write_class": "production-write",
+            "cleanup_method": "operator deletes the test comment via the admin UI"}])
         op = _FakeOpener(_FakeResp(status=201, body=b"created"))
         r = rs_http.request("POST", self.URL, engagement=eng, scope=SCOPE, opener=op)
         self.assertEqual(r.status, 201)
         self.assertEqual(len(op.calls), 1)
         rec = json.loads((eng / "runtime" / rs_http.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
         self.assertEqual(rec["write_gate"], "approved")
+
+    def test_production_write_without_revert_route_refused(self):
+        # D5(a) HARD pre-write step: a covering production-write grant with NO delete_path/cleanup_method
+        # and NO irreversible_ack is REFUSED (probe for a delete route first; prefer a readback).
+        eng = self._ctx_eng(grants=[{
+            "scope_granted": "POST a benign marker to app.example.com/api/comments",
+            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z",
+            "write_class": "production-write"}])     # no revert route, no ack
+        op = _FakeOpener()
+        with self.assertRaises(rs_http.WriteGateError):
+            rs_http.request("POST", self.URL, engagement=eng, scope=SCOPE, opener=op)
+        self.assertEqual(op.calls, [], "a write-safety refusal must not reach the opener")
+
+    def test_production_write_with_irreversible_ack_allows(self):
+        # D5(a): explicit operator confirmation of the irreversibility unblocks the non-reversible write.
+        eng = self._ctx_eng(grants=[{
+            "scope_granted": "POST a benign marker to app.example.com/api/comments",
+            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z",
+            "write_class": "production-write", "irreversible_ack": True}])
+        r = rs_http.request("POST", self.URL, engagement=eng, scope=SCOPE, opener=_FakeOpener())
+        self.assertEqual(r.status, 200)
+
+    def test_write_safety_helper(self):
+        ok, why = rs_http._grant_write_safety_ok({"write_class": "production-write"})
+        self.assertFalse(ok)
+        self.assertIn("delete route", why)
+        self.assertTrue(rs_http._grant_write_safety_ok(
+            {"write_class": "production-write", "cleanup_method": "admin UI"})[0])
+        self.assertTrue(rs_http._grant_write_safety_ok(
+            {"write_class": "production-write", "irreversible_ack": True})[0])
 
     def test_grant_for_other_endpoint_does_not_cover(self):
         # incident #1: a grant must not be stretched to an endpoint it never names.
@@ -372,9 +405,11 @@ class TestWriteGate(unittest.TestCase):
 
     def test_parent_grant_covers_subresource(self):
         # a grant for the collection endpoint covers a dynamic sub-resource; a sibling tree does not.
+        # (irreversible_ack keeps this test focused on PATH coverage, past the D5(a) write-safety check.)
         eng = self._ctx_eng(grants=[{
             "scope_granted": "DELETE a test record under app.example.com/api/comments",
-            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z", "write_class": "production-write"}])
+            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z", "write_class": "production-write",
+            "irreversible_ack": True}])
         r = rs_http.request("DELETE", "https://app.example.com/api/comments/42",
                             engagement=eng, scope=SCOPE, opener=_FakeOpener())
         self.assertEqual(r.status, 200)

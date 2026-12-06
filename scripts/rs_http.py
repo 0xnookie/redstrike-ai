@@ -491,17 +491,47 @@ def _grant_covers(grant: dict, method: str, host: str, path: str) -> bool:
     return _grant_names_method(text, method)
 
 
-def _grant_reversibility_ok(grant: dict) -> bool:
-    """A grant whose basis is reversible is INVALID without a recorded undo route (roe-gate.md §2):
-    a `reversible-self-write` write_class REQUIRES a `delete_path`; `reversible: true` requires a
-    `delete_path` OR a `cleanup_method` (approvals.schema.json). Any other class (production-write /
-    destructive / probe) does not claim reversibility here, so it is not refused on this ground."""
+def _grant_write_safety_ok(grant: dict) -> tuple[bool, str]:
+    """D5(a) HARD pre-write safety check: (ok, reason) for whether a covering grant may actually carry a
+    mutating write. Encodes "probe for a delete route FIRST; if none, STOP for explicit operator confirm;
+    PREFER a read-only readback to prove a write" (redstrike-nonreversible-write-approval / write-vs-probe.md)
+    as a mechanical gate — the 20min incident left an un-deletable test comment because a production-write
+    grant with no recorded revert route passed unchecked.
+
+    Rules (a grant has a RECORDED REVERT ROUTE iff it carries `delete_path` or `cleanup_method`):
+      * `reversible-self-write` → INVALID without a `delete_path` (roe-gate.md §2) — the existing rule.
+      * `reversible: true`       → requires `delete_path` OR `cleanup_method`                 — existing rule.
+      * any OTHER mutating write (production-write / destructive / unspecified) → it must EITHER record a
+        revert route (the preferred discipline: probe + record the delete route before the write) OR be
+        EXPLICITLY acknowledged irreversible (`irreversible_ack: true` — the operator confirmed the
+        non-reversible test residue is accepted). With neither it is REFUSED, with the remedy."""
     wc = str(grant.get("write_class", "") or "").lower()
+    has_revert = bool(grant.get("delete_path") or grant.get("cleanup_method"))
     if wc == "reversible-self-write":
-        return bool(grant.get("delete_path"))
+        if not grant.get("delete_path"):
+            return (False, "the covering approval claims a reversible-self-write basis but records no "
+                    "delete_path — INVALID (roe-gate.md §2); probe + record the delete route BEFORE the write")
+        return True, ""
     if grant.get("reversible") is True:
-        return bool(grant.get("delete_path") or grant.get("cleanup_method"))
-    return True
+        if not has_revert:
+            return (False, "the covering approval claims reversible:true but records no delete_path/"
+                    "cleanup_method — probe + record the revert route BEFORE the write (roe-gate.md §2)")
+        return True, ""
+    # a NON-reversible mutating write (production-write / destructive / unspecified basis):
+    if has_revert:
+        return True, ""   # a revert route was probed + recorded — the preferred, confirmable discipline
+    if grant.get("irreversible_ack") is True:
+        return True, ""   # the operator explicitly confirmed a non-reversible write + accepted the residue
+    return (False, "this mutating write records NO delete_path/cleanup_method and is not acknowledged "
+            "irreversible — probe for a delete route FIRST; if none exists, PREFER a read-only readback to "
+            "prove the write, or record `irreversible_ack: true` (explicit operator confirmation that the "
+            "non-reversible test residue is accepted). See write-vs-probe.md")
+
+
+def _grant_reversibility_ok(grant: dict) -> bool:
+    """Backward-compatible bool wrapper over `_grant_write_safety_ok` (kept so any external caller keeps
+    working). True iff the grant may carry the write under the D5(a) write-safety rules."""
+    return _grant_write_safety_ok(grant)[0]
 
 
 def write_gate_verdict(method: str, url: str, grants, *, probe: bool = False,
@@ -540,12 +570,15 @@ def write_gate_verdict(method: str, url: str, grants, *, probe: bool = False,
         return (False,
                 f"no covering approval in runtime/{APPROVALS_NAME} for mutating {method} "
                 f"{host}{path or '/'} — record a grant (roe-gate.md §2) or declare a probe", "refuse")
-    if not any(_grant_reversibility_ok(g) for g in covering):
-        return (False,
-                f"the covering approval for {method} {host}{path or '/'} claims a reversible basis "
-                f"but records no delete_path — a reversible-self-write is INVALID without one "
-                f"(roe-gate.md §2); it is a production write and needs the full gate", "refuse")
-    return True, "covered by a recorded approval grant", "approved"
+    # D5(a) write-safety: a covering grant must ALSO pass the hard pre-write check (a recorded revert route,
+    # or an explicit irreversible acknowledgement) — probe for a delete route first; prefer a read-only
+    # readback to prove the write. Surface the SPECIFIC safety reason from a covering grant.
+    safety = [_grant_write_safety_ok(g) for g in covering]
+    if not any(ok for ok, _ in safety):
+        reason = next((why for ok, why in safety if not ok and why), "write-safety check failed")
+        return (False, f"the covering approval for {method} {host}{path or '/'} fails write-safety: {reason}",
+                "refuse")
+    return True, "covered by a recorded, write-safe approval grant", "approved"
 
 
 # --------------------------------------------------------------------------- rate throttle
@@ -1257,12 +1290,21 @@ def selftest() -> int:
     assert write_gate_verdict("GET", url, [])[0] is True, "a read is never gated"
     assert write_gate_verdict("HEAD", url, [])[0] is True
     assert write_gate_verdict("POST", url, [])[0] is False, "a mutating request with no grant is refused"
-    # a covering production-write grant allows it
-    cover = {"scope_granted": "POST a benign marker to app.example.com/api/comments",
-             "write_class": "production-write"}
-    assert write_gate_verdict("POST", url, [cover])[0] is True, "a covering grant allows the write"
+    # D5(a) write-safety: a covering production-write grant with NO revert route and NO irreversible_ack is
+    # REFUSED (probe for a delete route first / prefer a readback / confirm the irreversibility).
+    bare = {"scope_granted": "POST a benign marker to app.example.com/api/comments",
+            "write_class": "production-write"}
+    ok0, reason0, _ = write_gate_verdict("POST", url, [bare])
+    assert ok0 is False and "write-safety" in reason0, "a non-reversible write with no revert route/ack is refused"
+    assert _grant_write_safety_ok(bare)[0] is False
+    # a covering production-write grant WITH a recorded revert route (the preferred discipline) allows it
+    cover = dict(bare, cleanup_method="operator deletes the test comment via the admin UI")
+    assert write_gate_verdict("POST", url, [cover])[0] is True, "a recorded revert route allows the write"
+    # OR with an explicit irreversible acknowledgement (operator confirmed the residue is accepted)
+    acked = dict(bare, irreversible_ack=True)
+    assert write_gate_verdict("POST", url, [acked])[0] is True, "an explicit irreversible_ack allows the write"
     # a grant that names a DIFFERENT endpoint must NOT be stretched to this one (incident #1)
-    other = {"scope_granted": "POST to app.example.com/api/profile", "write_class": "production-write"}
+    other = dict(bare, scope_granted="POST to app.example.com/api/profile")
     assert write_gate_verdict("POST", url, [other])[0] is False, "a grant can't be stretched to an uncovered endpoint"
     # a grant for the collection endpoint DOES cover a sub-resource under it (dynamic id)
     assert write_gate_verdict("POST", "https://app.example.com/api/comments/42", [cover])[0] is True, \

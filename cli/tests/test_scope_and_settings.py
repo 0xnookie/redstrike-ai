@@ -44,6 +44,33 @@ class TestScope(unittest.TestCase):
         }
         self.assertTrue(scope.is_complete(good)[0])
 
+    def test_scope_config_problems_clean_when_wellformed(self):
+        # bare hosts, *.-wildcards and host:port are all valid host-only `domains` entries.
+        good = {"in_scope": {"domains": ["acme.com", "*.acme.com", "app.acme.com:8443"], "urls": []}}
+        self.assertEqual(scope.scope_config_problems(good), [])
+
+    def test_scope_config_problems_flags_path_in_domains(self):
+        # a PATH in the host-only `domains` field is the $8-wasted misconfig: the gate matches `domains` by
+        # host only, so the entry matches NOTHING and every request is denied (degraded-empty).
+        bad = {"in_scope": {"domains": ["acme.com/app/login"], "urls": []}}
+        probs = scope.scope_config_problems(bad)
+        self.assertEqual(len(probs), 1)
+        self.assertIn("in_scope.domains", probs[0])
+        self.assertIn("in_scope.urls", probs[0])      # names the exact fix
+        self.assertIn("acme.com", probs[0])           # keeps the bare host
+
+    def test_scope_config_problems_flags_scheme_and_userinfo(self):
+        self.assertIn("SCHEME", scope._host_field_problem("https://acme.com"))
+        self.assertIn("userinfo", scope._host_field_problem("user@acme.com"))
+        self.assertIn("query", scope._host_field_problem("acme.com?x=1"))
+        self.assertEqual(scope._host_field_problem("acme.com:8443"), "")   # host:port is fine
+
+    def test_scope_config_problems_checks_out_of_scope_too(self):
+        bad = {"in_scope": {"domains": ["acme.com"]}, "out_of_scope": {"domains": ["acme.com/admin"]}}
+        probs = scope.scope_config_problems(bad)
+        self.assertEqual(len(probs), 1)
+        self.assertIn("out_of_scope.domains", probs[0])
+
     def test_enablements_absent_not_projected(self):
         # No enablements block => the projection carries none (gate stays OFF, byte-identical to before).
         proj = scope.build_projection({"engagement": "x", "oob": {"collaborator": "abc.oast.me"}})

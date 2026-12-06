@@ -174,6 +174,49 @@ def is_complete(scope: dict) -> tuple[bool, list[str]]:
     return (not problems), problems
 
 
+# --- scope CONFIG misconfiguration detector (D5b) ----------------------------------------------------- #
+# A genuine, UN-redrivable failure mode: the operator puts a value with a PATH (or scheme / query) into a
+# HOST-ONLY field (`in_scope.domains` / `out_of_scope.domains`). The scope gate matches `domains` by HOST
+# only (normalize_host strips any `:port`, but a `/path` makes the token never equal a bare host), so the
+# entry matches nothing — every active request to the real host classifies `unknown` and is DENIED, the whole
+# run degrades to empty, and the resume loop re-drives the SAME unfixable blocker ~3x (~$8 wasted) because the
+# config is broken, not the surface. `is_complete` passes it (the field is non-empty), so this is a SEPARATE,
+# targeted check: a path in a host-only field is a CONFIG error with an exact fix (move it to `urls`), caught
+# BEFORE the loop spends a leg and classified NON-redrivable. Pure (parsed scope in, problem strings out).
+def _host_field_problem(value: str) -> str:
+    """A one-line reason+fix iff a host-only `domains` entry carries a scheme / path / query / fragment /
+    userinfo (it belongs in `urls`), else "". A bare host, `*.`-wildcard, or `host:port` is fine."""
+    v = str(value or "").strip()
+    if not v:
+        return ""
+    if "://" in v:
+        return (f"'{v}' has a URL SCHEME — a host-only `domains` entry must be a bare host "
+                f"(e.g. app.example.com or *.example.com); move the full URL to `in_scope.urls`")
+    if "@" in v:
+        return (f"'{v}' has userinfo ('@') — `domains` is host-only; put the full URL in `in_scope.urls`")
+    # strip an explicit :port before the path check (host:port IS allowed in a host-only field)
+    hostpart = v.split("/", 1)[0]
+    if "/" in v or "?" in v or "#" in v:
+        return (f"'{v}' has a PATH/query in a host-only `domains` field — the scope gate matches `domains` by "
+                f"HOST only, so this matches NOTHING and every request is DENIED (degraded-empty). Move it to "
+                f"`in_scope.urls` (which carries paths) and keep only the bare host '{hostpart}' in `domains`")
+    return ""
+
+
+def scope_config_problems(scope: dict) -> list[str]:
+    """Return a list of CONFIG misconfigurations that would make the scope gate deny all active requests
+    (host-only `domains` entries that carry a path / scheme / query). Empty when the scope is well-formed.
+    Deterministic + pure — the runloop uses it to FAIL FAST (non-redrivable) with the exact fix instead of
+    re-driving the same unfixable blocker. Checks both in_scope and out_of_scope `domains`."""
+    problems: list[str] = []
+    for which in ("in_scope", "out_of_scope"):
+        for d in (scope.get(which, {}) or {}).get("domains", []) or []:
+            why = _host_field_problem(d)
+            if why:
+                problems.append(f"{which}.domains: {why}")
+    return problems
+
+
 def summary_lines(scope: dict) -> list[str]:
     ins = scope.get("in_scope", {}) or {}
     out = scope.get("out_of_scope", {}) or {}
