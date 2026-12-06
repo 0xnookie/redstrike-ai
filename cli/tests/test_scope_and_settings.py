@@ -130,8 +130,84 @@ class TestEnablementSeam(unittest.TestCase):
                 # an empty (declared-but-none) value still turns the gate ON (flag present, empty arg)
                 launch._seed_coverage_ledger(eng, repo_root, sys.executable, enablements="")
                 self.assertIn("--enablements", captured["cmd"])
+                # D4: a waive list is threaded as --waive-enablements
+                launch._seed_coverage_ledger(eng, repo_root, sys.executable, enablements="",
+                                             waive="identity-B")
+                self.assertIn("--waive-enablements", captured["cmd"])
+                j = captured["cmd"].index("--waive-enablements")
+                self.assertEqual(captured["cmd"][j + 1], "identity-B")
         finally:
             launch.subprocess.run = orig
+
+
+class TestEnablementDefaultOn(unittest.TestCase):
+    """D4: the autonomous launcher DEFAULTS the honest-coverage gate ON, DETECTS the needed enablements, and
+    surfaces ONE consolidated up-front ask — while a WAIVED enablement still ROUTES the class (recall floor)."""
+
+    def test_resolve_for_mode_declared_wins_either_mode(self):
+        from redstrike_cli import launch
+        scope = {"enablements": {"identity_b": True}}
+        self.assertEqual(launch._resolve_enablements_for_mode(scope, "autonomous"), "identity-B")
+        self.assertEqual(launch._resolve_enablements_for_mode(scope, "interactive"), "identity-B")
+
+    def test_resolve_for_mode_autonomous_defaults_on_when_undeclared(self):
+        from redstrike_cli import launch
+        # autonomous + no declaration -> "" (gate ON): honest blocked:needs-enablement up front
+        self.assertEqual(launch._resolve_enablements_for_mode({}, "autonomous"), "")
+        # interactive + no declaration -> None (gate OFF, unchanged — human is in the loop)
+        self.assertIsNone(launch._resolve_enablements_for_mode({}, "interactive"))
+
+    def test_scope_waived_enablements(self):
+        from redstrike_cli import launch
+        self.assertIsNone(launch._scope_waived_enablements({}))
+        self.assertIsNone(launch._scope_waived_enablements({"enablements": {"identity_b": True}}))
+        self.assertEqual(
+            launch._scope_waived_enablements({"enablements": {"waive": ["identity-B", "oob"]}}),
+            "identity-B,oob")
+
+    def test_enablement_asks_from_ledger_and_render(self):
+        from redstrike_cli import launch
+        led = {"categories": [
+            {"id": "authz", "blocked_kind": "needs-enablement", "needs_enablement": ["identity-B"]},
+            {"id": "xss", "status": "pending"},
+        ]}
+        asks = launch._enablement_asks_from_ledger(led)
+        self.assertEqual(asks, {"identity-B": ["authz"]})
+        md = launch._render_enablement_ask(asks, "acme-eng")
+        self.assertIn("identity-B", md)
+        self.assertIn("authz", md)
+        self.assertIn("enablements.waive", md)   # names the waive escape hatch
+
+    def test_surface_writes_file_and_note_then_clears_when_resolved(self):
+        import tempfile
+        from redstrike_cli import launch
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "runtime").mkdir()
+            # a blocked:needs-enablement ledger -> the ask file + a one-line note
+            (eng / "coverage_ledger.json").write_text(json.dumps({"categories": [
+                {"id": "authz", "blocked_kind": "needs-enablement", "needs_enablement": ["identity-B"]}]}),
+                encoding="utf-8")
+            note = launch._surface_enablement_ask(eng, "acme-eng")
+            self.assertTrue(note)
+            self.assertIn("identity-B", note)
+            self.assertTrue((eng / "runtime" / "enablement_ask.md").is_file())
+            # re-plan with the enablement satisfied -> no ask -> the stale file is removed + empty note
+            (eng / "coverage_ledger.json").write_text(json.dumps({"categories": [
+                {"id": "authz", "status": "pending"}]}), encoding="utf-8")
+            note2 = launch._surface_enablement_ask(eng, "acme-eng")
+            self.assertEqual(note2, "")
+            self.assertFalse((eng / "runtime" / "enablement_ask.md").is_file())
+
+    def test_projection_carries_waive_and_backend_only_when_present(self):
+        # byte-identical projection when neither is declared; carried when present.
+        bare = scope.build_projection({"engagement": "x", "enablements": {"identity_b": True}})
+        self.assertNotIn("waive", bare["enablements"])
+        self.assertNotIn("browser_backend", bare["enablements"])
+        rich = scope.build_projection({"engagement": "x", "enablements": {
+            "identity_b": True, "waive": ["identity-B"], "browser_backend": "playwright"}})
+        self.assertEqual(rich["enablements"]["waive"], ["identity-B"])
+        self.assertEqual(rich["enablements"]["browser_backend"], "playwright")
 
 
 class TestSettings(unittest.TestCase):

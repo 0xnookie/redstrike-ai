@@ -190,6 +190,16 @@ enablement-gated class is still **routed** in `coverage_ledger.json` and owed in
 the strategist) records the `blocked: needs-enablement` coverage status, and the class runs in full the
 moment the enablement arrives, or is caught by the §2c coverage gate + §2d recall audit if it is not.
 
+**Default-ON for autonomous runs (D4).** An AUTONOMOUS launch now turns this gate ON by default even when
+`scope.yaml` declares no `enablements:` block: a class needing an enablement is honestly `blocked:needs-enablement`
+up front instead of shallow-tested into a false clean. The launcher auto-detects the needs and writes the ONE
+consolidated ask to **`runtime/enablement_ask.md`** (named per enablement + its classes). The recall-safe FLOOR
+is the **waiver**: `scope.yaml` `enablements.waive: [identity-B, …]` keeps the gated class **routed** (a shallow
+single-identity / in-band pass still runs, annotated `enablement_waived` = limited-faithfulness) — never a silent
+skip. So each gated class ends in exactly one of three honest states: PROVIDED → full pass · WAIVED → routed
+shallow pass (re-run to deepen) · neither → `blocked:needs-enablement` (re-drivable gap, surfaced in the ask).
+Interactive runs with no declaration keep the gate OFF (a human is in the loop to supply a 2nd identity live).
+
 ## Session-dependence-aware ordering (dead-session reorder — ORDER + ANNOTATION only)
 The real failure this guards against: a short-lived (~1h) web user token expires mid-run, and the
 orchestrator keeps burning AUTHED leads into a dead token while **session-INDEPENDENT** classes

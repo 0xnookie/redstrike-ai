@@ -103,6 +103,15 @@ def build_projection(scope_yaml: dict) -> dict:
             "browser": bool(en.get("browser")),
             "held_probe": bool(en.get("held_probe")),
         }
+        # (D4) the operator's explicit WAIVE list: enablements they accept running WITHOUT (a shallow pass still
+        # runs — recall-safe floor). Projected ONLY when non-empty, so an engagement that doesn't waive keeps a
+        # byte-identical enablements block. `browser_backend` (D2) rides here too when declared.
+        waive = _strlist(en.get("waive"))
+        if waive:
+            proj["enablements"]["waive"] = waive
+        backend = str(en.get("browser_backend", "")).strip()
+        if backend:
+            proj["enablements"]["browser_backend"] = backend
     # White-box source audit: carry the `source:` block into the runtime projection so the engine
     # (and the console's served scope.json) sees the source grant. Keyed `source_repo` so it never
     # collides with the existing `source: "scope.yaml"` provenance string above.
