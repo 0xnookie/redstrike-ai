@@ -199,7 +199,7 @@
     "asset:smart-contract": ["operator", "osint"],
     "foothold:domain": ["post-exploitation"],
     "foothold:host": ["post-exploitation"],
-    "asset:cloud": ["osint", "host-discovery", "operator"],
+    "asset:cloud": ["osint", "host-discovery", "operator", "iac-context"],
     "asset:mobile-app": ["operator"],
     "asset:firmware": ["operator"],
     "asset:desktop-app": ["operator"],
