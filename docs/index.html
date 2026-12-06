@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Redstrike AI — AI-powered offensive security framework</title>
+  <meta name="description" content="An open-source red team of AI agents for authorized penetration testing — where an independent reviewer re-judges every finding against its evidence." />
+  <meta name="theme-color" content="#0b0b0c" />
+  <meta property="og:title" content="Redstrike AI — an AI red team that checks its own work" />
+  <meta property="og:description" content="Open-source AI agents for authorized penetration testing across web, AI/LLM, Web3, Active Directory, cloud and mobile — every finding independently verified." />
+  <meta property="og:image" content="https://0xnookie.github.io/redstrike-ai/assets/hero-poster.jpg" />
+  <meta property="og:url" content="https://0xnookie.github.io/redstrike-ai/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/png" href="assets/logo-64.png" />
+  <link rel="apple-touch-icon" href="assets/logo-256.png" />
+  <link rel="preload" href="assets/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <a class="skip" href="#what">Skip to content</a>
+
+  <!-- announcement -->
+  <div class="announce">
+    <p><strong>Open source</strong> &amp; MIT licensed — runs natively in Claude Code.
+      <a href="https://github.com/0xnookie/redstrike-ai">Star it on GitHub</a></p>
+  </div>
+
+  <!-- nav -->
+  <header class="nav-wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="brand" href="#top" aria-label="Redstrike AI home">
+        <img src="assets/logo-64.png" alt="" width="32" height="32" />
+        <span>Redstrike<em>AI</em></span>
+      </a>
+      <ul class="nav-links">
+        <li><a href="#what">What is it</a></li>
+        <li><a href="#flow">How it works</a></li>
+        <li><a href="https://github.com/0xnookie/redstrike-ai#-agents--skills">Agents</a></li>
+        <li><a href="https://github.com/0xnookie/redstrike-ai#%EF%B8%8F-console">Console</a></li>
+        <li><a href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf">Sample report</a></li>
+        <li><a href="https://github.com/0xnookie/redstrike-ai#readme">Docs</a></li>
+      </ul>
+      <div class="nav-cta">
+        <a class="btn btn-ghost" href="https://github.com/0xnookie/redstrike-ai">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
+          GitHub
+        </a>
+        <a class="btn btn-red" href="https://github.com/0xnookie/redstrike-ai#-quickstart">Get started</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top">
+
+    <!-- ============================== HERO ============================== -->
+    <section class="hero">
+      <div class="hero-bg" aria-hidden="true">
+        <canvas class="hero-rain"></canvas>
+        <div class="hero-grid"></div>
+        <div class="hero-fx"></div>
+      </div>
+
+      <div class="hero-inner">
+        <a class="pill" href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf">
+          <span class="pill-tag">PTES · OWASP · ATT&amp;CK</span>
+          <span class="pill-text">Client-ready pentest reports</span>
+          <span class="pill-link">View sample <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg></span>
+        </a>
+
+        <h1>
+          <span class="h1-red">An AI red team</span>
+          <span class="h1-white">that checks its own work</span>
+        </h1>
+
+        <p class="lede">AI agents pentest web, AI/LLM, Web3, Active Directory, cloud and mobile targets — and an independent reviewer verifies every finding against its evidence.</p>
+
+        <div class="ctas">
+          <a class="btn btn-red btn-lg" href="https://github.com/0xnookie/redstrike-ai#-quickstart">Get started</a>
+          <a class="btn btn-outline btn-lg" href="https://github.com/0xnookie/redstrike-ai">View on GitHub <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg></a>
+        </div>
+      </div>
+
+      <!-- the animation -->
+      <figure class="window">
+        <div class="window-bar">
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="window-title">redstrike --engage</span>
+          <button class="window-toggle" type="button" aria-pressed="false" aria-label="Pause animation">
+            <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3" width="2.6" height="10" rx=".6"/><rect x="9.4" y="3" width="2.6" height="10" rx=".6"/></svg>
+            <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2v9.6c0 .5.5.8.9.5l7.2-4.8a.6.6 0 0 0 0-1L5.9 2.7c-.4-.3-.9 0-.9.5Z"/></svg>
+          </button>
+        </div>
+        <video class="window-video" autoplay muted loop playsinline preload="auto"
+               poster="assets/hero-first.jpg"
+               aria-label="Animation: an ASCII hooded panda glitches into the Redstrike logo and the title decodes; then a terminal boots Redstrike and red code rain rebuilds the panda, its eye igniting">
+          <source src="assets/hero.mp4" type="video/mp4" />
+        </video>
+      </figure>
+
+      <div class="hero-horizon" aria-hidden="true"></div>
+    </section>
+
+    <!-- ============================== WHAT IS ============================== -->
+    <section class="what" id="what">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">// what is redstrike ai</p>
+          <h2>What is Redstrike AI</h2>
+          <p>Modular AI agents that work like a real pentest team — and, crucially, check each other's work.</p>
+        </header>
+
+        <div class="bento">
+
+          <!-- card 1: independent verification -->
+          <article class="card card-wide">
+            <div class="card-copy">
+              <h3>Every finding, independently verified</h3>
+              <p>LLM-driven offensive tools hallucinate vulnerabilities. In Redstrike, every skill is an executor that follows a methodology checklist and a deterministic completion gate, and every finding goes to an independent reviewer agent that re-judges it against its evidence in a fresh context.</p>
+              <ul class="chips" aria-label="Skill contract">
+                <li>Executor</li><li>Checklist</li><li>Completion gate</li><li>Reviewer</li>
+              </ul>
+            </div>
+            <div class="card-art art-grid" aria-hidden="true">
+              <div class="verdict verdict-back">
+                <div class="v-head"><span class="v-agent">xss-reflected-verify</span><span class="v-badge v-rejected">Rejected</span></div>
+                <p class="v-note">Reflection only — no execution observed</p>
+              </div>
+              <div class="verdict">
+                <div class="v-head">
+                  <span class="v-agent"><svg viewBox="0 0 16 16"><path d="M8 1.5 2.8 3.6v4.1c0 3.1 2.2 5.6 5.2 6.8 3-1.2 5.2-3.7 5.2-6.8V3.6L8 1.5Z"/><path class="tick" d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>xss-reflected-verify</span>
+                  <span class="v-ctx">fresh context</span>
+                </div>
+                <p class="v-finding"><span class="mono">RS-2026-014</span> Reflected XSS · <span class="mono">/search?q=</span></p>
+                <ul class="v-checks">
+                  <li>Payload executed, not just reflected</li>
+                  <li>Injection context matches payload</li>
+                  <li>CSP does not block execution</li>
+                  <li>Target is in scope</li>
+                </ul>
+                <div class="v-foot"><span>Verdict</span><span class="v-badge v-accepted">Accepted</span></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- card 2: coverage -->
+          <article class="card">
+            <div class="card-art art-grid art-coverage" aria-hidden="true">
+              <div class="cov">
+                <!-- 10 x 4 coverage cells -->
+                <i></i><i></i><i></i><i class="b"></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                <i></i><i></i><i></i><i></i><i></i><i class="s"></i><i></i><i></i><i class="b"></i><i></i>
+                <i></i><i class="b"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                <i></i><i></i><i></i><i></i><i class="p"></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
+              <ul class="cov-legend">
+                <li><i></i>covered</li><li><i class="b"></i>blocked ≠ covered</li><li><i class="s"></i>adversary probing</li>
+              </ul>
+            </div>
+            <div class="card-copy">
+              <h3>No silent gaps</h3>
+              <p>A category counts as tested only when the record proves depth. A class blocked by the environment surfaces as a recall gap, not a tick, and a different-model exhaustion adversary must fail to find a gap before anything is report-ready.</p>
+            </div>
+          </article>
+
+          <!-- card 3: evidence -->
+          <article class="card">
+            <div class="card-art art-grid art-findings" aria-hidden="true">
+              <ul class="findings">
+                <li><span class="f-name">SSRF to cloud metadata credentials</span><span class="sev sev-crit">Critical</span><span class="f-ok">Verified</span></li>
+                <li><span class="f-name">JWT algorithm confusion → admin</span><span class="sev sev-high">High</span><span class="f-ok">Verified</span></li>
+                <li><span class="f-name">IDOR on <span class="mono">/api/invoices/{id}</span></span><span class="sev sev-high">High</span><span class="f-ok">Verified</span></li>
+                <li><span class="f-name">Stored XSS in support tickets</span><span class="sev sev-med">Medium</span><span class="f-ok">Verified</span></li>
+              </ul>
+            </div>
+            <div class="card-copy">
+              <h3>Evidence first, or it doesn't ship</h3>
+              <p>No finding ships without a reproducible artifact. An evidence-sufficiency score is the hard floor for accepting or down-rating a finding, and the client report is built only from accepted findings.</p>
+            </div>
+          </article>
+
+          <!-- card 4: safety -->
+          <article class="card card-wide card-safety">
+            <div class="card-copy">
+              <h3>Authorization-gated by design</h3>
+              <p>Built for authorized engagements only: pentests, scoped bug-bounty programs, owned systems, CTFs and research. Scope is checked before every active action, and nothing destructive runs without a human sign-off.</p>
+            </div>
+            <ul class="guards">
+              <li><b>Scope allowlist</b><span>Out of scope is a hard stop</span></li>
+              <li><b>Approval gates</b><span>Before exploitation and post-ex</span></li>
+              <li><b>Benign PoCs</b><span>Plus cleanup for persistent classes</span></li>
+              <li><b>Audit log</b><span>Immutable chain of custody + kill switch</span></li>
+            </ul>
+          </article>
+        </div>
+
+        <!-- stats + domains -->
+        <div class="stats">
+          <div class="stat"><b>132</b><span>skills, each with a methodology checklist</span></div>
+          <div class="stat"><b>100+</b><span>independent reviewer agents</span></div>
+          <div class="stat"><b>7</b><span>attack domains under one contract</span></div>
+        </div>
+
+        <ul class="domains" aria-label="Attack domains">
+          <li>Web</li><li>AI / LLM</li><li>Web3 &amp; smart contracts</li><li>Active Directory</li>
+          <li>Cloud &amp; containers</li><li>Mobile · IoT · Wireless</li><li>Post-exploitation</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ============================== ENGAGEMENT FLOW ============================== -->
+    <section class="flow" id="flow">
+      <svg class="flow-edge" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="40" y="0" width="40" height="40"/><rect x="80" y="0" width="40" height="40"/><rect x="160" y="0" width="40" height="40"/><rect x="160" y="40" width="40" height="40"/><rect x="480" y="0" width="40" height="40"/><rect x="720" y="0" width="40" height="40"/><rect x="760" y="0" width="40" height="40"/><rect x="760" y="40" width="40" height="40"/><rect x="920" y="0" width="40" height="40"/><rect x="920" y="40" width="40" height="40"/><rect x="1280" y="0" width="40" height="40"/><rect x="1280" y="40" width="40" height="40"/><rect x="1320" y="0" width="40" height="40"/><rect x="1960" y="0" width="40" height="40"/><rect x="1960" y="40" width="40" height="40"/><rect x="2160" y="0" width="40" height="40"/><rect x="2160" y="40" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/></g><g class="fe-tone"><rect x="440" y="0" width="40" height="40"/><rect x="680" y="0" width="40" height="40"/><rect x="840" y="0" width="40" height="40"/><rect x="960" y="0" width="40" height="40"/><rect x="1640" y="0" width="40" height="40"/><rect x="2320" y="0" width="40" height="40"/><rect x="2360" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="40" y="40" width="20" height="20"/><rect x="80" y="40" width="20" height="20"/><rect x="240" y="20" width="20" height="20"/><rect x="720" y="40" width="20" height="20"/><rect x="980" y="60" width="20" height="20"/><rect x="1060" y="60" width="20" height="20"/><rect x="1460" y="20" width="20" height="20"/><rect x="1620" y="40" width="20" height="20"/><rect x="2040" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="40" y="50" width="10" height="10"/><rect x="140" y="70" width="10" height="10"/><rect x="450" y="60" width="10" height="10"/><rect x="660" y="110" width="10" height="10"/><rect x="790" y="60" width="10" height="10"/><rect x="2020" y="80" width="10" height="10"/><rect x="2110" y="110" width="10" height="10"/><rect x="2240" y="90" width="10" height="10"/></g><g class="fe-red"><rect x="770" y="60" width="10" height="10"/><rect x="1780" y="20" width="20" height="20"/></g></svg>
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">// the engagement flow</p>
+          <h2>The engagement flow</h2>
+          <p>Authorization, recon, a gated hunt, a cross-model exhaustion check, then the report. Nothing ships until a different model fails to find a gap.</p>
+        </header>
+
+        <figure class="flow-panel">
+          <div class="flow-stage">
+            <svg class="flow-svg" role="img" aria-label="Engagement flow: authorization gate, recon, per-class executors whose findings each pass an independent reviewer, recall audit, cross-model exhaustion adversary, report. New surface loops back to recon; a gap the adversary finds reopens the hunt."></svg>
+            <canvas class="flow-fx" aria-hidden="true"></canvas>
+          </div>
+          <figcaption class="flow-foot">
+            <p class="flow-log" aria-hidden="true"><span class="flow-caret">&rsaquo;</span> <span class="flow-line">redstrike --engage &nbsp;scope confirmed</span></p>
+            <ul class="flow-legend">
+              <li><i class="lg-probe"></i>probe</li>
+              <li><i class="lg-ok"></i>accepted</li>
+              <li><i class="lg-no"></i>rejected</li>
+              <li><i class="lg-loop"></i>feedback loop</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <ol class="steps">
+          <li>
+            <span class="step-n">01</span>
+            <h3>Authorize</h3>
+            <p>Scope, rules of engagement and an allowlist are confirmed first. Exploitation and post-ex stay behind approval gates.</p>
+          </li>
+          <li>
+            <span class="step-n">02</span>
+            <h3>Recon</h3>
+            <p>OSINT, host and content discovery and JS analysis build the surface ledger. New surface found mid-hunt flows back here until it converges.</p>
+          </li>
+          <li>
+            <span class="step-n">03</span>
+            <h3>Gated hunt</h3>
+            <p>Model-diverse waves of per-class executors. Every finding goes to its own reviewer in a fresh context, and only accepted findings survive.</p>
+          </li>
+          <li>
+            <span class="step-n">04</span>
+            <h3>Prove it's complete</h3>
+            <p>A recall audit checks depth (blocked &ne; covered). Then a different-model adversary tries to disprove &ldquo;done&rdquo;, and any gap reopens the hunt.</p>
+          </li>
+          <li>
+            <span class="step-n">05</span>
+            <h3>Report</h3>
+            <p>Attack chains and benign PoCs, approval-gated, then a client-ready report built from accepted findings only.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-pitch">
+          <p class="footer-tag">An AI red team that checks its own work.<br />Evidence-first, authorization-gated, open source.</p>
+          <a class="btn btn-red btn-px" href="https://github.com/0xnookie/redstrike-ai#-quickstart">Get started<i class="px" aria-hidden="true"></i></a>
+        </div>
+        <nav class="footer-cols" aria-label="Footer">
+          <div>
+            <p class="fc-h">Project</p>
+            <a href="https://github.com/0xnookie/redstrike-ai">GitHub</a>
+            <a href="https://github.com/0xnookie/redstrike-ai/blob/main/INSTALL.md">Install</a>
+            <a href="https://github.com/0xnookie/redstrike-ai#readme">Docs</a>
+            <a href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf">Sample report</a>
+          </div>
+          <div>
+            <p class="fc-h">Framework</p>
+            <a href="#what">What is it</a>
+            <a href="#flow">How it works</a>
+            <a href="https://github.com/0xnookie/redstrike-ai#-agents--skills">Agents</a>
+            <a href="https://github.com/0xnookie/redstrike-ai#%EF%B8%8F-console">Console</a>
+          </div>
+        </nav>
+        <a class="footer-social" href="https://github.com/0xnookie/redstrike-ai" aria-label="Redstrike AI on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a>
+      </div>
+
+      <div class="footer-mark" aria-hidden="true">
+        <svg class="fm-base" viewBox="0 0 1000 150">
+          <defs>
+            <linearGradient id="fm-w" gradientUnits="userSpaceOnUse" x1="0" y1="4" x2="0" y2="146">
+              <stop offset="0" stop-color="#2a2a30" /><stop offset=".55" stop-color="#17171a" /><stop offset="1" stop-color="#08080a" />
+            </linearGradient>
+            <linearGradient id="fm-r" gradientUnits="userSpaceOnUse" x1="0" y1="4" x2="0" y2="146">
+              <stop offset="0" stop-color="#5a1818" /><stop offset=".55" stop-color="#2a0e0e" /><stop offset="1" stop-color="#08080a" />
+            </linearGradient>
+          </defs>
+          <text x="0" y="138" textLength="1000" fill="url(#fm-w)">Redstrike <tspan fill="url(#fm-r)">AI</tspan></text>
+        </svg>
+        <svg class="fm-spot" viewBox="0 0 1000 150">
+          <text x="0" y="138" textLength="1000">Redstrike <tspan class="fm-spot-ai">AI</tspan></text>
+        </svg>
+      </div>
+
+      <div class="footer-bottom">
+        <p>For authorized security testing only. MIT licensed.</p>
+        <nav class="footer-links" aria-label="Legal">
+          <a href="https://github.com/0xnookie/redstrike-ai#%EF%B8%8F-safety--authorization">Safety</a>
+          <a href="https://github.com/0xnookie/redstrike-ai#-license">License</a>
+          <a href="https://github.com/0xnookie/redstrike-ai/issues">Issues</a>
+        </nav>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var v = document.querySelector('.window-video');
+      var b = document.querySelector('.window-toggle');
+      if (!v || !b) return;
+      function set(paused) {
+        b.setAttribute('aria-pressed', String(paused));
+        b.setAttribute('aria-label', paused ? 'Play animation' : 'Pause animation');
+        b.classList.toggle('is-paused', paused);
+      }
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { v.removeAttribute('autoplay'); v.pause(); v.poster = 'assets/hero-poster.jpg'; set(true); }
+      b.addEventListener('click', function () {
+        if (v.paused) { v.play(); set(false); } else { v.pause(); set(true); }
+      });
+    })();
+  </script>
+  <script>
+    /* hero code rain — same glyph set + palette as the logo animation */
+    (function () {
+      var c = document.querySelector('.hero-rain');
+      if (!c || !c.getContext) return;
+      var hero = c.parentElement, ctx = c.getContext('2d');
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      var FS = 13, LH = 17, COLW = 16;
+      var SET = '0123456789ABCDEF0101<>/\\|=+*#$%&?!:;'.split('');
+      var w = 0, h = 0, drops = [], running = false, last = 0, raf = 0;
+      function rnd(a, b) { return a + Math.random() * (b - a); }
+      function pick() { return SET[(Math.random() * SET.length) | 0]; }
+      function make(x, initial) {
+        var len = (rnd(8, 26)) | 0, ch = [];
+        for (var i = 0; i < len; i++) ch.push(pick());
+        return { x: x, y: initial ? rnd(-h * 0.6, h) : rnd(-260, -20), v: rnd(55, 150), len: len, ch: ch,
+                 on: Math.random() < (initial ? 0.72 : 0.8), wait: rnd(0, 2.5) };
+      }
+      function setFont() { ctx.font = '500 ' + FS + 'px "Geist Mono", ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; }
+      function resize() {
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        w = hero.clientWidth; h = hero.clientHeight;
+        c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0); setFont();
+        drops = [];
+        for (var x = COLW / 2; x < w; x += COLW) drops.push(make(x, true));
+      }
+      function draw(dt) {
+        ctx.clearRect(0, 0, w, h);
+        for (var i = 0; i < drops.length; i++) {
+          var d = drops[i];
+          if (!d.on) { d.wait -= dt; if (d.wait <= 0) { drops[i] = make(d.x, false); drops[i].on = true; } continue; }
+          d.y += d.v * dt;
+          if (Math.random() < 0.06) d.ch[(Math.random() * d.len) | 0] = pick();
+          for (var k = 0; k < d.len; k++) {
+            var y = d.y - k * LH;
+            if (y < -LH || y > h) continue;
+            if (k === 0) {
+              ctx.shadowColor = 'rgba(255,60,50,.9)'; ctx.shadowBlur = 10;
+              ctx.fillStyle = 'rgba(255,232,228,.95)'; d.ch[0] = pick();
+              ctx.fillText(d.ch[0], d.x, y); ctx.shadowBlur = 0; continue;
+            }
+            var a = Math.pow(1 - k / d.len, 1.15);
+            ctx.fillStyle = 'rgba(255,48,42,' + (a * 0.95).toFixed(3) + ')';
+            ctx.fillText(d.ch[k], d.x, y);
+          }
+          if (d.y - d.len * LH > h) { drops[i] = make(d.x, false); drops[i].wait = rnd(0, 1.6); }
+        }
+      }
+      function frame(ts) {
+        if (!running) return;
+        raf = requestAnimationFrame(frame);
+        if (ts - last < 33) return;                 /* ~30 fps */
+        var dt = last ? Math.min(0.1, (ts - last) / 1000) : 0.033; last = ts;
+        draw(dt);
+      }
+      function start() { if (running || reduce) return; running = true; last = 0; raf = requestAnimationFrame(frame); }
+      function stop() { running = false; cancelAnimationFrame(raf); }
+      resize();
+      if (reduce) { draw(0); }
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { setFont(); if (reduce) draw(0); });
+      var rt; window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(function () { resize(); if (reduce) draw(0); }, 150); });
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver(function (e) { e[0].isIntersecting ? start() : stop(); }).observe(hero);
+      } else { start(); }
+      document.addEventListener('visibilitychange', function () { document.hidden ? stop() : start(); });
+    })();
+  </script>
+  <script src="flow.js" defer></script>
+  <script>
+    /* footer wordmark: a red light follows the pointer */
+    (function () {
+      var m = document.querySelector('.footer-mark');
+      if (!m || !window.matchMedia('(pointer: fine)').matches) return;
+      m.addEventListener('pointermove', function (e) {
+        var r = m.getBoundingClientRect();
+        m.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+        m.style.setProperty('--my', (e.clientY - r.top) + 'px');
+      });
+    })();
+  </script>
+</body>
+</html>
