@@ -350,16 +350,49 @@ class TestWriteGate(unittest.TestCase):
             rs_http.request("DELETE", self.URL, engagement=eng, scope=SCOPE, opener=_FakeOpener())
 
     def test_covering_grant_allows(self):
+        # D5(a): a covering production-write grant allows the write when it records a revert route
+        # (cleanup_method) — the preferred, confirmable discipline.
         eng = self._ctx_eng(grants=[{
             "scope_granted": "POST a benign marker to app.example.com/api/comments",
             "granted_by": "Op <op@x>", "granted_at": "2026-01-01T00:00:00Z",
-            "write_class": "production-write"}])
+            "write_class": "production-write",
+            "cleanup_method": "operator deletes the test comment via the admin UI"}])
         op = _FakeOpener(_FakeResp(status=201, body=b"created"))
         r = rs_http.request("POST", self.URL, engagement=eng, scope=SCOPE, opener=op)
         self.assertEqual(r.status, 201)
         self.assertEqual(len(op.calls), 1)
         rec = json.loads((eng / "runtime" / rs_http.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
         self.assertEqual(rec["write_gate"], "approved")
+
+    def test_production_write_without_revert_route_refused(self):
+        # D5(a) HARD pre-write step: a covering production-write grant with NO delete_path/cleanup_method
+        # and NO irreversible_ack is REFUSED (probe for a delete route first; prefer a readback).
+        eng = self._ctx_eng(grants=[{
+            "scope_granted": "POST a benign marker to app.example.com/api/comments",
+            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z",
+            "write_class": "production-write"}])     # no revert route, no ack
+        op = _FakeOpener()
+        with self.assertRaises(rs_http.WriteGateError):
+            rs_http.request("POST", self.URL, engagement=eng, scope=SCOPE, opener=op)
+        self.assertEqual(op.calls, [], "a write-safety refusal must not reach the opener")
+
+    def test_production_write_with_irreversible_ack_allows(self):
+        # D5(a): explicit operator confirmation of the irreversibility unblocks the non-reversible write.
+        eng = self._ctx_eng(grants=[{
+            "scope_granted": "POST a benign marker to app.example.com/api/comments",
+            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z",
+            "write_class": "production-write", "irreversible_ack": True}])
+        r = rs_http.request("POST", self.URL, engagement=eng, scope=SCOPE, opener=_FakeOpener())
+        self.assertEqual(r.status, 200)
+
+    def test_write_safety_helper(self):
+        ok, why = rs_http._grant_write_safety_ok({"write_class": "production-write"})
+        self.assertFalse(ok)
+        self.assertIn("delete route", why)
+        self.assertTrue(rs_http._grant_write_safety_ok(
+            {"write_class": "production-write", "cleanup_method": "admin UI"})[0])
+        self.assertTrue(rs_http._grant_write_safety_ok(
+            {"write_class": "production-write", "irreversible_ack": True})[0])
 
     def test_grant_for_other_endpoint_does_not_cover(self):
         # incident #1: a grant must not be stretched to an endpoint it never names.
@@ -372,9 +405,11 @@ class TestWriteGate(unittest.TestCase):
 
     def test_parent_grant_covers_subresource(self):
         # a grant for the collection endpoint covers a dynamic sub-resource; a sibling tree does not.
+        # (irreversible_ack keeps this test focused on PATH coverage, past the D5(a) write-safety check.)
         eng = self._ctx_eng(grants=[{
             "scope_granted": "DELETE a test record under app.example.com/api/comments",
-            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z", "write_class": "production-write"}])
+            "granted_by": "Op", "granted_at": "2026-01-01T00:00:00Z", "write_class": "production-write",
+            "irreversible_ack": True}])
         r = rs_http.request("DELETE", "https://app.example.com/api/comments/42",
                             engagement=eng, scope=SCOPE, opener=_FakeOpener())
         self.assertEqual(r.status, 200)
@@ -561,6 +596,112 @@ class TestScopeLoading(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         with self.assertRaises(rs_http.ScopeError):
             rs_http.load_scope(eng)
+
+
+class TestEgressBreaker(unittest.TestCase):
+    """D3: the WAF-egress circuit breaker baselines a benign known-good path per host and HALTS all active
+    sends estate-wide when a recon-200 path flips to 403/429 across >= N hosts — detection only, fail-safe,
+    with a 2-host default (no single-path false trip), an env kill switch, and a cool-off auto-clear."""
+
+    def _eng(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng = pathlib.Path(tmp.name)
+        (eng / "runtime").mkdir()
+        return eng
+
+    def test_pure_two_host_flip_trips(self):
+        st = {"baseline": {}, "flips": [], "tripped": False}
+        st, _ = rs_http.record_observation(st, "a.example.com", "/robots.txt", 200, 0.0, threshold=2)
+        st, n1 = rs_http.record_observation(st, "a.example.com", "/robots.txt", 403, 1.0, threshold=2)
+        self.assertFalse(n1)
+        self.assertFalse(st["tripped"])
+        st, _ = rs_http.record_observation(st, "b.example.com", "/", 200, 1.0, threshold=2)
+        st, n2 = rs_http.record_observation(st, "b.example.com", "/", 429, 2.0, threshold=2)
+        self.assertTrue(n2)
+        self.assertTrue(st["tripped"])
+        self.assertIn("egress likely banned", st["reason"])
+
+    def test_single_host_does_not_trip(self):
+        st = {"baseline": {}, "flips": [], "tripped": False}
+        st, _ = rs_http.record_observation(st, "only.example.com", "/p", 200, 0.0, threshold=2)
+        st, n1 = rs_http.record_observation(st, "only.example.com", "/p", 403, 1.0, threshold=2)
+        st, n2 = rs_http.record_observation(st, "only.example.com", "/p", 403, 2.0, threshold=2)
+        self.assertFalse(n1 or n2 or st["tripped"])
+
+    def test_non_baselined_403_is_not_a_flip(self):
+        st = {"baseline": {}, "flips": [], "tripped": False}
+        st, n = rs_http.record_observation(st, "a", "/x", 403, 0.0, threshold=1)
+        self.assertFalse(n)
+        self.assertEqual(st["flips"], [])
+
+    def test_breaker_active_cooloff_autoclear(self):
+        tripped = {"tripped": True, "tripped_at": 100.0, "reason": "banned"}
+        self.assertTrue(rs_http.breaker_active(tripped, 101.0, cooloff=900.0)[0])
+        self.assertFalse(rs_http.breaker_active(tripped, 100.0 + 901.0, cooloff=900.0)[0])
+        self.assertFalse(rs_http.breaker_active({"tripped": False}, 0.0)[0])
+
+    def test_request_halts_when_tripped(self):
+        eng = self._eng()
+        rs_http._save_egress_state(eng, {"tripped": True, "tripped_at": 1000.0, "reason": "egress likely banned"})
+        with self.assertRaises(rs_http.EgressBannedError):
+            rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=SCOPE,
+                            opener=_FakeOpener(), clock=lambda: 1001.0, sleeper=lambda _s: None)
+
+    def test_request_observes_200_then_flip_trips_and_halts(self):
+        """End-to-end via the stub opener: two hosts whose recon-200 path flips to 403 trips the breaker, and
+        the NEXT send is halted — no network touched."""
+        eng = self._eng()
+        clock = {"t": 0.0}
+
+        def _req(host, status):
+            op = _FakeOpener(_FakeResp(status=status))
+            return rs_http.request("GET", f"https://{host}/robots.txt", engagement=eng, scope=SCOPE,
+                                   opener=op, clock=lambda: clock["t"], sleeper=lambda _s: None)
+
+        _req("a.example.com", 200); clock["t"] = 1.0
+        _req("a.example.com", 403); clock["t"] = 1.0
+        _req("b.example.com", 200); clock["t"] = 2.0
+        _req("b.example.com", 403)  # second host flips -> trip
+        st = rs_http._load_egress_state(eng)
+        self.assertTrue(st["tripped"])
+        clock["t"] = 3.0
+        with self.assertRaises(rs_http.EgressBannedError):
+            _req("api.example.com", 200)
+
+    def test_env_kill_switch_disables(self):
+        import os
+        eng = self._eng()
+        rs_http._save_egress_state(eng, {"tripped": True, "tripped_at": 1.0, "reason": "x"})
+        prev = os.environ.get(rs_http.EGRESS_BREAKER_ENV)
+        os.environ[rs_http.EGRESS_BREAKER_ENV] = "0"
+        try:
+            # disabled -> egress_check is a no-op even with a tripped state
+            rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=SCOPE,
+                            opener=_FakeOpener(), clock=lambda: 2.0, sleeper=lambda _s: None)
+        finally:
+            if prev is None:
+                os.environ.pop(rs_http.EGRESS_BREAKER_ENV, None)
+            else:
+                os.environ[rs_http.EGRESS_BREAKER_ENV] = prev
+
+    def test_reset_clears_trip(self):
+        eng = self._eng()
+        rs_http._save_egress_state(eng, {"tripped": True, "tripped_at": 1.0, "reason": "x"})
+        rs_http.reset_egress_breaker(eng)
+        self.assertFalse(rs_http._load_egress_state(eng)["tripped"])
+
+    def test_cli_egress_status_and_reset(self):
+        eng = self._eng()
+        rs_http._save_egress_state(eng, {"tripped": True, "tripped_at": time.time(), "reason": "banned"})
+        r = subprocess.run([sys.executable, str(SCRIPTS / "rs_http.py"), "--engagement", str(eng),
+                            "--egress-status"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("\"tripped\": true", r.stdout)
+        r2 = subprocess.run([sys.executable, str(SCRIPTS / "rs_http.py"), "--engagement", str(eng),
+                             "--reset-egress-breaker"], capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertFalse(rs_http._load_egress_state(eng)["tripped"])
 
 
 class TestCli(unittest.TestCase):

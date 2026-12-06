@@ -802,6 +802,11 @@ _run_module_selftest("scripts/structvalidate.py", "structvalidate")
 # engagement-spawned pids — pure logic, no process is spawned/killed)
 _run_module_selftest("scripts/residuals.py", "residuals")
 
+# 8j2 — conversion_kit self-test (D1: the Operator Conversion Kit aggregator stays deterministic —
+# blocker classification, the one-action/confirm mapping, the finding/coverage/residual source extractors,
+# the severity-first ranking, and markdown rendering — pure logic, read-only, adds no attack capability)
+_run_module_selftest("scripts/conversion_kit.py", "conversion_kit")
+
 # 9 — cve_prioritize self-test (KEV/EPSS/reachability/CVSS ranking logic)
 _run_module_selftest("scripts/cve_prioritize.py", "cve_prioritize")
 

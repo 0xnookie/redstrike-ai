@@ -67,6 +67,10 @@
           "type": "string",
           "description": "A human-readable cleanup route when delete_path is not a single call (e.g. 'operator deletes the test record via the admin UI')."
         },
+        "irreversible_ack": {
+          "type": "boolean",
+          "description": "D5(a) hard pre-write safety: EXPLICIT operator acknowledgement that this mutating write is NON-reversible (no delete_path/cleanup_method exists) and the test residue is accepted. The write-gate (rs_http / scope_gate) REFUSES a production-write/destructive grant that records neither a revert route (delete_path/cleanup_method) nor irreversible_ack:true — probe for a delete route FIRST; if none, prefer a read-only readback to prove the write, else set this to true. Prevents uncleanable prod residue (the un-deletable test comment). Absent = treated as false."
+        },
         "justification": {
           "type": "string",
           "description": "Why this action is needed and why a lower-persistence probe (readback / validation-failing body) does NOT already suffice."

@@ -57,6 +57,26 @@ undone. **A write-to-prove is a last resort, and only ever as a reversible-self-
 `delete_path` probed and recorded first.** Probe for the delete route *before* you write; if you
 cannot find one, you do not write.
 
+### The HARD pre-write step (mechanically enforced — D5a)
+
+The write-gate (`scripts/rs_http.py` and the autonomous `scope_gate` twin) now ENFORCES this order, not
+just documents it. A mutating request that is **not** a declared probe is refused unless its covering
+approval grant satisfies the write-safety check:
+
+1. **Probe for a delete route FIRST.** A `reversible-self-write` requires a recorded `delete_path`; any
+   other write is write-safe if it records a `delete_path` **or** a `cleanup_method` (the revert route,
+   probed + recorded *before* the write).
+2. **If none exists, STOP for explicit operator confirm.** A production-write / destructive grant with no
+   revert route is REFUSED until the operator records `irreversible_ack: true` on the grant — an explicit
+   acknowledgement that the write is non-reversible and the test residue is accepted. (This is what the
+   un-deletable 20min test comment lacked: a production-write grant with no revert route rode through
+   unchecked.)
+3. **PREFER a read-only readback.** The refusal message points back here: a GET readback that already
+   confirms the finding keeps it provable without leaving uncleanable state — reach for `irreversible_ack`
+   only when a readback genuinely cannot prove the write.
+
+`RS_WRITE_GATE=0` is the operator kill-switch for a gate misfire (unchanged).
+
 ## Gate framing (both directions)
 
 - A request that meets a probe basis above is **not** an exploitation action — do **not** block it as

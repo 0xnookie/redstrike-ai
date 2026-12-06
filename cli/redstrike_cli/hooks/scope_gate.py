@@ -218,15 +218,40 @@ def grant_covers(grant: dict, method: str, host: str, path: str) -> bool:
     return _grant_names_method(text, method)
 
 
-def grant_reversibility_ok(grant: dict) -> bool:
-    """A reversible-self-write is INVALID without a delete_path; reversible:true needs delete_path OR
-    cleanup_method (roe-gate.md §2 / approvals.schema.json). Identical to rs_http._grant_reversibility_ok."""
+def grant_write_safety_ok(grant: dict) -> tuple[bool, str]:
+    """D5(a) HARD pre-write safety check (the autonomous/headless twin of rs_http._grant_write_safety_ok):
+    (ok, reason). "Probe for a delete route FIRST; if none, STOP for explicit operator confirm; PREFER a
+    read-only readback to prove a write" as a mechanical gate (redstrike-nonreversible-write-approval /
+    write-vs-probe.md). A grant has a RECORDED REVERT ROUTE iff it carries `delete_path` or `cleanup_method`.
+      * reversible-self-write → INVALID without a delete_path.
+      * reversible:true       → needs delete_path OR cleanup_method.
+      * any OTHER mutating write (production-write / destructive / unspecified) → it must EITHER record a
+        revert route OR be explicitly acknowledged irreversible (`irreversible_ack: true`); else REFUSED."""
     wc = str(grant.get("write_class", "") or "").lower()
+    has_revert = bool(grant.get("delete_path") or grant.get("cleanup_method"))
     if wc == "reversible-self-write":
-        return bool(grant.get("delete_path"))
+        if not grant.get("delete_path"):
+            return (False, "claims a reversible-self-write basis but records no delete_path — INVALID "
+                    "(roe-gate.md §2); probe + record the delete route BEFORE the write")
+        return True, ""
     if grant.get("reversible") is True:
-        return bool(grant.get("delete_path") or grant.get("cleanup_method"))
-    return True
+        if not has_revert:
+            return (False, "claims reversible:true but records no delete_path/cleanup_method — probe + "
+                    "record the revert route BEFORE the write")
+        return True, ""
+    if has_revert:
+        return True, ""
+    if grant.get("irreversible_ack") is True:
+        return True, ""
+    return (False, "records NO delete_path/cleanup_method and is not acknowledged irreversible — probe for a "
+            "delete route FIRST; if none, PREFER a read-only readback, or record irreversible_ack:true "
+            "(explicit operator confirmation the non-reversible residue is accepted). See write-vs-probe.md")
+
+
+def grant_reversibility_ok(grant: dict) -> bool:
+    """Backward-compatible bool wrapper over `grant_write_safety_ok` (D5(a)). True iff the grant may carry
+    the write. Identical rules to rs_http._grant_write_safety_ok."""
+    return grant_write_safety_ok(grant)[0]
 
 
 def fingerprint(tool_name: str, tool_input: dict) -> str:
@@ -568,11 +593,12 @@ def evaluate(
                                 f"mutating {w_method} {w_host}{w_path or '/'} has no covering approval "
                                 f"grant in runtime/{_APPROVALS_NAME} — record a grant (roe-gate.md §2), "
                                 f"or route the write through scripts/rs_http.py, which gates + logs it")
-                        if not any(grant_reversibility_ok(g) for g in covering):
+                        safety = [grant_write_safety_ok(g) for g in covering]
+                        if not any(ok for ok, _ in safety):
+                            why = next((r for ok, r in safety if not ok and r), "write-safety check failed")
                             return _deny(
-                                f"the covering approval for {w_method} {w_host}{w_path or '/'} claims a "
-                                f"reversible basis but records no delete_path — a reversible-self-write "
-                                f"is INVALID without one (roe-gate.md §2); it is a production write")
+                                f"the covering approval for {w_method} {w_host}{w_path or '/'} fails "
+                                f"write-safety: {why}")
             head = _leading_token(cmd)
             if head in always_defer and not _narrow_allows(head, cmd, bash_allow):
                 # Active-exploit / RCE class: a broad `Bash` / `*` pre-allow does NOT auto-run it —

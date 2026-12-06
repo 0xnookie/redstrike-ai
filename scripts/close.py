@@ -62,6 +62,22 @@ except Exception:  # pragma: no cover - path-based loading without scripts/ on s
     except Exception:
         _residuals = None
 
+# conversion_kit: the D1 Operator Conversion Kit (read-only aggregator of every candidate that is ONE operator
+# action from CONFIRMED). Same best-effort path-fallback as residuals — a missing/broken module never blocks
+# the close (the kit is pure forcing-function output, never fatal, never alters the record/exit code).
+try:
+    import conversion_kit as _conversion_kit
+except Exception:  # pragma: no cover - path-based loading without scripts/ on sys.path
+    try:
+        import importlib.util as _clu
+        _cspec = _clu.spec_from_file_location(
+            "conversion_kit", str(Path(__file__).resolve().parent / "conversion_kit.py"))
+        _cmod = _clu.module_from_spec(_cspec)
+        _cspec.loader.exec_module(_cmod)
+        _conversion_kit = _cmod
+    except Exception:
+        _conversion_kit = None
+
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -332,6 +348,20 @@ def reap_residuals(eng: Path) -> dict | None:
         return None
 
 
+def emit_conversion_kit(eng: Path) -> dict | None:
+    """Run the D1 Operator Conversion Kit (read-only): aggregate every candidate that is ONE operator action
+    from CONFIRMED — the coverage ledger's blocked:needs-enablement classes, the per-skill findings' `blocked`
+    verdicts + `open-proof-gap` rejections, a captured server-action session, the residual summary — and WRITE
+    report/CONVERSION_KIT.{md,json} when there is at least one convertible candidate. Best-effort: a
+    missing/broken module or no convertible candidate is a no-op, never fatal, never alters the close."""
+    if _conversion_kit is None:
+        return None
+    try:
+        return _conversion_kit.surface(eng)
+    except Exception:
+        return None
+
+
 # --- close-time MEASUREMENT hook: score a benchmarked engagement into the committed time-series ---------- #
 # A benchmarked engagement (one that scores against a labelled benchmark/targets/<t>.json) should, at close,
 # turn its result into a DURABLE, DATED trend — not a one-shot number asserted once and forgotten. This hook
@@ -452,6 +482,7 @@ def close(eng: Path, *, session: str = "") -> dict:
         record = _fallback_record(eng, session=session, now=now)
         _fallback_write(eng, record)
         reap_residuals(eng)
+        emit_conversion_kit(eng)
         return record
     record = diagnostics.assemble(
         eng, session=session, mode="interactive", started=now, ended=now,
@@ -475,6 +506,10 @@ def close(eng: Path, *, session: str = "") -> dict:
     # Close-time residual reaper (T2.5): reap runaway background jobs + reconcile/surface un-cleaned
     # test artifacts. Runs after the diagnostics record is written; best-effort, never alters the record.
     reap_residuals(eng)
+    # Close-time Operator Conversion Kit (D1): emit report/CONVERSION_KIT.{md,json} listing every candidate
+    # that is ONE operator action from CONFIRMED. Read-only aggregation; runs after the residual reaper (so
+    # the residual summary is fresh); best-effort, never alters the record.
+    emit_conversion_kit(eng)
     return record
 
 
@@ -521,6 +556,13 @@ def main(argv=None) -> int:
                 print(f"[close] residuals: {_unc} un-cleaned test artifact(s) ({_flg} FLAGGED non-reversible) "
                       f"· {_rpd} background job(s) reaped — see runtime/residuals_summary.json "
                       f"(surface the flagged ones in the report).")
+    # Conversion-kit nudge (D1; already written inside close()): echo the convertible-candidate count so the
+    # operator sees how many honest STOPS are one action from a confirmed (submittable) finding.
+    if _conversion_kit is not None:
+        _ck = _load_json(eng / "report" / "CONVERSION_KIT.json")
+        if isinstance(_ck, dict) and _ck.get("count"):
+            print(f"[close] conversion kit: {_ck['count']} candidate(s) are ONE operator action from "
+                  f"CONFIRMED — see report/CONVERSION_KIT.md (prioritized operator task list).")
     # A3 — record the reviewer / exhaustion-adversary / secondary-review model families from the agent
     # frontmatter pins (the cross-model axis the executor-only ledger misses). Best-effort + idempotent.
     _rm = record_review_models(eng)

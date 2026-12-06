@@ -53,6 +53,7 @@ from pathlib import Path
 
 from . import diagnostics
 from . import gate as gatemod
+from . import scope as scopemod
 from . import ui
 from .engines import RunResult
 
@@ -72,6 +73,11 @@ BLOCKED_ON_TRANSPORT = "blocked-on-transport"   # the egress transport is BLOCKE
                                        # ADAPT-TIMING only: nothing is skipped/marked done, every category
                                        # stays re-drivable, so coverage is simply "partial" (fully
                                        # recoverable with --resume once the egress/WAF window cools).
+SCOPE_MISCONFIG = "scope-misconfig"    # (D5b) a genuine scope/authorization CONFIG error — a path in a
+                                       # host-only `domains` field makes the scope gate deny ALL active
+                                       # requests (degraded-empty). This is NOT re-drivable: --resume re-hits
+                                       # the SAME unfixable wall. Fail FAST with the exact fix (host-only
+                                       # `domains` vs `urls` for paths) instead of spending ~3 legs (~$8) on it.
 
 # --- structured loop STOP-REASON (KEYSTONE B) --------------------------------
 # The terminal reason above is also the MACHINE-READABLE `loop_reason` persisted onto the diagnostics run
@@ -87,12 +93,14 @@ BLOCKED_ON_TRANSPORT = "blocked-on-transport"   # the egress transport is BLOCKE
 #   * TERMINAL_STOP_REASONS   — a genuine stop (done / budget spent / stuck / crashed): NOT auto-resumable.
 LOOP_REASONS = frozenset({
     DONE, BUDGET_EXHAUSTED, MAX_INVOCATIONS, WALL_CLOCK,
-    BLOCKED_ON_APPROVAL, NO_PROGRESS, ENGINE_CRASH, BLOCKED_ON_TRANSPORT,
+    BLOCKED_ON_APPROVAL, NO_PROGRESS, ENGINE_CRASH, BLOCKED_ON_TRANSPORT, SCOPE_MISCONFIG,
 })
 CEILING_PARTIAL_REASONS = frozenset({MAX_INVOCATIONS, WALL_CLOCK})
 COOLOFF_REASONS = frozenset({BLOCKED_ON_TRANSPORT})
 APPROVAL_REASONS = frozenset({BLOCKED_ON_APPROVAL})
-TERMINAL_STOP_REASONS = frozenset({DONE, BUDGET_EXHAUSTED, NO_PROGRESS, ENGINE_CRASH})
+# A scope/config misconfig is TERMINAL + NON-redrivable: --resume re-hits the same unfixable wall, so the
+# operator must FIX scope.yaml. classify_resume returns STOP for it (it is in none of the resumable sets).
+TERMINAL_STOP_REASONS = frozenset({DONE, BUDGET_EXHAUSTED, NO_PROGRESS, ENGINE_CRASH, SCOPE_MISCONFIG})
 
 # auto-resume cool-off for a transport-blocked partial: exponential, anchored at ~15m, capped at 6h.
 RESUME_COOLOFF_BASE_SECONDS = 15 * 60          # env REDSTRIKE_RESUME_COOLOFF_SECONDS
@@ -224,6 +232,12 @@ def solo_stop_guidance(loop_reason, engagement_id, *, max_budget_usd=None) -> st
     skips a class or lowers a floor); a BUDGET stop additionally needs a higher cap. Pure (no I/O)."""
     if not loop_reason or loop_reason == DONE:
         return None
+    # (D5b) a scope/config misconfig is NON-redrivable: --resume re-runs the SAME unfixable blocker. Point the
+    # operator at the config fix + a full relaunch (re-derives runtime/scope.json), never a bare resume.
+    if loop_reason == SCOPE_MISCONFIG:
+        return (f"solo stop [{SCOPE_MISCONFIG}] — this is NOT redrivable: fix the scope.yaml problem reported "
+                f"above (host-only `domains` vs `urls` for paths), then relaunch: "
+                f"redstrike run {engagement_id} --autonomous")
     cmd = f"redstrike run {engagement_id} --autonomous --resume"
     if loop_reason == BUDGET_EXHAUSTED:
         if isinstance(max_budget_usd, (int, float)) and max_budget_usd:
@@ -231,6 +245,25 @@ def solo_stop_guidance(loop_reason, engagement_id, *, max_budget_usd=None) -> st
         else:
             cmd += " --max-budget-usd <higher>"
     return f"solo stop [{loop_reason}] — relaunch: {cmd}"
+
+
+def scope_config_stop(eng_dir: Path) -> str | None:
+    """(D5b) Return the exact fix string when the engagement's scope is MISCONFIGURED in a way that makes the
+    scope gate deny all active requests (a path/scheme in a host-only `domains` field) — else None. Reads the
+    derived runtime/scope.json (the launcher re-derives it from scope.yaml every run); fail-safe (any read
+    error ⇒ None, never a false stop). The loop uses this to FAIL FAST, non-redrivably, with the fix."""
+    scope = _read_json(Path(eng_dir) / "runtime" / "scope.json")
+    if not isinstance(scope, dict):
+        return None
+    try:
+        problems = scopemod.scope_config_problems(scope)
+    except Exception:
+        return None
+    if not problems:
+        return None
+    return ("scope.yaml is MISCONFIGURED — the scope gate will DENY every active request, so the run can only "
+            "degrade to empty (this is a config error, NOT a surface gap, and is NOT fixable by --resume). "
+            "Fix: " + "; ".join(problems))
 
 
 def read_loop_outcome(eng_dir: Path) -> tuple[str | None, int]:
@@ -1462,6 +1495,11 @@ def loop_degraded_reason(reason: str, *, invocations: int, cumulative_cost: floa
     """A human, honest one-liner for why the WHOLE looped run ended (None when it completed)."""
     if reason == DONE:
         return None
+    if reason == SCOPE_MISCONFIG:
+        return (f"stopped BEFORE spending a leg: the engagement scope is MISCONFIGURED so the scope gate "
+                f"would DENY every active request (degraded-empty). This is a config error, NOT a surface "
+                f"gap, and is NOT re-drivable (--resume would re-hit the same wall) — fix scope.yaml "
+                f"(host-only `domains` carry no path; put any URL-with-path in `in_scope.urls`), then relaunch")
     if reason == BLOCKED_ON_TRANSPORT:
         pct = round(float(block_rate or 0.0) * 100)
         waf_s = waf or "unidentified WAF/CDN"
@@ -2180,6 +2218,21 @@ def _decide_stop(repo: Path, eng_dir: Path, *, gate_verify, prev: "Snapshot | No
     return None, stalls, transport_stalls
 
 
+def _scope_misconfig_result(eng_dir: Path, fix: str, *, emit) -> LoopResult:
+    """Build the fail-FAST LoopResult for a non-redrivable scope/config misconfig (D5b): surface the exact
+    fix loudly and return a SCOPE_MISCONFIG LoopResult WITHOUT spending a single leg. Shared by drive /
+    drive_pool so both honour the same hard stop."""
+    emit(ui.err(fix))
+    now_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    pending_count = len(redrivable_ids(read_ledger(eng_dir)))
+    detail = loop_degraded_reason(
+        SCOPE_MISCONFIG, invocations=0, cumulative_cost=0.0, max_budget=0.0,
+        pending_count=pending_count, pending_approvals=0)
+    combined = RunResult(rc=2, summary="", started=now_iso, ended=now_iso)
+    return LoopResult(result=combined, invocations=0, cumulative_cost=0.0,
+                      reason=SCOPE_MISCONFIG, stop_detail=detail, pending_count=pending_count)
+
+
 def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_allow: list,
           max_turns: int, max_budget_usd: float, first_resume: bool, audit: Path,
           engagement_id: str, gate_verify=None, emit=None, now=None, sleep=None,
@@ -2216,6 +2269,14 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
     started_first = ""
     reason = DONE
     crash_cause: str | None = None
+
+    # --- NON-redrivable scope/config preflight (D5b): fail FAST before spending a single leg -------------
+    # A genuine scope misconfig (a path in the host-only `domains` field) makes the scope gate DENY every
+    # active request → degraded-empty → the loop re-drives the SAME unfixable blocker ~3x (~$8 wasted). Catch
+    # it here, surface the EXACT fix, and return a terminal SCOPE_MISCONFIG LoopResult without entering the loop.
+    _misconfig = scope_config_stop(eng_dir)
+    if _misconfig:
+        return _scope_misconfig_result(eng_dir, _misconfig, emit=emit)
 
     while True:
         # --- hard ceilings, checked before each NEW leg (the first leg always runs) ---
@@ -2508,6 +2569,13 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             return a.with_name(f"{a.stem}.shard-{idx}{a.suffix}")
         except Exception:
             return Path(audit)
+
+    # --- NON-redrivable scope/config preflight (D5b): fail FAST before fanning out a single wave ----------
+    # Same hard stop as `drive` — a scope misconfig denies every request estate-wide, so N shards would each
+    # re-drive the unfixable blocker. Catch it before the pool spends anything.
+    _misconfig = scope_config_stop(eng_dir)
+    if _misconfig:
+        return _scope_misconfig_result(eng_dir, _misconfig, emit=emit)
 
     while True:
         # --- hard ceilings, checked before each NEW wave (the first wave always runs) ---

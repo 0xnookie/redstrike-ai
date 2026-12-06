@@ -245,6 +245,32 @@ class TestRefreshGate(unittest.TestCase):
             self.assertEqual(r.status, lr.NEEDS_BROWSER)
             self.assertIn("browser-session.md", r.reason)
 
+    def test_browser_step_auto_fires_when_backend_configured(self):
+        # D2: a browser step with a configured backend AUTO-FIRES the browser-drive capability (names the
+        # backend) instead of degrading to the human-capture floor.
+        recipe = json.loads(json.dumps(RECIPE))
+        recipe["steps"].append({"action": "browser", "url": "${BASE_URL}/login"})
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = _eng(tmp, cookie="session=STALE")
+            acct = accounts.load_creds(eng)["accounts"][0]
+            r = lr.refresh_identity(eng, acct, recipe, client_factory=lambda: FakeClient(),
+                                    browser_backend="playwright")
+            self.assertEqual(r.status, lr.AUTO_FIRE_BROWSER)
+            self.assertIn("playwright", r.reason)
+
+    def test_play_browser_step_carries_auto_fire_flag(self):
+        # the raised directive distinguishes auto-fire (backend present) from the human floor (no backend).
+        recipe = json.loads(json.dumps(RECIPE))
+        recipe["steps"] = [{"action": "browser", "url": "https://x/login"}]
+        with self.assertRaises(lr.BrowserStepRequired) as cm:
+            lr.play(recipe, {}, FakeClient(), browser_backend="puppeteer")
+        self.assertTrue(cm.exception.auto_fire)
+        self.assertEqual(cm.exception.backend, "puppeteer")
+        with self.assertRaises(lr.BrowserStepRequired) as cm2:
+            lr.play(recipe, {}, FakeClient())           # no backend -> human floor
+        self.assertFalse(cm2.exception.auto_fire)
+        self.assertIsNone(cm2.exception.backend)
+
     def test_failed_when_liveness_not_restored(self):
         with tempfile.TemporaryDirectory() as tmp:
             eng = _eng(tmp, cookie="session=STALE")

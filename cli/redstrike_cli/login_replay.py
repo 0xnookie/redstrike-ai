@@ -67,7 +67,12 @@ VALID_ACTIONS = frozenset({"get", "post", "extract_csrf", "browser"})
 FRESH = "fresh"             # the current session is still live — no replay performed
 REFRESHED = "refreshed"     # the session was stale; the recipe replayed and restored liveness
 FAILED = "failed"           # the replay ran but liveness did not come back (or a step errored)
-NEEDS_BROWSER = "needs-browser"  # a browser step was reached and no browser backend is wired
+NEEDS_BROWSER = "needs-browser"  # a browser step was reached and NO browser backend is wired (human floor)
+# (D2) a browser step was reached AND a browser-drive backend IS configured: AUTO-FIRE the browser-drive
+# capability on this one rung (via that backend) instead of degrading to a human capture, then persist the
+# resulting cookie-jar. The stdlib player never drives a browser itself — it emits this directive and the
+# caller (orchestrator / browser-exploit) performs the authorized drive under browser-session.md's posture.
+AUTO_FIRE_BROWSER = "auto-fire-browser"
 SKIPPED = "skipped"         # the identity has no recipe
 
 
@@ -76,7 +81,17 @@ class RecipeError(Exception):
 
 
 class BrowserStepRequired(Exception):
-    """A ``browser`` step was reached but no browser backend is available to the player."""
+    """A ``browser`` step was reached that the deterministic HTTP player cannot handle itself.
+
+    ``backend`` names the configured browser-drive backend when one IS wired (``auto_fire=True``) — the
+    signal to AUTO-FIRE the browser-drive capability on this rung (D2) rather than degrade to a human
+    capture. When no backend is wired, ``auto_fire`` is False and ``backend`` is None — the human-capture
+    floor (``NEEDS_BROWSER``). The player itself NEVER drives a browser either way."""
+
+    def __init__(self, message: str, *, backend: str | None = None, auto_fire: bool = False):
+        super().__init__(message)
+        self.backend = backend
+        self.auto_fire = auto_fire
 
 
 # --- recipe loading / validation ---------------------------------------------
@@ -357,10 +372,16 @@ def liveness_check(client, auth_check: dict) -> bool:
     return True
 
 
-def play(recipe: dict, vars_: dict, client, *, allow_browser: bool = False) -> dict:
-    """Execute the recipe's deterministic steps against ``client``, mutating ``vars_`` with any
-    extracted values. Raises ``BrowserStepRequired`` on a ``browser`` step when ``allow_browser`` is
-    False (no backend), and ``RecipeError`` on a step failure. Returns the final ``vars_``."""
+def play(recipe: dict, vars_: dict, client, *, allow_browser: bool = False,
+         browser_backend: str | None = None) -> dict:
+    """Execute the recipe's deterministic HTTP steps against ``client``, mutating ``vars_`` with any
+    extracted values, and ``RecipeError`` on a step failure. Returns the final ``vars_``.
+
+    A ``browser`` step always raises ``BrowserStepRequired`` (the deterministic player never drives a browser
+    itself — it handles HTTP rungs only). When ``browser_backend`` is set (D2), the exception carries
+    ``auto_fire=True`` + that backend name — the signal to AUTO-FIRE the browser-drive capability on this one
+    rung — otherwise ``auto_fire=False`` (the human-capture floor). ``allow_browser`` is retained for
+    backward compatibility; a configured ``browser_backend`` is the real auto-fire signal."""
     last_text = ""
     for i, raw in enumerate(recipe.get("steps", [])):
         action = raw.get("action")
@@ -379,12 +400,20 @@ def play(recipe: dict, vars_: dict, client, *, allow_browser: bool = False) -> d
                 raise RecipeError(f"step {i}: CSRF '{step.get('from')}' not found in the last response")
             vars_[step.get("save_as", "CSRF")] = val
         elif action == "browser":
-            if not allow_browser:
+            # The stdlib player never hard-codes a browser engine. When a backend IS configured, emit the
+            # AUTO-FIRE directive (the caller drives that one rung via the backend, then persists the jar);
+            # otherwise this is the human-capture floor (needs-browser). Either way the player drives no browser.
+            if browser_backend:
                 raise BrowserStepRequired(
-                    f"step {i}: a browser step is required — drive it via the browser-drive "
-                    f"capability ({BROWSER_CONTRACT}); this deterministic player handles HTTP rungs only")
-            # A wired backend would drive the rung here; the stdlib player never hard-codes one.
-            raise BrowserStepRequired(f"step {i}: no browser backend wired into the player")
+                    f"step {i}: a browser step is required — AUTO-FIRE the browser-drive capability on this "
+                    f"rung via the configured backend '{browser_backend}' ({BROWSER_CONTRACT}), then persist "
+                    f"the cookie-jar; this deterministic player handles HTTP rungs only",
+                    backend=browser_backend, auto_fire=True)
+            raise BrowserStepRequired(
+                f"step {i}: a browser step is required but NO browser-drive backend is configured — drive it "
+                f"via the browser-drive capability ({BROWSER_CONTRACT}) or the human-capture floor; this "
+                f"deterministic player handles HTTP rungs only",
+                auto_fire=False)
         else:  # pragma: no cover — validate_recipe already rejects unknown actions
             raise RecipeError(f"step {i}: unknown action {action!r}")
     return vars_
@@ -568,13 +597,14 @@ class RefreshResult:
 
 
 def refresh_identity(eng: Path, account: dict, recipe: dict, *, client_factory=None,
-                     allow_browser: bool = False) -> RefreshResult:
+                     allow_browser: bool = False, browser_backend: str | None = None) -> RefreshResult:
     """Refresh ONE identity's session, gated by a liveness probe.
 
     1. validate the recipe; build the ``${var}`` namespace from the stored creds;
     2. LIVENESS FIRST — probe the CURRENT stored session; if live, return ``fresh`` (no replay);
-    3. stale ⇒ replay the recipe's deterministic HTTP steps on a fresh client (a ``browser`` step
-       with no backend ⇒ ``needs-browser``);
+    3. stale ⇒ replay the recipe's deterministic HTTP steps on a fresh client. A ``browser`` step with a
+       configured ``browser_backend`` ⇒ ``auto-fire-browser`` (drive that rung via the backend, then persist);
+       with NO backend ⇒ ``needs-browser`` (the human-capture floor);
     4. CONFIRM — the same probe must pass against the NEW session, else ``failed``;
     5. persist the refreshed session (creds.json → notebook → auth.env → cookie-jar) ⇒ ``refreshed``.
     """
@@ -609,8 +639,13 @@ def refresh_identity(eng: Path, account: dict, recipe: dict, *, client_factory=N
     except Exception as e:
         return RefreshResult(rid, FAILED, f"could not create an HTTP client: {type(e).__name__}: {e}")
     try:
-        play(recipe, dict(vars_), client, allow_browser=allow_browser)
+        play(recipe, dict(vars_), client, allow_browser=allow_browser, browser_backend=browser_backend)
     except BrowserStepRequired as e:
+        if getattr(e, "auto_fire", False):
+            # D2 auto-fire: a backend is wired, so this is NOT the human floor — direct the caller to drive
+            # that one rung via the backend (benign, approval-gated, reverted) and persist the resulting jar.
+            return RefreshResult(rid, AUTO_FIRE_BROWSER,
+                                 f"{e} — auto-firing browser-drive via '{getattr(e, 'backend', '?')}'")
         return RefreshResult(rid, NEEDS_BROWSER,
                              f"{e} — drive that rung via the browser-drive backend ({BROWSER_CONTRACT})")
     except RecipeError as e:
@@ -635,9 +670,11 @@ def refresh_identity(eng: Path, account: dict, recipe: dict, *, client_factory=N
                          cookie_set=bool((snapshot or {}).get("cookie")))
 
 
-def refresh_all(eng: Path, *, client_factory=None, allow_browser: bool = False) -> list[RefreshResult]:
+def refresh_all(eng: Path, *, client_factory=None, allow_browser: bool = False,
+                browser_backend: str | None = None) -> list[RefreshResult]:
     """Refresh every stored identity that has a login recipe. Identities without a recipe are
-    reported ``skipped`` (never silently ignored)."""
+    reported ``skipped`` (never silently ignored). ``browser_backend`` (D2) is threaded to each identity so a
+    recipe's ``browser`` step auto-fires the configured backend instead of degrading to the human floor."""
     eng = Path(eng)
     recipes = load_recipes(eng)
     results: list[RefreshResult] = []
@@ -650,5 +687,5 @@ def refresh_all(eng: Path, *, client_factory=None, allow_browser: bool = False) 
             results.append(RefreshResult(rid, SKIPPED, "no login recipe for this identity"))
             continue
         results.append(refresh_identity(eng, acct, rec, client_factory=client_factory,
-                                        allow_browser=allow_browser))
+                                        allow_browser=allow_browser, browser_backend=browser_backend))
     return results

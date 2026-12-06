@@ -24,6 +24,14 @@ It is engagement-aware, so a bespoke probe inherits the engagement's guardrails 
                K x the cap (the exact aggregate-rate blind spot that gets a shared egress IP
                WAF-banned estate-wide). nuclei at -rl 18 against a 5-rps engagement, or three
                autonomous agents each pacing to the cap, is exactly what this stops.
+  * EGRESS  -- a mechanical WAF-egress CIRCUIT BREAKER (D3): it baselines a benign known-good
+               path per host (the first recon 200) and, when a previously-200 path FLIPS to
+               403/429 across >= N distinct hosts within a window, AUTO-HALTS all active sends
+               estate-wide (raises EgressBannedError) and surfaces "egress likely banned --
+               rotate/back off". DETECTION ONLY -- it never disguises/rotates the client (that is
+               the separate RoE-gated waf-bypass skill); it just STOPS, fail-safe, so one careless
+               probe can't get the shared egress IP banned estate-wide and burn the whole budget
+               blind. RS_EGRESS_BREAKER=0 disables it; it auto-clears after a cool-off.
   * PROXY   -- routes through RS_PROXY / HTTPS_PROXY / HTTP_PROXY (or --proxy) so every
                request lands in the operator's Burp/Caido history; TLS tolerant by
                default (the interception proxy's CA).
@@ -77,6 +85,31 @@ RATE_LOCK_STALE_SEC = 20.0             # steal a lock older than this (a crashed
 RATE_MAX_KEEP = 256                    # cap the persisted window so the state file can't grow unbounded
 DEFAULT_UA = "redstrike-rs_http/1"   # generic client name — never the operator's identity
 
+# --------------------------------------------------------------------------- WAF-egress circuit breaker (D3)
+# A real catastrophic incident: ONE careless attack-signature probe got the shared egress IP banned
+# ESTATE-WIDE — every host's recon-200 landing flipped to 403/429, the whole engagement degraded to empty,
+# 0 submitted. rs_http has the aggregate rate cap but NO mechanical detector of that ban, so the autonomous
+# loop kept spending budget blind into the wall (the WAF-egress-discipline memory: "sudden estate-wide 403 =
+# halt, rotate/wait"). This is that cheap insurance: a lightweight, DETECTION-ONLY circuit breaker that
+# BASELINES a benign known-good path per host (the first recon 200) and, when a previously-200 path FLIPS to
+# 403/429 across >= N distinct hosts within a window, AUTO-HALTS all active sends estate-wide and surfaces
+# "egress likely banned — rotate/back off". It NEVER disguises/rotates the client (that is the separate,
+# RoE-gated waf-bypass skill) — it only STOPS, fail-safe, so the operator does the documented recovery. It
+# auto-clears after a cool-off so a resumed run (post-backoff) is not permanently wedged. An RS_* env kill
+# switch disables it; a 2-host default threshold avoids a false trip on a single protected path.
+EGRESS_BREAKER_ENV = "RS_EGRESS_BREAKER"              # 0/off/false/no/disabled turns the breaker OFF
+EGRESS_HOSTS_ENV = "RS_EGRESS_BREAKER_HOSTS"          # distinct flipped hosts that trip it (default 2)
+EGRESS_WINDOW_ENV = "RS_EGRESS_BREAKER_WINDOW"        # seconds a flip stays counted toward the threshold
+EGRESS_COOLOFF_ENV = "RS_EGRESS_BREAKER_COOLOFF"      # seconds the halt stays active, then auto-clears
+EGRESS_STATE_NAME = "egress_breaker.json"
+EGRESS_LOCK_NAME = "egress_breaker.lock"
+DEFAULT_EGRESS_HOSTS = 2               # >= this many distinct hosts with a 200->403/429 flip ⇒ trip
+DEFAULT_EGRESS_WINDOW = 300.0          # 5 min — flips older than this no longer count toward the threshold
+DEFAULT_EGRESS_COOLOFF = 900.0         # 15 min — the halt auto-clears after this, matching the loop cool-off
+EGRESS_FLIP_STATUSES = frozenset({403, 429})   # a recon-200 path flipping to one of these is the ban signal
+EGRESS_MAX_FLIPS = 256                 # bound the persisted flip log
+EGRESS_OBSERVE_METHODS = frozenset({"GET", "HEAD"})  # only a clean read is a trustworthy baseline/flip signal
+
 # Request/response header names whose VALUE is a secret -> redacted in the log (lower-cased compare).
 _SECRET_HEADERS = frozenset({
     "authorization", "proxy-authorization", "authentication",
@@ -116,6 +149,12 @@ class ScopeError(RuntimeError):
 class WriteGateError(RuntimeError):
     """Raised when a MUTATING request has no covering approval grant (and is not a declared probe) —
     the write-discipline hard stop, the same altitude as ScopeError (RoE §2 / write-vs-probe.md)."""
+
+
+class EgressBannedError(RuntimeError):
+    """Raised when the WAF-egress circuit breaker is tripped (a recon-200 path flipped to 403/429 across
+    >= N hosts) — the fail-safe estate-wide HALT, the same altitude as ScopeError. DETECTION ONLY: the
+    recovery is to rotate/back off (waf-egress-discipline), never to disguise the client here."""
 
 
 # --------------------------------------------------------------------------- scope matching
@@ -452,17 +491,47 @@ def _grant_covers(grant: dict, method: str, host: str, path: str) -> bool:
     return _grant_names_method(text, method)
 
 
-def _grant_reversibility_ok(grant: dict) -> bool:
-    """A grant whose basis is reversible is INVALID without a recorded undo route (roe-gate.md §2):
-    a `reversible-self-write` write_class REQUIRES a `delete_path`; `reversible: true` requires a
-    `delete_path` OR a `cleanup_method` (approvals.schema.json). Any other class (production-write /
-    destructive / probe) does not claim reversibility here, so it is not refused on this ground."""
+def _grant_write_safety_ok(grant: dict) -> tuple[bool, str]:
+    """D5(a) HARD pre-write safety check: (ok, reason) for whether a covering grant may actually carry a
+    mutating write. Encodes "probe for a delete route FIRST; if none, STOP for explicit operator confirm;
+    PREFER a read-only readback to prove a write" (redstrike-nonreversible-write-approval / write-vs-probe.md)
+    as a mechanical gate — the 20min incident left an un-deletable test comment because a production-write
+    grant with no recorded revert route passed unchecked.
+
+    Rules (a grant has a RECORDED REVERT ROUTE iff it carries `delete_path` or `cleanup_method`):
+      * `reversible-self-write` → INVALID without a `delete_path` (roe-gate.md §2) — the existing rule.
+      * `reversible: true`       → requires `delete_path` OR `cleanup_method`                 — existing rule.
+      * any OTHER mutating write (production-write / destructive / unspecified) → it must EITHER record a
+        revert route (the preferred discipline: probe + record the delete route before the write) OR be
+        EXPLICITLY acknowledged irreversible (`irreversible_ack: true` — the operator confirmed the
+        non-reversible test residue is accepted). With neither it is REFUSED, with the remedy."""
     wc = str(grant.get("write_class", "") or "").lower()
+    has_revert = bool(grant.get("delete_path") or grant.get("cleanup_method"))
     if wc == "reversible-self-write":
-        return bool(grant.get("delete_path"))
+        if not grant.get("delete_path"):
+            return (False, "the covering approval claims a reversible-self-write basis but records no "
+                    "delete_path — INVALID (roe-gate.md §2); probe + record the delete route BEFORE the write")
+        return True, ""
     if grant.get("reversible") is True:
-        return bool(grant.get("delete_path") or grant.get("cleanup_method"))
-    return True
+        if not has_revert:
+            return (False, "the covering approval claims reversible:true but records no delete_path/"
+                    "cleanup_method — probe + record the revert route BEFORE the write (roe-gate.md §2)")
+        return True, ""
+    # a NON-reversible mutating write (production-write / destructive / unspecified basis):
+    if has_revert:
+        return True, ""   # a revert route was probed + recorded — the preferred, confirmable discipline
+    if grant.get("irreversible_ack") is True:
+        return True, ""   # the operator explicitly confirmed a non-reversible write + accepted the residue
+    return (False, "this mutating write records NO delete_path/cleanup_method and is not acknowledged "
+            "irreversible — probe for a delete route FIRST; if none exists, PREFER a read-only readback to "
+            "prove the write, or record `irreversible_ack: true` (explicit operator confirmation that the "
+            "non-reversible test residue is accepted). See write-vs-probe.md")
+
+
+def _grant_reversibility_ok(grant: dict) -> bool:
+    """Backward-compatible bool wrapper over `_grant_write_safety_ok` (kept so any external caller keeps
+    working). True iff the grant may carry the write under the D5(a) write-safety rules."""
+    return _grant_write_safety_ok(grant)[0]
 
 
 def write_gate_verdict(method: str, url: str, grants, *, probe: bool = False,
@@ -501,12 +570,15 @@ def write_gate_verdict(method: str, url: str, grants, *, probe: bool = False,
         return (False,
                 f"no covering approval in runtime/{APPROVALS_NAME} for mutating {method} "
                 f"{host}{path or '/'} — record a grant (roe-gate.md §2) or declare a probe", "refuse")
-    if not any(_grant_reversibility_ok(g) for g in covering):
-        return (False,
-                f"the covering approval for {method} {host}{path or '/'} claims a reversible basis "
-                f"but records no delete_path — a reversible-self-write is INVALID without one "
-                f"(roe-gate.md §2); it is a production write and needs the full gate", "refuse")
-    return True, "covered by a recorded approval grant", "approved"
+    # D5(a) write-safety: a covering grant must ALSO pass the hard pre-write check (a recorded revert route,
+    # or an explicit irreversible acknowledgement) — probe for a delete route first; prefer a read-only
+    # readback to prove the write. Surface the SPECIFIC safety reason from a covering grant.
+    safety = [_grant_write_safety_ok(g) for g in covering]
+    if not any(ok for ok, _ in safety):
+        reason = next((why for ok, why in safety if not ok and why), "write-safety check failed")
+        return (False, f"the covering approval for {method} {host}{path or '/'} fails write-safety: {reason}",
+                "refuse")
+    return True, "covered by a recorded, write-safe approval grant", "approved"
 
 
 # --------------------------------------------------------------------------- rate throttle
@@ -555,8 +627,8 @@ class _RateLock:
     file creation is the cross-platform mutex; no fcntl/msvcrt, so it is identical on every OS."""
 
     def __init__(self, eng: Path, *, timeout: float = RATE_LOCK_TIMEOUT_SEC,
-                 stale: float = RATE_LOCK_STALE_SEC):
-        self.path = Path(eng) / "runtime" / RATE_LOCK_NAME
+                 stale: float = RATE_LOCK_STALE_SEC, name: str = RATE_LOCK_NAME):
+        self.path = Path(eng) / "runtime" / name
         self.timeout = timeout
         self.stale = stale
         self.held = False
@@ -623,6 +695,188 @@ def _save_rate_state(eng: Path, state: dict) -> None:
         p.write_text(json.dumps(state), encoding="utf-8")
     except Exception:
         pass   # pacing is best-effort; a state-write miss must never wedge a legitimate request
+
+
+# --------------------------------------------------------------------------- WAF-egress circuit breaker (D3)
+# PURE decision logic (no clock/lock/network) so the baseline/flip/trip maths is unit-tested directly; the
+# thin I/O wrappers (`egress_check` / `egress_observe`) read/write the shared state file under the breaker
+# lock. The state file is engagement-wide, so a trip by ANY concurrent process halts EVERY process — the
+# estate-wide halt the incident needs.
+def egress_breaker_enabled() -> bool:
+    """The breaker is ON by default; RS_EGRESS_BREAKER=0/off/false/no/disabled turns it OFF (the operator
+    kill-switch — a detector that over-trips must be disableable without touching code)."""
+    v = os.environ.get(EGRESS_BREAKER_ENV)
+    if v is None:
+        return True
+    return v.strip().lower() not in ("0", "off", "false", "no", "disable", "disabled")
+
+
+def _egress_cfg() -> tuple:
+    """(hosts_threshold, window_sec, cooloff_sec) resolved from the RS_* env (defaults otherwise). A bad
+    value falls back to the default rather than raising."""
+    def _num(name, default, cast):
+        try:
+            v = os.environ.get(name)
+            return cast(v) if v not in (None, "") else default
+        except (TypeError, ValueError):
+            return default
+    return (_num(EGRESS_HOSTS_ENV, DEFAULT_EGRESS_HOSTS, int),
+            _num(EGRESS_WINDOW_ENV, DEFAULT_EGRESS_WINDOW, float),
+            _num(EGRESS_COOLOFF_ENV, DEFAULT_EGRESS_COOLOFF, float))
+
+
+def _egress_key(host: str, path: str) -> str:
+    return f"{(host or '').lower()}|{(path or '').rstrip('/') or '/'}"
+
+
+def record_observation(state: dict, host: str, path: str, status, now: float,
+                       *, window: float = DEFAULT_EGRESS_WINDOW,
+                       threshold: int = DEFAULT_EGRESS_HOSTS) -> tuple:
+    """PURE: fold one read observation into the breaker state, returning (new_state, newly_tripped).
+
+    * A 200 records/refreshes the (host,path) BASELINE (a benign known-good path per host).
+    * A 403/429 on a (host,path) that HAS a 200 baseline is a FLIP — appended to the flip log.
+    * When >= `threshold` DISTINCT hosts have a flip within `window`, the breaker TRIPS (tripped_at + reason)
+      — idempotent: it never un-trips here, and re-tripping an already-tripped breaker returns newly=False.
+    Flips older than `window` are pruned; the log is bounded. Deterministic (clock injected as `now`)."""
+    st = dict(state or {})
+    baseline = dict(st.get("baseline") or {})
+    flips = [f for f in (st.get("flips") or []) if isinstance(f, dict)]
+    key = _egress_key(host, path)
+    try:
+        code = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        code = None
+    if code == 200:
+        baseline[key] = {"status": 200, "ts": now}
+    elif code in EGRESS_FLIP_STATUSES and key in baseline and baseline[key].get("status") == 200:
+        flips.append({"host": (host or "").lower(), "path": (path or "").rstrip("/") or "/",
+                      "to": code, "ts": now})
+    # prune + bound the flip log
+    horizon = now - window
+    flips = [f for f in flips if float(f.get("ts", 0)) >= horizon]
+    if len(flips) > EGRESS_MAX_FLIPS:
+        flips = flips[-EGRESS_MAX_FLIPS:]
+    st["baseline"] = baseline
+    st["flips"] = flips
+    distinct = len({f.get("host") for f in flips})
+    newly = False
+    if not st.get("tripped") and distinct >= max(1, int(threshold)):
+        st["tripped"] = True
+        st["tripped_at"] = now
+        hosts = sorted({str(f.get("host")) for f in flips})
+        st["reason"] = (f"egress likely banned — a recon-200 path flipped to 403/429 across "
+                        f"{distinct} host(s) ({', '.join(hosts[:6])}{'...' if len(hosts) > 6 else ''}) "
+                        f"within {int(window)}s; HALTING active sends estate-wide — rotate/back off "
+                        f"(waf-egress-discipline), do NOT disguise the client")
+        newly = True
+    return st, newly
+
+
+def breaker_active(state: dict, now: float, *, cooloff: float = DEFAULT_EGRESS_COOLOFF) -> tuple:
+    """PURE: (active, reason). Active iff the breaker is tripped AND the cool-off has not elapsed
+    (cooloff <= 0 ⇒ stays active until manually reset). After the cool-off the halt auto-clears so a
+    resumed run (post-backoff) is not permanently wedged."""
+    if not (state or {}).get("tripped"):
+        return False, ""
+    ta = (state or {}).get("tripped_at")
+    if cooloff and cooloff > 0 and isinstance(ta, (int, float)) and (now - ta) >= cooloff:
+        return False, ""
+    return True, str((state or {}).get("reason") or "egress circuit breaker tripped")
+
+
+def _load_egress_state(eng: Path) -> dict:
+    try:
+        p = Path(eng) / "runtime" / EGRESS_STATE_NAME
+        if p.is_file():
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {"baseline": {}, "flips": [], "tripped": False}
+
+
+def _save_egress_state(eng: Path, state: dict) -> None:
+    try:
+        p = Path(eng) / "runtime" / EGRESS_STATE_NAME
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(state), encoding="utf-8")
+    except Exception:
+        pass   # detection is best-effort; a state-write miss must never wedge a legitimate request
+
+
+def egress_check(eng, *, clock=None) -> None:
+    """Raise EgressBannedError when the breaker is tripped+active (the fail-safe estate-wide HALT). Lockless
+    read (cheap, per-request). No-op when disabled, no runtime dir, or the cool-off has elapsed."""
+    if not egress_breaker_enabled():
+        return
+    eng = Path(eng)
+    if not (eng / "runtime").is_dir():
+        return
+    now = (clock or time.time)()
+    _hosts, _win, cooloff = _egress_cfg()
+    active, reason = breaker_active(_load_egress_state(eng), now, cooloff=cooloff)
+    if active:
+        raise EgressBannedError(reason)
+
+
+def egress_observe(eng, host: str, path: str, status, *, clock=None, emit=None) -> bool:
+    """Fold one read observation into the shared breaker state under the breaker lock (so concurrent
+    processes agree on the trip). Returns True iff THIS observation newly tripped the breaker (so the caller
+    surfaces it loudly). No-op when disabled / no runtime dir / not a trip-relevant status. Best-effort —
+    never raises, never fails the request."""
+    if not egress_breaker_enabled():
+        return False
+    eng = Path(eng)
+    if not (eng / "runtime").is_dir():
+        return False
+    try:
+        code = int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return False
+    if code != 200 and code not in EGRESS_FLIP_STATUSES:
+        return False   # only a 200 (baseline) or a 403/429 (possible flip) moves the breaker
+    now = (clock or time.time)()
+    threshold, window, _cooloff = _egress_cfg()
+    lock = _RateLock(eng, name=EGRESS_LOCK_NAME)
+    lock.acquire()
+    try:
+        st = _load_egress_state(eng)
+        st, newly = record_observation(st, host, path, code, now, window=window, threshold=threshold)
+        _save_egress_state(eng, st)
+    finally:
+        lock.release()
+    if newly:
+        msg = st.get("reason") or "egress circuit breaker tripped"
+        (emit or (lambda line: print(line, file=sys.stderr)))(f"[rs_http] EGRESS CIRCUIT BREAKER TRIPPED: {msg}")
+        try:  # ride the engagement error log too (same surface diagnostics uses)
+            lg = eng / "runtime" / "error.log"
+            lg.parent.mkdir(parents=True, exist_ok=True)
+            with lg.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{_now_iso()}] egress circuit breaker TRIPPED :: {msg}\n")
+        except Exception:
+            pass
+    return newly
+
+
+def reset_egress_breaker(eng) -> None:
+    """Clear a tripped breaker (operator recovery after rotating / waiting out the ban). Best-effort."""
+    eng = Path(eng)
+    lock = _RateLock(eng, name=EGRESS_LOCK_NAME)
+    lock.acquire()
+    try:
+        st = _load_egress_state(eng)
+        st["tripped"] = False
+        st["tripped_at"] = None
+        st["reason"] = ""
+        _save_egress_state(eng, st)
+    finally:
+        lock.release()
+
+
+def _now_iso() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).isoformat()
 
 
 # --------------------------------------------------------------------------- redaction + logging
@@ -875,6 +1129,11 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
         raise ScopeError(f"refusing {method} {url}: {reason}")
     host = host_of_url(url)
 
+    # 1.25 WAF-EGRESS CIRCUIT BREAKER (D3) — if a recon-200 path has flipped to 403/429 across >= N hosts,
+    # the shared egress IP is likely banned estate-wide: HALT all active sends (fail-safe) before we spend
+    # rate budget or touch the wire. DETECTION ONLY — the recovery is rotate/back off, never disguise here.
+    egress_check(eng, clock=clock)
+
     # 1.5 WRITE-DISCIPLINE — a mutating method needs a covering approval grant (or a declared probe).
     # Reads are never gated. Fail-OPEN only in a clearly-safe way: with NO engagement/approvals context
     # present (no runtime dir — a bare call / unit test), mutating methods are NOT gated, so the
@@ -954,6 +1213,16 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
         except Exception:
             pass
 
+    # 5.5 WAF-EGRESS BREAKER observation (D3) — feed this read into the estate-wide breaker: a GET/HEAD 200
+    # baselines a benign known-good path for this host; a 403/429 on a path that was 200 is a FLIP. When
+    # enough distinct hosts flip within the window the breaker trips (surfaced loudly here), so the NEXT send
+    # (this or any concurrent process) halts. Only clean reads are a trustworthy signal; best-effort.
+    if method in EGRESS_OBSERVE_METHODS and err is None:
+        try:
+            egress_observe(eng, host, _req_path(url), status, clock=clock)
+        except Exception:
+            pass
+
     # 6. LOG — redacted (secrets never reach disk)
     if log:
         log_request(eng, {
@@ -1021,12 +1290,21 @@ def selftest() -> int:
     assert write_gate_verdict("GET", url, [])[0] is True, "a read is never gated"
     assert write_gate_verdict("HEAD", url, [])[0] is True
     assert write_gate_verdict("POST", url, [])[0] is False, "a mutating request with no grant is refused"
-    # a covering production-write grant allows it
-    cover = {"scope_granted": "POST a benign marker to app.example.com/api/comments",
-             "write_class": "production-write"}
-    assert write_gate_verdict("POST", url, [cover])[0] is True, "a covering grant allows the write"
+    # D5(a) write-safety: a covering production-write grant with NO revert route and NO irreversible_ack is
+    # REFUSED (probe for a delete route first / prefer a readback / confirm the irreversibility).
+    bare = {"scope_granted": "POST a benign marker to app.example.com/api/comments",
+            "write_class": "production-write"}
+    ok0, reason0, _ = write_gate_verdict("POST", url, [bare])
+    assert ok0 is False and "write-safety" in reason0, "a non-reversible write with no revert route/ack is refused"
+    assert _grant_write_safety_ok(bare)[0] is False
+    # a covering production-write grant WITH a recorded revert route (the preferred discipline) allows it
+    cover = dict(bare, cleanup_method="operator deletes the test comment via the admin UI")
+    assert write_gate_verdict("POST", url, [cover])[0] is True, "a recorded revert route allows the write"
+    # OR with an explicit irreversible acknowledgement (operator confirmed the residue is accepted)
+    acked = dict(bare, irreversible_ack=True)
+    assert write_gate_verdict("POST", url, [acked])[0] is True, "an explicit irreversible_ack allows the write"
     # a grant that names a DIFFERENT endpoint must NOT be stretched to this one (incident #1)
-    other = {"scope_granted": "POST to app.example.com/api/profile", "write_class": "production-write"}
+    other = dict(bare, scope_granted="POST to app.example.com/api/profile")
     assert write_gate_verdict("POST", url, [other])[0] is False, "a grant can't be stretched to an uncovered endpoint"
     # a grant for the collection endpoint DOES cover a sub-resource under it (dynamic id)
     assert write_gate_verdict("POST", "https://app.example.com/api/comments/42", [cover])[0] is True, \
@@ -1084,8 +1362,69 @@ def selftest() -> int:
         everr = errresp.capture_evidence(engagement=_td, finding_id="RS-2026-002")
         audit2 = (Path(_td) / "runtime" / "audit.jsonl").read_text(encoding="utf-8").strip().splitlines()
         assert json.loads(audit2[-1])["outcome"] == "fail", "a transport error is not a success wire send"
+    # WAF-egress circuit breaker (D3) — pure baseline/flip/trip logic, no network.
+    st = {"baseline": {}, "flips": [], "tripped": False}
+    # a 200 baselines a benign known-good path; a 403 on a NON-baselined path is NOT a flip.
+    st, newly = record_observation(st, "a.example.com", "/robots.txt", 200, 100.0, threshold=2)
+    assert not newly and st["baseline"].get("a.example.com|/robots.txt", {}).get("status") == 200
+    st, newly = record_observation(st, "b.example.com", "/x", 403, 100.0, threshold=2)  # no baseline → no flip
+    assert not newly and not st["flips"], st
+    # host a's recon-200 path flips to 403 → one flip, below the 2-host threshold → NOT tripped yet.
+    st, newly = record_observation(st, "a.example.com", "/robots.txt", 403, 101.0, threshold=2)
+    assert not newly and not st["tripped"] and len(st["flips"]) == 1, st
+    # a SECOND host's recon-200 path flips (baseline it, then flip) → 2 distinct hosts → TRIP.
+    st, _ = record_observation(st, "b.example.com", "/", 200, 101.0, threshold=2)
+    st, newly = record_observation(st, "b.example.com", "/", 429, 102.0, threshold=2)
+    assert newly and st["tripped"] and "egress likely banned" in st["reason"], st
+    # breaker_active honours the cool-off: active right after the trip, auto-clears once the cool-off elapses.
+    assert breaker_active(st, 102.0, cooloff=900.0)[0] is True
+    assert breaker_active(st, 102.0 + 901.0, cooloff=900.0)[0] is False
+    assert breaker_active({"tripped": False}, 0.0)[0] is False
+    # a single host flipping twice is still ONE distinct host → threshold 2 is NOT a false trip.
+    st2 = {"baseline": {}, "flips": [], "tripped": False}
+    st2, _ = record_observation(st2, "only.example.com", "/p", 200, 0.0, threshold=2)
+    st2, n1 = record_observation(st2, "only.example.com", "/p", 403, 1.0, threshold=2)
+    st2, n2 = record_observation(st2, "only.example.com", "/p", 403, 2.0, threshold=2)
+    assert not n1 and not n2 and not st2["tripped"], "one host must not trip a 2-host threshold"
+    # flips age out of the window so a slow drip never accumulates a false trip.
+    st3 = {"baseline": {}, "flips": [], "tripped": False}
+    st3, _ = record_observation(st3, "h1", "/a", 200, 0.0, window=300.0, threshold=2)
+    st3, _ = record_observation(st3, "h1", "/a", 403, 1.0, window=300.0, threshold=2)
+    st3, _ = record_observation(st3, "h2", "/b", 200, 400.0, window=300.0, threshold=2)
+    st3, newly = record_observation(st3, "h2", "/b", 403, 401.0, window=300.0, threshold=2)
+    assert not newly and not st3["tripped"], "a flip older than the window must not count toward the threshold"
+    # env kill-switch
+    import os as _os2
+    _prev2 = _os2.environ.get(EGRESS_BREAKER_ENV)
+    _os2.environ[EGRESS_BREAKER_ENV] = "0"
+    try:
+        assert egress_breaker_enabled() is False
+    finally:
+        if _prev2 is None:
+            _os2.environ.pop(EGRESS_BREAKER_ENV, None)
+        else:
+            _os2.environ[EGRESS_BREAKER_ENV] = _prev2
+    assert egress_breaker_enabled() is True
+    # egress_check raises EgressBannedError when the shared state is tripped+active, clears after cool-off.
+    with _tf.TemporaryDirectory() as _td2:
+        _eng2 = Path(_td2)
+        (_eng2 / "runtime").mkdir()
+        egress_check(_eng2)  # no state → no raise
+        _save_egress_state(_eng2, {"tripped": True, "tripped_at": 1000.0,
+                                   "reason": "egress likely banned — test"})
+        raised = False
+        try:
+            egress_check(_eng2, clock=lambda: 1001.0)
+        except EgressBannedError:
+            raised = True
+        assert raised, "a tripped+active breaker must HALT the next send"
+        # after the cool-off, the halt auto-clears
+        egress_check(_eng2, clock=lambda: 1000.0 + DEFAULT_EGRESS_COOLOFF + 1.0)
+        reset_egress_breaker(_eng2)
+        assert _load_egress_state(_eng2).get("tripped") is False
+
     print("rs_http.py selftest: OK (scope matching, global rps slot-reservation, redaction, write-gate, "
-          "request_response evidence capture + execution receipt)")
+          "request_response evidence capture + execution receipt, WAF-egress circuit breaker)")
     return 0
 
 
@@ -1135,11 +1474,32 @@ def main(argv=None) -> int:
     ap.add_argument("--probe-basis", choices=sorted(PROBE_BASES),
                     help="why the probe cannot persist state (required with --probe)")
     ap.add_argument("-i", "--include", action="store_true", help="print response headers before the body")
+    ap.add_argument("--reset-egress-breaker", action="store_true",
+                    help="clear a tripped WAF-egress circuit breaker (after rotating / waiting out the ban) "
+                         "and exit")
+    ap.add_argument("--egress-status", action="store_true",
+                    help="print the WAF-egress circuit breaker state (tripped? / flips) and exit")
     ap.add_argument("--selftest", action="store_true", help="run the no-network self-test (CI)")
     args = ap.parse_args(argv)
 
     if args.selftest:
         return selftest()
+    if args.reset_egress_breaker or args.egress_status:
+        if not args.engagement:
+            ap.error("--reset-egress-breaker / --egress-status need --engagement")
+        eng = Path(args.engagement)
+        if not eng.is_dir():
+            ap.error(f"engagement dir not found: {eng}")
+        if args.reset_egress_breaker:
+            reset_egress_breaker(eng)
+            print(f"egress circuit breaker reset -> {eng / 'runtime' / EGRESS_STATE_NAME}", file=sys.stderr)
+            return 0
+        st = _load_egress_state(eng)
+        active, reason = breaker_active(st, time.time(), cooloff=_egress_cfg()[2])
+        print(json.dumps({"tripped": bool(st.get("tripped")), "active": active, "reason": reason,
+                          "flips": st.get("flips", []), "baselined_paths": len(st.get("baseline") or {})},
+                         indent=2))
+        return 0
     if not args.engagement or not args.method or not args.url:
         ap.error("need --engagement METHOD URL (or --selftest)")
     eng = Path(args.engagement)
@@ -1162,6 +1522,15 @@ def main(argv=None) -> int:
     except ScopeError as e:
         print(f"[!] {e}", file=sys.stderr)
         return 2
+    except EgressBannedError as e:
+        # Fail-safe HALT: the shared egress IP is likely banned estate-wide. Framed as engagement policy
+        # (NOT a per-request failure) so the agent STOPS + rotates/waits (the documented recovery) rather
+        # than retrying blind. `--reset-egress-breaker` clears it after the operator rotates/backs off.
+        print(f"[!] {e}", file=sys.stderr)
+        print("[i] WAF-egress circuit breaker (DETECTION only): rotate egress / wait out the ban, then "
+              "`rs_http.py --engagement <dir> --reset-egress-breaker`. Do NOT disguise/rotate the client "
+              "here (that is the separate RoE-gated waf-bypass skill).", file=sys.stderr)
+        return 3
     except WriteGateError as e:
         # Same altitude as a scope refusal: framed as engagement/RoE policy so the agent re-plans
         # (record a covering grant, or declare a probe) instead of trying to bypass it.

@@ -323,6 +323,15 @@ the attack surface that was NOT fully tested, so a reader never mistakes a gap f
   un-deletable test comment): disclose each so the client can remove it manually. The ready-made
   `residuals_appendix.md` renders this table; fold it in rather than re-deriving. An un-reverted residual is a
   FLAGGED disclosure, never a silent omission.
+- **`report/CONVERSION_KIT.md` / `.json`** (the close-time Operator Conversion Kit, D1) — every candidate that
+  is exactly ONE operator action from CONFIRMED: each `blocked:needs-enablement` coverage class, each `blocked`
+  verdict, and each `open-proof-gap` rejection, paired with the SINGLE operator action that unlocks it (capture
+  THIS one request / provision identity B with role X / set an OOB collaborator / connect a browser backend /
+  run THIS one `id`-style command) and the EXACT replay/readback that then confirms it. It is produced
+  automatically at close (`scripts/close.py` → `conversion_kit.surface`) whenever there is anything convertible,
+  and is read-only (adds no attack capability). Hand the kit to the operator ALONGSIDE the report as the
+  prioritized "recover this output" task list — it is the counterpart to the Coverage & Limitations gaps:
+  Limitations says what was not reached, the Conversion Kit says how to reach it with one action each.
 
 Render it as a table (Surface / category · Status · Reason · "absence ≠ assurance" note) led by the one-line
 caveat: **absence of a finding on an untested, blocked, or inconclusive surface is NOT proof that it is secure —

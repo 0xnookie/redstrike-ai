@@ -583,6 +583,19 @@ def _apply_needs_enablement(entry: dict, c: dict, missing: list) -> None:
             entry["blocked_subsurfaces"] = agents
 
 
+def _apply_enablement_waiver(entry: dict, waived_missing: list) -> None:
+    """(D4) Keep an enablement-gated category ROUTED (`pending`) when EVERY missing enablement is on the
+    operator's explicit WAIVE list — the recall-safe floor: a waived class still runs (a shallow single-
+    identity / in-band pass), never a silent skip. Annotate that it ran UNDER a waiver so the report +
+    recall views know the pass was limited-faithfulness (re-run with the real enablement to deepen it).
+    Mutates ``entry`` in place; the status stays `pending`. Pure."""
+    names = ", ".join(waived_missing)
+    entry["enablement_waived"] = list(waived_missing)
+    entry["reason"] += (f" [enablement WAIVED: {names} — the operator chose to run this class without it; "
+                        f"the pass is limited-faithfulness (single-identity / in-band), re-run with the "
+                        f"enablement to deepen it — NOT a silent skip]")
+
+
 def needs_enablement_ids(led: dict) -> list:
     """Category ids `blocked` specifically because an operator enablement is missing (``blocked_kind ==
     'needs-enablement'``). The completion view shows these as an HONEST, reason-ed gap — NOT covered,
@@ -593,6 +606,35 @@ def needs_enablement_ids(led: dict) -> list:
             cid = c.get("id") or c.get("name")
             if cid:
                 out.append(str(cid))
+    return sorted(out)
+
+
+def enablement_asks(led: dict) -> dict:
+    """(D4) Build the CONSOLIDATED up-front ask from a planned ledger: map each still-needed enablement →
+    the sorted class ids blocked:needs-enablement for it. The autonomous launcher surfaces this ONCE so the
+    operator can, in a single step, either PROVIDE the enablement (scope.yaml `enablements:`) or WAIVE it
+    (scope.yaml `enablements.waive:`) to run the class's shallow pass anyway. A WAIVED class is already
+    routed (not blocked), so it never appears here. Pure, deterministic (sorted)."""
+    asks: dict = {}
+    for c in (led or {}).get("categories", []) or []:
+        if not isinstance(c, dict) or str(c.get("blocked_kind", "")) != "needs-enablement":
+            continue
+        cid = str(c.get("id") or c.get("name") or "")
+        for en in (c.get("needs_enablement") or []):
+            asks.setdefault(str(en), set()).add(cid)
+    return {en: sorted(ids) for en, ids in sorted(asks.items())}
+
+
+def required_enablements(m: dict, signals: set, requested_phases: set) -> list:
+    """(D4) The sorted set of DISTINCT enablements that at least one would-be-routed (`pending`) category
+    requires for a faithful pass — computed by planning with an EMPTY provided set so every requirement
+    surfaces. Lets the launcher DETECT enablement needs from the routing map up front (before any ask) without
+    reading a seeded ledger. Pure."""
+    led = plan(m, signals, requested_phases, provided_enablements=set())
+    out: set = set()
+    for c in led.get("categories", []) or []:
+        for en in (c.get("needs_enablement") or []):
+            out.add(str(en))
     return sorted(out)
 
 
@@ -611,14 +653,20 @@ def resolve_enablements(raw, signals) -> set:
 
 
 def plan(m: dict, signals: set, requested_phases: set, engagement: str = "",
-         provided_enablements: set = None) -> dict:
+         provided_enablements: set = None, waived_enablements: set = None) -> dict:
     """Deterministically route every category. signals=None means 'no recon signal data' -> attempt
     every in-scope category (recall-safe default); an empty set means 'signals gathered, none present'.
 
     ``provided_enablements`` is the KNOWN set of operator enablements (identity-B / oob / browser). None
     (the default) leaves the enablement gate OFF (recall-safe, backward compatible); a set turns it on, and
     a routed (`pending`) class that REQUIRES an enablement not in the set is marked blocked:needs-enablement
-    (surface preserved, never dropped, never a false clean) — see the ENABLEMENT GATE note above."""
+    (surface preserved, never dropped, never a false clean) — see the ENABLEMENT GATE note above.
+
+    ``waived_enablements`` (D4) is the set the operator explicitly WAIVED: a class whose missing enablements
+    are ALL waived stays ROUTED (`pending`) — the recall-safe floor, a shallow pass still runs — annotated
+    ``enablement_waived`` (limited-faithfulness, re-run to deepen). A class with any NON-waived missing
+    enablement is still blocked:needs-enablement. Ignored when the gate is OFF (provided is None)."""
+    waived = waived_enablements or set()
     active = _active_phases(m, requested_phases, signals)
     cats = []
     for c in m["categories"]:
@@ -654,7 +702,12 @@ def plan(m: dict, signals: set, requested_phases: set, engagement: str = "",
         if provided_enablements is not None and entry["status"] == "pending":
             missing = [e for e in category_enablements(c) if e not in provided_enablements]
             if missing:
-                _apply_needs_enablement(entry, c, missing)
+                blocking = [e for e in missing if e not in waived]
+                if blocking:
+                    _apply_needs_enablement(entry, c, blocking)
+                else:
+                    # every missing enablement is WAIVED: keep routed (recall floor), note the waiver (D4).
+                    _apply_enablement_waiver(entry, missing)
         if c.get("risk"):
             entry["reason"] += f" [{c['risk']}-risk]"
         cats.append(entry)
@@ -1115,6 +1168,26 @@ def selftest() -> int:
     # gate OFF (provided_enablements=None) -> byte-identical legacy routing: authz stays pending.
     _led_off = plan(m, {"objref:enumerable"}, {"web"})
     assert next(c for c in _led_off["categories"] if c["id"] == "authz")["status"] == "pending"
+    # (D4) the CONSOLIDATED ask: required_enablements detects the need up front; enablement_asks maps it to
+    # the blocked class ids; both are deterministic.
+    assert required_enablements(m, {"objref:enumerable"}, {"web"}) == ["identity-B"], \
+        required_enablements(m, {"objref:enumerable"}, {"web"})
+    assert enablement_asks(_led_gate) == {"identity-B": ["authz"]}, enablement_asks(_led_gate)
+    assert enablement_asks(_led_ok) == {}, "a satisfied gate asks for nothing"
+    # (D4) WAIVER = recall-safe floor: gate ON but identity-B waived -> authz stays ROUTED (pending), annotated
+    # enablement_waived (limited-faithfulness), NOT blocked, NOT a silent skip, and NOT in the ask.
+    _led_waive = plan(m, {"objref:enumerable"}, {"web"}, provided_enablements=set(),
+                      waived_enablements={"identity-B"})
+    _authz_w = next(c for c in _led_waive["categories"] if c["id"] == "authz")
+    assert _authz_w["status"] == "pending", _authz_w
+    assert _authz_w.get("enablement_waived") == ["identity-B"], _authz_w
+    assert "blocked_kind" not in _authz_w, _authz_w
+    assert needs_enablement_ids(_led_waive) == [], _led_waive
+    assert enablement_asks(_led_waive) == {}, "a waived class is routed, so not in the ask"
+    # a PARTIAL waiver (waiving an enablement the class does not need) still blocks on the real missing one.
+    _led_partial = plan(m, {"objref:enumerable"}, {"web"}, provided_enablements=set(),
+                        waived_enablements={"oob"})
+    assert next(c for c in _led_partial["categories"] if c["id"] == "authz")["status"] == "blocked", _led_partial
     # DEEPER DEPTH FLOOR (deliver #4): the DEFAULT (unsignalled) floor is now {4,3}, so a shallow
     # "attempted 2 variants" clear no longer passes for an unsignalled class.
     assert depth_thresholds(m, "open-redirect") == {"min_attempts": 4, "min_variants": 3}, depth_thresholds(m, "open-redirect")
@@ -1965,6 +2038,11 @@ def main() -> int:
                          "REQUIRES a missing enablement is marked blocked:needs-enablement (surface "
                          "preserved, not a false clean). identity-B is also implied by the identities:multi "
                          "signal. Omit the flag to leave the gate off (recall-safe)")
+    ap.add_argument("--waive-enablements", dest="waive_enablements", default=None,
+                    help="--plan: comma-separated enablements the operator explicitly WAIVES (D4). A class whose "
+                         "missing enablements are ALL waived stays ROUTED (recall-safe floor — a shallow pass "
+                         "still runs) annotated enablement_waived (limited-faithfulness), instead of "
+                         "blocked:needs-enablement. Only meaningful when the gate is on (--enablements given)")
     ap.add_argument("--phases", default="web", help="comma-separated active phases (default: web)")
     ap.add_argument("--scope-provenance", dest="scope_provenance", default=None,
                     help="--plan: path to a ci_scope.json (an EXPLICIT operator CI diff-scope). Records "
@@ -1988,7 +2066,10 @@ def main() -> int:
         phases = {p.strip() for p in args.phases.split(",") if p.strip()}
         eng_name = Path(args.engagement).name if args.engagement else ""
         enablements = resolve_enablements(args.enablements, signals)
-        led = plan(m, signals, phases, eng_name, provided_enablements=enablements)
+        waived = ({t.strip() for t in str(args.waive_enablements).split(",") if t.strip()}
+                  if args.waive_enablements else None)
+        led = plan(m, signals, phases, eng_name, provided_enablements=enablements,
+                   waived_enablements=waived)
         # EXPLICIT OPERATOR SCOPE (recall-safety): when planning from a CI diff-scope, stamp the ledger so the
         # recall/exhaustion gates know the UNCHANGED-surface skips were operator-narrowed, not a silent cut.
         if args.scope_provenance:

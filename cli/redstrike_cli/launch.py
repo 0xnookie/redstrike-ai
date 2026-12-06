@@ -29,6 +29,7 @@ class Prepared:
     scope: dict
     scope_sha256: str = ""           # fingerprint of the live scope.yaml at this launch
     scope_integrity_warning: str = ""  # set when the live scope.yaml drifted from the acknowledged one
+    enablement_ask: str = ""         # (D4) one-line consolidated up-front enablement ask (gate-ON autonomous)
 
 
 def default_prompt(engagement_id: str) -> str:
@@ -75,8 +76,103 @@ def _scope_enablements(scope: dict) -> str | None:
     return ",".join(avail)
 
 
+def _scope_waived_enablements(scope: dict) -> str | None:
+    """(D4) The CSV of enablements the operator explicitly WAIVED (scope.yaml `enablements.waive:`), or None
+    when none are waived. A waived enablement keeps its class ROUTED (a shallow pass still runs — the recall-
+    safe floor) instead of blocked:needs-enablement; the ledger annotates it `enablement_waived`. Pure."""
+    en = scope.get("enablements")
+    if not isinstance(en, dict):
+        return None
+    waive = en.get("waive")
+    if isinstance(waive, (list, tuple)):
+        out = [str(x).strip() for x in waive if str(x).strip()]
+        if out:
+            return ",".join(out)
+    return None
+
+
+def _resolve_enablements_for_mode(scope: dict, mode: str) -> str | None:
+    """(D4) Resolve the enablement-gate CSV for THIS run's mode. An engagement that DECLARES an `enablements:`
+    block uses it in either mode (unchanged). An AUTONOMOUS run that declares NOTHING now defaults the gate ON
+    (returns "") so an enablement-requiring class is honestly marked blocked:needs-enablement up front rather
+    than shallow-tested into a false clean — the recall floor is preserved by WAIVERS (a waived class still
+    runs). An INTERACTIVE run that declares nothing keeps the gate OFF (None, recall-safe, byte-identical to
+    before) — a human operator is in the loop to supply a second identity live. Pure."""
+    declared = _scope_enablements(scope)
+    if declared is not None:
+        return declared
+    if mode == "autonomous":
+        return ""      # default-ON: gate fires against the empty known set (honest blocked:needs-enablement)
+    return None        # interactive, undeclared -> gate OFF (unchanged)
+
+
+def _enablement_asks_from_ledger(ledger: dict) -> dict:
+    """(D4) Map each still-needed enablement -> sorted blocked class ids, read straight from a planned coverage
+    ledger (mirrors coverage.enablement_asks without a cross-tree import). A WAIVED class is routed, not blocked,
+    so it never appears. Pure, deterministic."""
+    asks: dict = {}
+    for c in (ledger or {}).get("categories", []) or []:
+        if not isinstance(c, dict) or str(c.get("blocked_kind", "")) != "needs-enablement":
+            continue
+        cid = str(c.get("id") or c.get("name") or "")
+        for en in (c.get("needs_enablement") or []):
+            asks.setdefault(str(en), set()).add(cid)
+    return {en: sorted(ids) for en, ids in sorted(asks.items())}
+
+
+def _render_enablement_ask(asks: dict, engagement_id: str) -> str:
+    """(D4) Render the ONE consolidated up-front operator ask from {enablement: [class ids]}. For each needed
+    enablement it names the blocked classes and the TWO one-step resolutions: PROVIDE it (scope.yaml
+    `enablements:`) or WAIVE it (`enablements.waive:`) to run the shallow pass anyway. Pure (no I/O)."""
+    lines = [
+        f"# Enablement ask — {engagement_id}",
+        "",
+        "This autonomous run's honest-coverage gate is ON. The classes below need an operator ENABLEMENT for a",
+        "faithful pass. Each is currently `blocked:needs-enablement` (an honest, re-drivable gap — NOT a false",
+        "clean, NOT a silent skip). Resolve each in ONE step, then relaunch:",
+        "",
+        "  - PROVIDE it  -> scope.yaml `enablements:` (e.g. `identity_b: true`, `oob: true`, `browser: true`)",
+        "  - or WAIVE it -> scope.yaml `enablements.waive: [<name>]`  (the class then RUNS a shallow",
+        "                   single-identity / in-band pass — the recall-safe floor — annotated limited-faithfulness)",
+        "",
+    ]
+    for en, ids in asks.items():
+        lines.append(f"- {en}: needed by {', '.join(ids)}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _surface_enablement_ask(engagement_dir: Path, engagement_id: str) -> str:
+    """(D4) Read the just-seeded coverage ledger and, when any class is blocked:needs-enablement, write the ONE
+    consolidated up-front ask to runtime/enablement_ask.md and return a one-line operator note. Returns "" when
+    nothing is needed (or the ledger is absent/unreadable). Best-effort: never raises, never fatal."""
+    ledger_path = engagement_dir / "coverage_ledger.json"
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    asks = _enablement_asks_from_ledger(ledger)
+    ask_md = engagement_dir / "runtime" / "enablement_ask.md"
+    if not asks:
+        # nothing needed this run -> remove a stale ask from a prior plan so the console/operator isn't misled.
+        try:
+            ask_md.unlink()
+        except (FileNotFoundError, OSError):
+            pass
+        return ""
+    try:
+        ask_md.parent.mkdir(parents=True, exist_ok=True)
+        ask_md.write_text(_render_enablement_ask(asks, engagement_id), encoding="utf-8")
+    except Exception:
+        pass
+    pairs = "; ".join(f"{en} (for {', '.join(ids)})" for en, ids in asks.items())
+    return (f"enablement gate ON — {len(asks)} enablement(s) needed for a faithful pass: {pairs}. "
+            f"Provide in scope.yaml `enablements:` OR waive with `enablements.waive:` to run the shallow "
+            f"pass anyway — see runtime/enablement_ask.md")
+
+
 def _seed_coverage_ledger(engagement_dir: Path, repo_root: Path, python_exe: str,
-                          *, enablements: str | None = None) -> None:
+                          *, enablements: str | None = None, waive: str | None = None) -> None:
     """Create a baseline coverage_ledger.json if absent (best-effort, never fatal).
 
     `coverage.py --plan` with no recon signals attempts every in-scope category (the
@@ -97,6 +193,8 @@ def _seed_coverage_ledger(engagement_dir: Path, repo_root: Path, python_exe: str
     cmd = [python_exe, str(script), "--plan", "--engagement", str(engagement_dir)]
     if enablements is not None:
         cmd += ["--enablements", enablements]
+    if waive:
+        cmd += ["--waive-enablements", waive]
     # EXPLICIT OPERATOR CI DIFF-SCOPE (C2): when ci_scope.py has written runtime/diff_scope_signals.json, the
     # operator has explicitly narrowed this run to the CHANGED attack surface — PREFER that restricted signal
     # set for planning (instead of the recall-safe attempt-all default) and record the scope provenance, so
@@ -176,8 +274,17 @@ def prepare_runtime(
     scope_integrity_warning = _verify_scope_integrity(engagement_dir, scope_sha256)
 
     # Track category coverage from the start (deterministic routing, not model discretion). The enablement
-    # gate is auto-passed from the engagement's declared scope (opt-in): absent => gate OFF, recall-safe.
-    _seed_coverage_ledger(engagement_dir, repo_root, python_exe, enablements=_scope_enablements(proj))
+    # gate (D4): a declared `enablements:` block drives it in either mode; an AUTONOMOUS run defaults the gate
+    # ON even when undeclared, so an enablement-requiring class is honestly blocked:needs-enablement up front
+    # instead of shallow-tested into a false clean. The recall floor is preserved by WAIVERS (a waived class
+    # still runs a shallow pass). Interactive + undeclared keeps the gate OFF (human is in the loop).
+    _enablements = _resolve_enablements_for_mode(proj, mode)
+    _waive = _scope_waived_enablements(proj)
+    _seed_coverage_ledger(engagement_dir, repo_root, python_exe, enablements=_enablements, waive=_waive)
+    # Surface the ONE consolidated up-front enablement ask (best-effort): read the seeded ledger and, when any
+    # class is blocked:needs-enablement, write runtime/enablement_ask.md naming each needed enablement + its
+    # classes + the provide-or-waive one-step fixes. Never fatal.
+    enablement_ask_note = _surface_enablement_ask(engagement_dir, engagement_dir.name)
     # Seed the engagement notebook so the console's Notebook view (RoE + test accounts) populates even
     # before recon; the orchestrator enriches it post-recon. Idempotent — notebook.py merges, never clobbers.
     _seed_notebook(engagement_dir, repo_root, python_exe)
@@ -258,6 +365,7 @@ def prepare_runtime(
         scope=proj,
         scope_sha256=scope_sha256,
         scope_integrity_warning=scope_integrity_warning,
+        enablement_ask=enablement_ask_note,
     )
 
 
