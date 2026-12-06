@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, accounts, curlparse, diagnostics, engagement, gate, launch, preflight, reasoning_trace, runloop, source_audit, ui
+from . import browser_backend as browserbackendmod
 from . import containment
 from . import approvals as approvalsmod
 from . import fleet as fleetmod
@@ -366,6 +367,15 @@ def _warn_enablement_ask(prep) -> None:
     w = getattr(prep, "enablement_ask", "")
     if w:
         print(ui.warn(w))
+
+
+def _read_runtime_scope(eng_dir: Path) -> dict:
+    """Best-effort read of the derived runtime/scope.json projection (D2 browser-backend resolution reads
+    `enablements.browser_backend` from it). Returns {} on any error — never raises."""
+    try:
+        return json.loads((eng_dir / "runtime" / "scope.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
 
 
 def _warn_no_sandbox() -> None:
@@ -1105,16 +1115,23 @@ def cmd_accounts(args, repo: Path) -> int:
         # Deterministic login-recipe replay with a liveness gate: refresh ONLY the identities whose
         # stored session has gone stale (per each recipe's auth_check probe) into runtime/auth.env +
         # the cookie-jar, without re-driving a browser. Recipes live in <engagement>/login_recipes.json.
-        results = loginmod.refresh_all(eng_dir)
+        # D2: resolve the configured browser-drive backend (RS_BROWSER_BACKEND env > scope
+        # enablements.browser_backend) so a recipe's `browser` step AUTO-FIRES that backend instead of
+        # degrading to the human-capture floor. Absent -> None -> floor stands (unchanged).
+        backend = browserbackendmod.resolve(_read_runtime_scope(eng_dir), os.environ)
+        results = loginmod.refresh_all(eng_dir, browser_backend=backend)
         if not results:
             print(ui.info("no test accounts / login recipes to refresh "
                           f"(author {eng_dir.name}/{loginmod.RECIPES_NAME})"))
             return 0
         print(ui.rule(f"session refresh · {eng_dir.name}"))
+        if backend:
+            print(ui.info(f"browser-drive backend configured: {backend} — a browser step auto-fires it"))
         rc = 0
         render = {
             loginmod.FRESH: ui.ok, loginmod.REFRESHED: ui.ok,
             loginmod.SKIPPED: ui.info, loginmod.NEEDS_BROWSER: ui.warn, loginmod.FAILED: ui.err,
+            loginmod.AUTO_FIRE_BROWSER: ui.warn,
         }
         for r in results:
             print(render.get(r.status, ui.warn)(f"{r.id}: {r.status} — {r.reason}"))

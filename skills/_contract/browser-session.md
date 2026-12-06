@@ -45,6 +45,27 @@ Route the browser's traffic **through the connected proxy** (`proxy.md` spine) s
 one searchable, replay-faithful History — the genuine `Next-Action` / multipart capture is then available
 to the owning executor for replay/tamper.
 
+### Configuring the backend + AUTO-FIRE when present (D2)
+
+The operator declares which backend is wired, in ONE place, and the framework **auto-fires** the browser-drive
+capability when it is present instead of degrading to a human capture:
+
+- **Config** — set the backend by its exact name above via either:
+  - `scope.yaml` → `enablements.browser_backend: playwright` (carried into `runtime/scope.json`), or
+  - the `RS_BROWSER_BACKEND` environment variable (operator / container-profile override; wins over scope).
+  The resolver is `cli/redstrike_cli/browser_backend.py` (`resolve()` / `is_configured()`); an unset / blank /
+  unrecognized value resolves to **None** → backend NOT configured → the human-capture floor stands.
+- **AUTO-FIRE-WHEN-PRESENT** — when a backend IS configured, a browser-gated write (or a login recipe's
+  `browser` step) **auto-fires the browser-drive capability** itself rather than flagging it for a human.
+  When none is configured, the behaviour is unchanged: degrade to the `proxy.md` §4a human/operator capture.
+  This only ever changes **who drives the one authorized rung** — it NEVER changes the safety posture below
+  (TEST accounts, benign markers, approval-gated + reverted state-changing sends, NO fingerprint spoofing, NO
+  CAPTCHA bypass). A configured backend is not a licence to out-automate a defense.
+- **Bundling into the container / autonomous profile — DEFERRED follow-up.** Wiring the auto-fire + config +
+  the login-recipe hook is shipped now. Actually *bundling* a headless browser engine (e.g. `playwright` /
+  `chrome-devtools-mcp`) into the standalone container image + the autonomous profile is a separate, heavier
+  change tracked as a follow-up: until then the operator connects a backend (or the floor stands).
+
 ## The three phases: login → navigate → action
 
 1. **Login** — establish the authenticated session in the real browser.
@@ -143,11 +164,14 @@ avoid. The launcher therefore ships a **deterministic login-recipe refresher** t
   executors pick it up with no browser drive at all.
 - A recipe's **`browser` step** is the hand-off point to **this** capability: the deterministic
   refresher handles the HTTP rungs itself and, for a step that genuinely needs a real session
-  (client-built body, DOM-derived CSRF, RSC/`Next-Action`), **degrades to the `browser-drive`
-  capability above** — it never hard-codes a browser engine of its own. Drive that one rung through
-  whichever backend is connected (the table above), then let the refresher persist the resulting
-  cookie-jar. This is the same "**browser only when the prior rung is blocked**" ladder discipline:
-  the HTTP recipe is the cheap deterministic path; the browser drive is the escalation, not the default.
+  (client-built body, DOM-derived CSRF, RSC/`Next-Action`), hands the rung to the `browser-drive`
+  capability above — it never hard-codes a browser engine of its own. **When a backend is configured
+  (D2), the refresher AUTO-FIRES it** on that rung (status `auto-fire-browser`, naming the backend) and
+  persists the resulting cookie-jar; when none is configured it reports `needs-browser` (the human
+  floor). Either way the stdlib player (`login_replay.py`) drives no browser itself — it emits the
+  directive and the authorized backend performs the drive. This is the same "**browser only when the
+  prior rung is blocked**" ladder discipline: the HTTP recipe is the cheap deterministic path; the
+  browser drive is the escalation, not the default.
 
 - **Session-liveness preflight — run it BEFORE an authed executor spends a lead (an expired session
   fails OPAQUELY).** A ~1h test-account session can expire mid-engagement and then silently return
