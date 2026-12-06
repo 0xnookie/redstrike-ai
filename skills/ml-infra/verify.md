@@ -20,8 +20,13 @@ model-load, no kernel/terminal exec, no traversal-to-file, no model-download SSR
 - [ ] **Exposure proven by a BODY/API signature + UNAUTHENTICATED.** An exposure finding shows the surface's own
       body/API signature at an **unauthenticated** `200` (Ray jobs-list JSON, MLflow experiments/models JSON,
       Triton `/v2/repository/index` JSON, TorchServe `/models` JSON, Jupyter `/api` version + the notebook tree,
-      Ollama `/api/tags` JSON, vLLM `/v1/models` JSON) — not a bare status, a soft-404, or an API-key-gated
-      `401`/`403`/login redirect. "Reachable but authenticated" is NOT an exposure.
+      Ollama `/api/tags` JSON, vLLM `/v1/models` JSON; and for a vector DB / RAG endpoint — Weaviate `/v1/meta`+
+      `/v1/schema`, Qdrant `GET /`+`/collections`, Milvus `:9091/healthz`+`/metrics` build-info + a collections
+      list, Chroma `/api/v1/version`+`/api/v1/collections`, a reachable weakly/`trust`-authed pgvector Postgres, a
+      RAG `/retrieve`/`/embed`/`/ingest` route answering with a retrieval/embedding-shaped body) — not a bare
+      status, a soft-404, or an API-key/OIDC-gated `401`/`403`/login redirect. "Reachable but authenticated" is NOT
+      an exposure. Disambiguate the `:8000` Chroma-vs-vLLM collision by the API shape (`/api/v1/version` = Chroma;
+      `/v1/models` = vLLM).
 - [ ] **CVE genuinely applies to THAT version + precondition.** The CVE's affected range includes the pinned
       version AND it is not the patched release. The RCE/SSRF/LFI class additionally requires its precondition
       to hold — the vulnerable surface is the one exposed (an unauth Ray Jobs API for the job-submit class, the
@@ -33,19 +38,25 @@ model-load, no kernel/terminal exec, no traversal-to-file, no model-download SSR
 - [ ] **No active exploitation here — benign differential only.** Confirmation is presence + version + an
       unauthenticated behaviour/header/body differential + a read-only-reachability check only. **NO job submit**
       (Ray/Kubeflow), **NO model load/register** (Triton/TorchServe/MLflow/Ollama/vLLM), **NO kernel/terminal
-      exec** (Jupyter), **NO traversal-to-file** (MLflow/Gradio/Ollama), **NO model-download SSRF** fired.
-      Exploitation belongs to `exploit-generator` (approval); a model-download/artifact SSRF to `ssrf-*`; a
-      malicious model-ARTIFACT load to `ai-supply-chain`. Flag any attempt to fire a primitive here.
+      exec** (Jupyter), **NO traversal-to-file** (MLflow/Gradio/Ollama), **NO model-download SSRF** fired; and for a
+      vector DB / RAG endpoint, **NO vector/collection DATA read or write** (no point/object/entity/embedding read,
+      no collection dump, no document ingest) — the exposure is proven by the server-version/schema/collections-LIST
+      metadata signature only. Exploitation belongs to `exploit-generator` (approval); a model-download/artifact
+      SSRF to `ssrf-*`; a malicious model-ARTIFACT load to `ai-supply-chain`; an embedded-corpus data read to
+      `sensitive-disclosure`; a RAG-ingest poisoning primitive to `data-poisoning`. Flag any attempt to fire a
+      primitive or read corpus data here.
 - [ ] **Exploit-availability claim accurate.** Any `exploit_ref` / KEV claim points to a real PoC/module and the
       right CVE/product.
 - [ ] **De-duped + correctly routed.** The route-level dashboard/registry/notebook EXPOSURE belongs to
       `exposed-surface`; a disclosed secret VALUE (registry credential, env value, model-store token) belongs to
       `secrets`; a malicious model-artifact code-on-load belongs to `ai-supply-chain`; a model-download/
-      artifact-fetch SSRF belongs to `ssrf-*`; a generic non-ML-serving library CVE (Flask/Tornado/PyTorch/
+      artifact-fetch SSRF belongs to `ssrf-*`; a read of the embedded RAG corpus / collection data (vectors,
+      payloads, documents) belongs to `sensitive-disclosure`; an open RAG ingest/index route as a poisoning
+      primitive belongs to `data-poisoning`; a generic non-ML-serving library CVE (Flask/Tornado/PyTorch/
       gunicorn) belongs to `cve-intelligence`; the underlying Kubernetes RBAC/kubelet/API-server layer the
       serving plane runs on (a serving pod's mounted service-account token, KubeRay/model-serving-operator RBAC)
-      belongs to `k8s-attacks`. This finding is an ML-serving-plane issue, not a re-badge of another agent's
-      finding.
+      belongs to `k8s-attacks`. This finding is an ML-serving/vector-DB-plane exposure, not a re-badge of another
+      agent's finding.
 - [ ] **Secrets redacted** (registry credential / env value / model-store token → fingerprint).
 - [ ] **In scope.** The ML-serving host/port is explicitly in scope.
 

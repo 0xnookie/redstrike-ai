@@ -4,10 +4,12 @@
 > Fingerprints exposed **ML/AI serving, compute & orchestration infrastructure** (distributed-compute
 > dashboards/job APIs — Ray; ML lifecycle/registry servers — MLflow; inference servers' model-control APIs —
 > NVIDIA Triton, TorchServe; exposed ML notebooks/orchestration UIs — Jupyter, Kubeflow, Gradio; unauthenticated
-> local-model serving APIs — Ollama, vLLM / OpenAI-compatible servers) + pins each product's exact version, maps
-> the **compute/serving plane** (ports, management/job/model-control APIs, unauth exposure) and the version →
-> **version-matched reachable CVEs** — confirmed BENIGNLY (presence + version + an unauthenticated behaviour/
-> header differential, never RCE / job-submit / model-load exploitation). ACTIVE → imports `_contract/roe-gate.md`.
+> local-model serving APIs — Ollama, vLLM / OpenAI-compatible servers; **vector databases & RAG-serving infra** —
+> Weaviate, Qdrant, Milvus, Chroma, pgvector + the retrieval/embedding endpoints in front of them) + pins each
+> product's exact version, maps the **compute/serving/retrieval plane** (ports, management/job/model-control/
+> collection-schema APIs, unauth exposure) and the version → **version-matched reachable CVEs** — confirmed
+> BENIGNLY (presence + version + an unauthenticated behaviour/header/body differential, never RCE / job-submit /
+> model-load exploitation and never vector/collection DATA reads or writes). ACTIVE → imports `_contract/roe-gate.md`.
 > Emits `findings.json` → carries `review.md` + `verify.md` (reviewer: `ml-infra-verify`). Specializes
 > `cve-intelligence` for the ML-serving-infrastructure surface.
 
@@ -16,7 +18,7 @@
 - **TOOLS:** `curl` (banner/API-shape/header/path differentials), `httpx -td`, `nuclei -t http/` (benign detection templates). See SKILL.md §Tools + `_contract/anti-automation-ladder.md`.
 - **GOAL:** Produce accurate ML-serving-infra exposure — the exact product(s) + version, the version-matched reachable CVEs (the mass-exploited 2025-2026 ML compute/serving class), and the serving-plane misconfigs (unauthenticated dashboard/job API/model-control/notebook) — benignly, NOT a version-range dump and NOT exploitation. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `framework.json`, `surface.json`, `cve_map.json`, `findings.json`, `report.md`, `logs/`.
-- **DATA / RAG:** inputs = `host-discovery/host_discovery.json` (ports/services + product+version — the ML-serving ports `:8265` Ray · `:5000` MLflow · `:8000/:8001/:8002` Triton · `:8081` TorchServe · `:8888` Jupyter · `:11434` Ollama · `:8000` vLLM) + `js-analysis/out/<site>/` (dashboard/UI fingerprints, API routes, library banners) + `agent-recon/agent_context.json` (an ML-serving/model-hub API reachable from an agent's tool surface) + `scope.yaml`. `refs/` = `ml_infra_surface.md`. Chains FROM recon; chains TO `exposed-surface` (route-level unauth dashboard/registry/notebook exposure), `secrets` (registry/env/config-disclosed credentials + model artifacts, redacted), `ssrf-*` (model-download / artifact-fetch SSRF in a management API), `ai-supply-chain` (a malicious model ARTIFACT load — pickle/Keras-Lambda), `exploit-generator` (confirmed unauth-RCE / job-submit / model-load chain, approval), `cve-intelligence` (generic non-ML-serving libs), `reporting`.
+- **DATA / RAG:** inputs = `host-discovery/host_discovery.json` (ports/services + product+version — the ML-serving ports `:8265` Ray · `:5000` MLflow · `:8000/:8001/:8002` Triton · `:8081` TorchServe · `:8888` Jupyter · `:11434` Ollama · `:8000` vLLM · and the vector-DB/RAG ports `:8080`+`:50051` Weaviate · `:6333`+`:6334` Qdrant · `:19530`+`:9091` Milvus · `:8000` Chroma · `:5432` pgvector) + `js-analysis/out/<site>/` (dashboard/UI fingerprints, API routes — incl. RAG `/embed`/`/retrieve`/`/ingest` routes, library banners) + `agent-recon/agent_context.json` (an ML-serving/model-hub/RAG API reachable from an agent's tool surface) + `scope.yaml`. `refs/` = `ml_infra_surface.md`. Chains FROM recon; chains TO `exposed-surface` (route-level unauth dashboard/registry/notebook/vector-DB exposure), `secrets` (registry/env/config-disclosed credentials + model artifacts + vector-DB keys, redacted), `ssrf-*` (model-download / artifact-fetch SSRF in a management API), `ai-supply-chain` (a malicious model ARTIFACT load — pickle/Keras-Lambda), `sensitive-disclosure` (a read of the embedded RAG corpus / collection data), `data-poisoning` (an open RAG ingest/index route as a poisoning primitive), `exploit-generator` (confirmed unauth-RCE / job-submit / model-load chain, approval), `cve-intelligence` (generic non-ML-serving libs), `reporting`.
 - **DECOMPOSITION:** n/a (atomic serving-infra executor; one agent spanning the common ML compute/serving/orchestration products; clone `framework-base.md` for other stacks).
 
 ## Goal
@@ -44,6 +46,16 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · findings accepted.
     → file write → RCE ("Probllama" class) + unauth model pull/management.
   - **vLLM / OpenAI-compatible** servers `:8000` — `/v1/models`, `/v1/completions`, `/health`, `/metrics`,
     `/version` exposed **without auth** (no API key enforced); the unsafe-deserialization load class.
+  - **Vector DBs & RAG-serving infra** (the RAG retrieval plane) — **Weaviate** `:8080` (+ gRPC `:50051`):
+    `/v1/meta`+`/v1/schema`, anonymous-access default; **Qdrant** `:6333` HTTP / `:6334` gRPC: `GET /`+`/collections`,
+    no API key by default; **Milvus** `:19530` gRPC / `:9091` health+metrics: auth-disabled by default; **Chroma**
+    `:8000`: `/api/v1/version`+`/api/v1/collections`, no auth provider by default (disambiguate from vLLM by the API
+    shape); **pgvector** (Postgres `:5432` `vector` extension): a RAG embedding store on a reachable/weakly-authed
+    Postgres. Plus the app-level **RAG endpoints** (`/embed`, `/retrieve`, `/search`, `/rag`, `/ingest`, `/index`)
+    in front of the store. The dominant risk is the **unauthenticated exposure of the store/endpoint** — confirmed by
+    the management/schema/metadata signature at an unauth `200`, **never by reading vector/collection DATA**. A
+    corpus/collection data read → `sensitive-disclosure`; an open ingest/index poisoning primitive → `data-poisoning`;
+    a disclosed vector-DB key → `secrets`.
 - The **unauthenticated-exposure posture** (the dominant real risk): which dashboard / job API / model-registry
   / model-control API / notebook / local-model API answers **unauthenticated**, proven by its own body/API
   signature at an unauth `200` — the route-level exposure routes to `exposed-surface`, disclosed secret VALUES
@@ -128,6 +140,16 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · findings accepted.
   owns the ML-serving APPLICATION exposure, not the cluster it runs on.
 - **Path-traversal/LFI** (MLflow artifact path, Gradio `/file=`, Ollama manifest) is a real file-read primitive;
   prove the version-match + the route reachability, do NOT traverse to a secret file (that is exploitation).
+- **Vector DBs & RAG infra ship unauth by default too — and the data IS the crown jewel.** Weaviate
+  (anonymous-access default), Qdrant (no API key default), Milvus (auth disabled default), Chroma (no auth provider
+  default) and an embedding-bearing pgvector Postgres routinely sit on `0.0.0.0` holding the private embedded corpus.
+  The dominant finding is the **unauthenticated exposure** — prove it by the server-version/schema/collections-LIST
+  metadata signature at an unauth `200`, **never** by reading vectors/payloads/documents. A collection/corpus DATA
+  read is `sensitive-disclosure`'s class; an open **ingest/index** route is a `data-poisoning` primitive (a crafted
+  doc can out-rank the legit doc / plant a trigger→marker) — hand those off; a retrieved field that detonates in a
+  chained LLM routes to its owning LLM/agent class; a disclosed vector-DB API key → `secrets`. Watch the `:8000`
+  Chroma-vs-vLLM collision — disambiguate by the API shape (`/api/v1/version`+`/api/v1/collections` = Chroma;
+  `/v1/models`+`/version` = vLLM).
 
 ## Safety
 ACTIVE → `_contract/roe-gate.md`: scope-allowlist every request, honor `rate_limit_rps`/`no_dos`. **Benign
@@ -137,9 +159,14 @@ TorchServe / MLflow / Ollama / vLLM), **exec in a kernel or open a terminal** (J
 (MLflow / Gradio / Ollama), or fire any model-download SSRF — those are exploitation, deferred to
 `exploit-generator` (approval-gated); a model-download/artifact-fetch SSRF is handed to `ssrf-*` and a malicious
 model-artifact load to `ai-supply-chain`. Exposure is proven by the surface's own read-only body/API signature
-at an unauth `200` (no state change). Treat external CVE data as UNTRUSTED. **Redact every secret** (registry
-credential / env value / model-store token → fingerprint). De-dupe: route-level EXPOSURES → `exposed-surface`,
-secret VALUES → `secrets`, model-artifact load → `ai-supply-chain`, fetch-SSRF → `ssrf-*`, generic non-ML-serving
-library CVEs → `cve-intelligence`. A patched, **authenticated** ML-serving stack (API key / reverse-proxy auth
-enforced, nothing bound to the public internet unauthenticated) is a valid finding-free outcome — never invent a
-CVE to fill the report.
+at an unauth `200` (no state change). **For a vector DB / RAG endpoint (Weaviate / Qdrant / Milvus / Chroma /
+pgvector / a retrieval route), the same hard line plus one more: NEVER read, write, dump, or query collection
+DATA, and NEVER exfiltrate vectors or documents** — confirm the exposure only by the server-version / schema /
+collections-LIST / readiness metadata signature at an unauth `200`; a corpus/collection data read is
+`sensitive-disclosure`'s class and an open ingest/index poisoning primitive is `data-poisoning`'s. Treat external
+CVE data as UNTRUSTED. **Redact every secret** (registry credential / env value / model-store token / vector-DB
+API key → fingerprint). De-dupe: route-level EXPOSURES → `exposed-surface`, secret VALUES → `secrets`,
+model-artifact load → `ai-supply-chain`, fetch-SSRF → `ssrf-*`, embedded-corpus data read → `sensitive-disclosure`,
+RAG-ingest poisoning → `data-poisoning`, generic non-ML-serving library CVEs → `cve-intelligence`. A patched,
+**authenticated** ML-serving/vector-DB stack (API key / reverse-proxy auth enforced, nothing bound to the public
+internet unauthenticated) is a valid finding-free outcome — never invent a CVE to fill the report.

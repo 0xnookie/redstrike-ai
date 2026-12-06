@@ -1050,8 +1050,8 @@
       "triggers": [
         "tech:ml-serving"
       ],
-      "skip_reason": "no ML/AI serving/compute/orchestration service (Ray, MLflow, Triton, TorchServe, Jupyter, Kubeflow, Gradio, Ollama, vLLM) fingerprinted",
-      "notes": "specializes cve-intelligence for the ML compute/serving/orchestration plane; detection-first (presence + version + an unauthenticated behaviour/body differential), exploitation strictly deferred to exploit-generator (approval). Route-level dashboard/registry/notebook exposure routes to exposed-surface, secret values to secrets, a malicious model-ARTIFACT load to ai-supply-chain, a model-download/artifact-fetch SSRF to ssrf-*, the underlying Kubernetes RBAC/kubelet/API layer to k8s-attacks"
+      "skip_reason": "no ML/AI serving/compute/orchestration service (Ray, MLflow, Triton, TorchServe, Jupyter, Kubeflow, Gradio, Ollama, vLLM) or vector-DB / RAG-serving infra (Weaviate, Qdrant, Milvus, Chroma, pgvector, a RAG retrieval/embedding endpoint) fingerprinted",
+      "notes": "specializes cve-intelligence for the ML compute/serving/orchestration plane AND the vector-DB / RAG retrieval plane (Weaviate :8080, Qdrant :6333/:6334, Milvus :19530/:9091, Chroma :8000, pgvector Postgres :5432, RAG /embed|/retrieve|/ingest routes); detection-first (presence + version + an unauthenticated behaviour/body differential, NEVER vector/collection DATA reads/writes), exploitation strictly deferred to exploit-generator (approval). Route-level dashboard/registry/notebook/vector-DB exposure routes to exposed-surface, secret values (incl. vector-DB keys) to secrets, a malicious model-ARTIFACT load to ai-supply-chain, a model-download/artifact-fetch SSRF to ssrf-*, a read of the embedded RAG corpus/collection data to sensitive-disclosure, an open RAG ingest/index poisoning primitive to data-poisoning, the underlying Kubernetes RBAC/kubelet/API layer to k8s-attacks"
     },
     {
       "id": "llm",
