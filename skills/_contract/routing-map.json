@@ -129,6 +129,7 @@
     "feature:llm-chat": "an LLM / chatbot / assistant feature is reachable",
     "feature:ml-pipeline": "a training / fine-tune / RAG-ingestion pipeline is reachable",
     "feature:agent-tools": "the LLM can call tools / has agency",
+    "feature:perception-channel": "a computer-use / browser agent ingests a perception channel (image, rendered web page, PDF, screenshot, audio transcript) an attacker can seed",
     "asset:smart-contract": "smart contracts are in scope",
     "foothold:domain": "an authenticated Active Directory foothold exists",
     "foothold:host": "a landed host (shell/session) exists",
@@ -196,6 +197,7 @@
     "feature:llm-chat": ["content-discovery", "js-analysis"],
     "feature:ml-pipeline": ["content-discovery", "operator"],
     "feature:agent-tools": ["content-discovery", "js-analysis"],
+    "feature:perception-channel": ["agent-recon", "js-analysis", "operator"],
     "asset:smart-contract": ["operator", "osint"],
     "foothold:domain": ["post-exploitation"],
     "foothold:host": ["post-exploitation"],
@@ -1126,6 +1128,23 @@
         "feature:ml-pipeline"
       ],
       "skip_reason": "no training/fine-tune/RAG-ingestion surface reachable"
+    },
+    {
+      "id": "multimodal-injection",
+      "name": "Multimodal / perception-channel injection (LLM01)",
+      "owasp": "LLM",
+      "phase": "ai-llm",
+      "pattern": "single",
+      "feeder": "agent-recon",
+      "agents": [
+        "multimodal-injection"
+      ],
+      "baseline": false,
+      "triggers": [
+        "feature:perception-channel"
+      ],
+      "skip_reason": "no perception/multimodal input channel (image / rendered web page / PDF / screenshot / audio transcript) reaching a computer-use or browser agent",
+      "notes": "indirect prompt injection delivered via a PERCEPTION CARRIER (text embedded in an image / rendered page / PDF / screenshot / audio transcript) against computer-use & browser agents; consumes agent-recon's agent_context.json. Proven by a BENIGN canary embedded in the carrier making the target agent take an attacker-chosen benign action / emit the canary, reproducibly. De-dup: OWNS the perception carrier; a plain-TEXT-field injection routes to prompt-injection, a multi-step PLAN redirection to agent-goal-hijack, a tool-action effect to agent-tool-abuse"
     },
     {
       "id": "sc",

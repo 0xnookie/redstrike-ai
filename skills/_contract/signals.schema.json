@@ -69,6 +69,7 @@
         "feature:llm-chat",
         "feature:ml-pipeline",
         "feature:agent-tools",
+        "feature:perception-channel",
         "asset:smart-contract",
         "foothold:domain",
         "foothold:host",
