@@ -144,7 +144,8 @@ def _is_whole_surface_block(entry) -> bool:
     return str((entry or {}).get("reason") or "").strip().lower().startswith("transport:")
 
 
-def audit(categories, signals, map_categories, escalations=None, tested_subsurfaces=None) -> dict:
+def audit(categories, signals, map_categories, escalations=None, tested_subsurfaces=None,
+          *, explicit_operator_scope=False, baseline_engagement_ref=None) -> dict:
     """Compute recall gaps from already-parsed inputs.
 
     categories:   ledger entries [{id,status,reason?,triggers_matched?,findings_count?,subsurfaces?}, ...]
@@ -154,10 +155,33 @@ def audit(categories, signals, map_categories, escalations=None, tested_subsurfa
     tested_subsurfaces: set of sub-agent / leg ids the SURFACE ledger shows were actually consumed (any
                   surface element's consumed_by) — the cross-check that CLEARS a leg's `leg-uncovered` gap
                   (a leg tested there is covered even if the coverage ledger's per-leg mark lags). Optional.
+    explicit_operator_scope: True when the ledger was planned from an EXPLICIT operator CI diff-scope (the
+                  coverage ledger carries `explicit_operator_scope`). The recall signals here are the FULL recon
+                  set, so a class the operator deliberately narrowed OUT (unchanged surface) would otherwise
+                  read as a HIGH `skipped-but-signalled` gap. When set, those skip-of-an-operator-narrowed-class
+                  gaps are DOWN-GRADED to an `info` advisory (flagged `operator_narrowed`, with the
+                  `baseline_engagement_ref` when named) — honest + transparent (nothing hidden), NOT a blocking
+                  recall gap. This NEVER suppresses a quality/depth gap for a class that DID run (shallow-clear /
+                  blocked-unverified / leg-uncovered still fire); it only honors the operator's recorded scope.
 
     Returns {gaps: [...], summary: {...}} with gaps ranked (high before medium).
     """
     sig = set(signals or ())
+    narrowed = bool(explicit_operator_scope)
+
+    def _skip_gap(gap: dict) -> dict:
+        """Under an explicit operator diff-scope, a skip-of-an-operator-narrowed-class is DOWN-graded to an
+        honest `info` advisory (recorded, never hidden) instead of a blocking recall gap."""
+        if not narrowed:
+            return gap
+        g = dict(gap)
+        g["severity"] = "info"
+        g["operator_narrowed"] = True
+        base = f" (baseline: {baseline_engagement_ref})" if baseline_engagement_ref else ""
+        g["detail"] = (g.get("detail", "") + " — but this run is an EXPLICIT operator CI diff-scope"
+                       + base + "; the UNCHANGED surface is deliberately out of scope (advisory, not a gap). "
+                       "Run a normal (non-diff-scoped) engagement for whole-estate depth.")
+        return g
     esc_done = escalations or {}
     trig = _triggers_by_cat(map_categories)
     fam_agents = _family_agents_by_cat(map_categories)
@@ -227,10 +251,10 @@ def audit(categories, signals, map_categories, escalations=None, tested_subsurfa
 
         elif st in ("skipped", "n/a"):
             if trig.get(cid, set()) & sig:
-                gaps.append({"category": cid, "type": "skipped-but-signalled", "severity": "high",
+                gaps.append(_skip_gap({"category": cid, "type": "skipped-but-signalled", "severity": "high",
                              "detail": ("skipped although an available recon signal matches its triggers: "
                                         + ", ".join(sorted(trig[cid] & sig))),
-                             "suggested_action": "un-skip and run the class"})
+                             "suggested_action": "un-skip and run the class"}))
             elif st == "skipped" and len((c.get("reason") or "").strip()) < 12:
                 gaps.append({"category": cid, "type": "weak-skip-reason", "severity": "medium",
                              "detail": "skipped with a missing/too-terse reason",
@@ -239,13 +263,13 @@ def audit(categories, signals, map_categories, escalations=None, tested_subsurfa
             # for its sink signal is recon blindness, not a proven negative — a MEDIUM gap to probe behaviorally.
             sink_trigs = trig.get(cid, set()) & _SINK_SIGNALS
             if sink_trigs and "source:available" not in sig and not (sink_trigs & sig):
-                gaps.append({"category": cid, "type": "sink-class-skipped-blackbox", "severity": "medium",
+                gaps.append(_skip_gap({"category": cid, "type": "sink-class-skipped-blackbox", "severity": "medium",
                              "detail": ("server-side-sink class skipped with no black-box producer for its "
                                         "sink signal(s) " + ", ".join(sorted(sink_trigs))
                                         + " — black-box recon cannot see a template/command/deserializer sink, "
                                         "so this skip is recon blindness, not a proven absence"),
                              "suggested_action": ("probe it black-box on injectable params (behavioural / timing "
-                                                  "/ OOB), or run source-audit (white-box) to emit the sink signal")})
+                                                  "/ OOB), or run source-audit (white-box) to emit the sink signal")}))
 
         # SUB-SURFACE / PER-LEG COVERAGE (roadmap L-A): the GENERALIZATION of `blocked-unverified` beyond
         # the blocked case. A high-prior `pattern: family` class whose per-leg sub-surface marks (or the
@@ -800,7 +824,12 @@ def load_and_audit(eng: Path) -> dict:
         except Exception:  # noqa: BLE001
             tested_subsurfaces = set()
     res = audit(led.get("categories", []), _load_signals(eng), mp.get("categories", []), escalations,
-                tested_subsurfaces=tested_subsurfaces)
+                tested_subsurfaces=tested_subsurfaces,
+                # EXPLICIT OPERATOR CI DIFF-SCOPE (C2): honor a recorded operator narrowing so a deliberately
+                # out-of-scope (unchanged-surface) class is an advisory, not a false HIGH recall gap. The FULL
+                # recon signals here would otherwise flag every narrowed class as skipped-but-signalled.
+                explicit_operator_scope=bool(led.get("explicit_operator_scope")),
+                baseline_engagement_ref=led.get("baseline_engagement_ref"))
     # fold in surface-coverage gaps (fix #5): discovered-but-untested surface elements are concrete misses
     if surf_p.is_file():
         try:
@@ -1000,6 +1029,15 @@ def selftest() -> None:
     led3 = [{"id": "xss", "status": "skipped", "reason": "no reflection seen", "findings_count": 0}]
     r = audit(led3, {"sink:dom"}, mapc)
     assert r["gaps"][0]["type"] == "skipped-but-signalled", r
+
+    # 4b) EXPLICIT OPERATOR CI DIFF-SCOPE (C2): the SAME skipped-but-signalled class is DOWN-graded to an
+    #     `info` advisory (operator_narrowed) — honest + recorded, NOT a blocking recall gap — when the ledger
+    #     was planned from an operator diff-scope. The full recon signal still matches its triggers.
+    rn = audit(led3, {"sink:dom"}, mapc, explicit_operator_scope=True,
+               baseline_engagement_ref="acme-2026-10")
+    g = next(x for x in rn["gaps"] if x["type"] == "skipped-but-signalled")
+    assert g["severity"] == "info" and g["operator_narrowed"] is True, rn
+    assert "acme-2026-10" in g["detail"] and rn["summary"]["high"] == 0, rn
 
     # 5) legitimately skipped (no matching signal) with a real reason -> NOT a gap.
     assert audit(led3, set(), mapc)["summary"]["total"] == 0

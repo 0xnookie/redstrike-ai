@@ -593,7 +593,14 @@ def cmd_run(args, repo: Path) -> int:
     _prelaunch_artifacts(eng_dir, repo)
 
     if args.autonomous:
-        if getattr(args, "auto_resume", False) and not args.dry_run:
+        # C3: --auto-resume is DEFAULT ON for --autonomous (so a bare `redstrike run <id> --autonomous` drives
+        # to completion across resumed legs instead of stopping at the first ceiling/partial), bounded by
+        # REDSTRIKE_MAX_RESUMES. `--no-auto-resume` opts out (const False); an explicit `--auto-resume` is True;
+        # None (neither flag) resolves to the autonomous default. A --dry-run never enters the supervisor.
+        auto_resume = getattr(args, "auto_resume", None)
+        if auto_resume is None:
+            auto_resume = True
+        if auto_resume and not args.dry_run:
             return _run_autonomous_supervised(args, repo, eng_dir, engine)
         return _run_autonomous(args, repo, eng_dir, engine)
 
@@ -779,6 +786,13 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
         )
     rc = _post_run_gate(repo, eng_dir, loop.result, prep=prep, mode="autonomous", loop=loop,
                         run_log=collector.lines)
+    # C3: on EVERY non-DONE solo stop, surface the structured loop_reason + the exact relaunch command, so a
+    # one-shot `--autonomous` (or a supervisor whose resume budget is spent) always tells the operator why it
+    # stopped and how to continue. ORDER/visibility only — the relaunch re-runs the completion contract.
+    hint = runloop.solo_stop_guidance(getattr(loop, "reason", None), prep.engagement_id,
+                                      max_budget_usd=args.max_budget_usd)
+    if hint:
+        print(ui.info(hint))
     maybe_launch_console(args, repo)
     return rc
 
@@ -1651,7 +1665,9 @@ def cmd_ci(args, repo: Path) -> int:
         return int(e.code) if isinstance(e.code, int) else 2
     if not args.dry_run and not args.json:
         print(ui.info(f"diff-scope recorded: {eng_dir / 'runtime' / 'ci_scope.json'}  ·  restricted hunt: "
-                      f"redstrike run {eng_dir.name} (routes within the recorded diff-scope signals)"))
+                      f"redstrike run {eng_dir.name} — the run AUTO-consumes runtime/diff_scope_signals.json "
+                      f"and records it as an explicit operator scope (out-of-scope classes skipped-with-reason, "
+                      f"never a silent recall cut)"))
     return rc
 
 
@@ -1725,10 +1741,13 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     au.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     au.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
-    au.add_argument("--auto-resume", dest="auto_resume", action="store_true",
+    au.add_argument("--auto-resume", dest="auto_resume", action="store_const", const=True, default=None,
                     help="autonomous: operator-less supervisor — auto-drain approvals + auto-resume resumable "
                          "partials (max-invocations/wall-clock with work left, transport block after cool-off), "
-                         "bounded by REDSTRIKE_MAX_RESUMES, without the fleet")
+                         "bounded by REDSTRIKE_MAX_RESUMES, without the fleet. DEFAULT ON for --autonomous")
+    au.add_argument("--no-auto-resume", dest="auto_resume", action="store_const", const=False,
+                    help="autonomous: opt OUT of the default auto-resume supervisor — run a single drive() leg "
+                         "and stop at the first ceiling/partial (the one-shot legacy behaviour)")
     au.add_argument("--allow-no-sandbox", action="store_true",
                     help="autonomous: record an explicit override when required OS network confinement is absent")
     au.add_argument("--model", metavar="MODEL",
@@ -1753,10 +1772,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int, default=200, help="autonomous: hard turn cap (default 200)")
     r.add_argument("--max-budget-usd", type=float, default=20.0, help="autonomous: USD budget cap (default 20)")
     r.add_argument("--resume", action="store_true", help="autonomous: resume the engagement's stored session")
-    r.add_argument("--auto-resume", dest="auto_resume", action="store_true",
+    r.add_argument("--auto-resume", dest="auto_resume", action="store_const", const=True, default=None,
                    help="autonomous: operator-less supervisor — auto-drain approvals + auto-resume resumable "
                         "partials (max-invocations/wall-clock with work left, transport block after cool-off), "
-                        "bounded by REDSTRIKE_MAX_RESUMES, without the fleet")
+                        "bounded by REDSTRIKE_MAX_RESUMES, without the fleet. DEFAULT ON for --autonomous")
+    r.add_argument("--no-auto-resume", dest="auto_resume", action="store_const", const=False,
+                   help="autonomous: opt OUT of the default auto-resume supervisor — run a single drive() leg "
+                        "and stop at the first ceiling/partial (the one-shot legacy behaviour)")
     r.add_argument("--allow-no-sandbox", action="store_true",
                    help="autonomous: record an explicit, audited override to proceed when OS network "
                         "confinement is REQUIRED (require_confinement) but not live on this host")

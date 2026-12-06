@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import pathlib
@@ -10,6 +11,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # cli/
 
 from redstrike_cli import approvals, autorun, engagement, launch, roe, settings  # noqa: E402
 from redstrike_cli.hooks import scope_gate as sg  # noqa: E402
+import redstrike_cli.__main__ as M  # noqa: E402
+from redstrike_cli.__main__ import main  # noqa: E402
+
+_REPO = pathlib.Path(__file__).resolve().parents[2]  # worktree/repo root holding scripts/
 
 
 class TestAutonomousSettings(unittest.TestCase):
@@ -244,6 +249,77 @@ class TestApprovals(unittest.TestCase):
             self.assertEqual(len(moved), 1)
             self.assertEqual(approvals.list_pending(pend_path), [])
             self.assertIn(fp, json.loads(ap_path.read_text(encoding="utf-8"))["approved"])
+
+
+class TestAutoResumeDefault(unittest.TestCase):
+    """C3: --auto-resume is DEFAULT ON for --autonomous (so a bare `run --autonomous` drives to completion
+    across resumed legs), with --no-auto-resume opting out to the one-shot behaviour. The supervisor itself
+    still STOPS on terminal reasons (classify_resume), which is covered in test_runloop."""
+
+    def _init_engagement(self):
+        d = tempfile.mkdtemp()
+        repo = pathlib.Path(d)
+        (repo / "engagements").mkdir()
+        main(["--repo", str(repo), "--no-color", "--no-banner", "init", "Acme",
+              "--authorized-by", "x", "--domain", "*.acme.com", "--i-confirm-authorization"])
+        return repo, engagement.engagement_id("Acme")
+
+    def _run(self, repo, eid, *extra):
+        # stub BOTH autonomous entry points so the dispatch is observable without a real engine/loop.
+        orig_sup, orig_solo = M._run_autonomous_supervised, M._run_autonomous
+        M._run_autonomous_supervised = lambda *a, **k: 42   # the supervised (auto-resume) path
+        M._run_autonomous = lambda *a, **k: 7               # the one-shot (single drive) path
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["--repo", str(repo), "--no-color", "--no-banner", "run", eid, "--autonomous", *extra])
+            return rc
+        finally:
+            M._run_autonomous_supervised, M._run_autonomous = orig_sup, orig_solo
+
+    def test_autonomous_defaults_to_supervised(self):
+        repo, eid = self._init_engagement()
+        self.assertEqual(self._run(repo, eid), 42)  # neither flag -> auto-resume ON -> supervised
+
+    def test_no_auto_resume_opts_out(self):
+        repo, eid = self._init_engagement()
+        self.assertEqual(self._run(repo, eid, "--no-auto-resume"), 7)  # opted out -> single one-shot drive
+
+    def test_explicit_auto_resume_supervised(self):
+        repo, eid = self._init_engagement()
+        self.assertEqual(self._run(repo, eid, "--auto-resume"), 42)  # explicit on -> supervised
+
+
+class TestSeedCoverageDiffScope(unittest.TestCase):
+    """C2: launch._seed_coverage_ledger PREFERS runtime/diff_scope_signals.json (the explicit operator CI
+    diff-scope) when the ledger is absent, and records explicit_operator_scope on the created ledger."""
+
+    def test_seed_uses_diff_scope_and_marks_explicit(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "runtime").mkdir()
+            (eng / "runtime" / "diff_scope_signals.json").write_text(json.dumps(["endpoint:api"]), encoding="utf-8")
+            (eng / "runtime" / "ci_scope.json").write_text(
+                json.dumps({"mode": "surface-diff", "base": "v1", "head": "v2",
+                            "out_of_scope_classes": [{"class": "xxe", "reason": "r"}],
+                            "baseline_engagement_ref": "acme-2026-10"}), encoding="utf-8")
+            launch._seed_coverage_ledger(eng, _REPO, sys.executable)
+            led = json.loads((eng / "coverage_ledger.json").read_text(encoding="utf-8"))
+            self.assertIs(led.get("explicit_operator_scope"), True)
+            self.assertEqual(led.get("baseline_engagement_ref"), "acme-2026-10")
+            byid = {c["id"]: c for c in led["categories"]}
+            self.assertEqual(byid["api"]["status"], "pending")        # the changed surface is in scope
+            self.assertEqual(byid["xxe"]["status"], "skipped")        # unchanged surface skipped-with-reason
+            self.assertTrue(byid["xxe"]["reason"])
+
+    def test_seed_plain_run_has_no_explicit_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "runtime").mkdir()                                  # no diff_scope_signals.json
+            launch._seed_coverage_ledger(eng, _REPO, sys.executable)
+            led = json.loads((eng / "coverage_ledger.json").read_text(encoding="utf-8"))
+            self.assertNotIn("explicit_operator_scope", led)          # unchanged: attempt-all, no narrowing
+            self.assertEqual({c["id"]: c["status"] for c in led["categories"]}.get("xxe"), "pending")
 
 
 if __name__ == "__main__":

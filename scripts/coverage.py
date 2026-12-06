@@ -668,6 +668,45 @@ def plan(m: dict, signals: set, requested_phases: set, engagement: str = "",
     }
 
 
+# --- EXPLICIT OPERATOR SCOPE provenance (recall-safe diff-scope narrowing) ----------------------------- #
+# When a ledger is planned from a CI diff-scope signal set (ci_scope.py writes runtime/diff_scope_signals.json
+# + runtime/ci_scope.json), the plan deliberately marks the UNCHANGED surface's classes `skipped` (with a
+# reason). That is NOT a silent recall cut — it is an EXPLICIT operator-chosen narrowing. This stamps the
+# ledger so the completeness / recall-audit / exhaustion-adversary gates KNOW the skips were operator-narrowed
+# (vs a stealth drop): `explicit_operator_scope: true`, a `scope_provenance` block (mode + base..head + the
+# out-of-scope count + the note), and — when the ci_scope names one — a `baseline_engagement_ref` so an
+# 'unchanged-surface' skip is justified ONLY against a NAMED prior full run. Pure (operates on parsed dicts);
+# never lowers a floor or changes a status — it only records WHY the narrowing is legitimate.
+def stamp_scope_provenance(led: dict, ci_scope, *, artifact: str = "") -> dict:
+    """Record on the coverage ledger ``led`` that its narrowing is an EXPLICIT operator CI diff-scope. Sets
+    ``explicit_operator_scope: true`` + a ``scope_provenance`` block, and (when ``ci_scope`` names one) a
+    top-level ``baseline_engagement_ref``. ``ci_scope`` is the parsed runtime/ci_scope.json, or None when only
+    its presence is known (a minimal stamp is still written — the stamp is never silently omitted). Mutates +
+    returns ``led``. Pure (no I/O)."""
+    led["explicit_operator_scope"] = True
+    prov = {
+        "source": "ci-scope",
+        "artifact": artifact or "runtime/ci_scope.json",
+        "note": ("the coverage narrowing is an EXPLICIT operator-chosen CI diff-scope — only the CHANGED "
+                 "attack surface is in play; every out-of-scope class is recorded skipped-with-a-reason, NOT "
+                 "a silent recall cut. For whole-estate depth, run a normal (non-diff-scoped) engagement."),
+    }
+    if isinstance(ci_scope, dict):
+        for k in ("mode", "base", "head", "generated"):
+            v = ci_scope.get(k)
+            if v not in (None, ""):
+                prov[k] = v
+        oos = ci_scope.get("out_of_scope_classes")
+        if isinstance(oos, list):
+            prov["out_of_scope_count"] = len(oos)
+        baseline = ci_scope.get("baseline_engagement_ref")
+        if baseline:
+            prov["baseline_engagement_ref"] = baseline
+            led["baseline_engagement_ref"] = baseline
+    led["scope_provenance"] = prov
+    return led
+
+
 _VC_MOD = None
 
 
@@ -932,6 +971,19 @@ def selftest() -> int:
                "parameter-pollution", "crypto-attacks", "tls-attacks", "supply-chain"}
     mapped = set(agents)
     assert orphans <= mapped, f"orphan executors missing: {orphans - mapped}"
+    # EXPLICIT OPERATOR SCOPE provenance (C2): stamping records explicit_operator_scope + provenance + a named
+    # baseline, so a diff-scope narrowing is a recorded operator scope, never a silent cut.
+    _ds = stamp_scope_provenance(plan(m, {"flow:auth"}, {"web"}),
+                                 {"mode": "combined", "base": "v1", "head": "v2",
+                                  "out_of_scope_classes": [{"class": "xxe", "reason": "r"}],
+                                  "baseline_engagement_ref": "acme-2026-10"},
+                                 artifact="runtime/ci_scope.json")
+    assert _ds["explicit_operator_scope"] is True
+    assert _ds["baseline_engagement_ref"] == "acme-2026-10"
+    assert _ds["scope_provenance"]["out_of_scope_count"] == 1 and _ds["scope_provenance"]["base"] == "v1"
+    # a minimal stamp (no ci_scope dict) still marks the scope explicit — the stamp is never silently omitted
+    _dsmin = stamp_scope_provenance(plan(m, set(), {"web"}), None)
+    assert _dsmin["explicit_operator_scope"] is True and "baseline_engagement_ref" not in _dsmin
     # web3/llm phases auto-activate on their signal
     led3 = plan(m, {"asset:smart-contract"}, {"web"})
     assert "web3" in led3["active_phases"], "web3 phase should auto-activate"
@@ -1914,6 +1966,11 @@ def main() -> int:
                          "preserved, not a false clean). identity-B is also implied by the identities:multi "
                          "signal. Omit the flag to leave the gate off (recall-safe)")
     ap.add_argument("--phases", default="web", help="comma-separated active phases (default: web)")
+    ap.add_argument("--scope-provenance", dest="scope_provenance", default=None,
+                    help="--plan: path to a ci_scope.json (an EXPLICIT operator CI diff-scope). Records "
+                         "explicit_operator_scope + scope_provenance (+ baseline_engagement_ref) on the ledger "
+                         "so the recall/exhaustion gates KNOW the out-of-scope classes were operator-narrowed, "
+                         "never a silent recall cut")
     ap.add_argument("--engagement", help="engagement dir (plan writes the ledger here; validate reads it)")
     ap.add_argument("--strict", action="store_true", help="validate: a missing ledger is a FAIL, not a warning")
     ap.add_argument("--json", action="store_true", dest="as_json", help="machine-readable output")
@@ -1932,6 +1989,15 @@ def main() -> int:
         eng_name = Path(args.engagement).name if args.engagement else ""
         enablements = resolve_enablements(args.enablements, signals)
         led = plan(m, signals, phases, eng_name, provided_enablements=enablements)
+        # EXPLICIT OPERATOR SCOPE (recall-safety): when planning from a CI diff-scope, stamp the ledger so the
+        # recall/exhaustion gates know the UNCHANGED-surface skips were operator-narrowed, not a silent cut.
+        if args.scope_provenance:
+            ci = None
+            try:
+                ci = json.loads(Path(args.scope_provenance).read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 — a minimal stamp is still written; never fail the plan
+                ci = None
+            stamp_scope_provenance(led, ci, artifact=str(args.scope_provenance))
         if args.engagement:
             out = Path(args.engagement)
             out.mkdir(parents=True, exist_ok=True)
