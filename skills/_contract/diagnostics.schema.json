@@ -46,8 +46,8 @@
         "gate_summary": { "$ref": "#/$defs/gate_summary" },
         "tooling_health": { "$ref": "#/$defs/tooling_health" },
         "loop_reason": {
-          "enum": ["done", "budget-exhausted", "max-invocations", "wall-clock", "blocked-on-approval", "no-progress", "engine-crash", "blocked-on-transport"],
-          "description": "OPTIONAL (autonomous looped runs only): the STRUCTURED, machine-readable reason the whole resume loop stopped (KEYSTONE B) — a typed field the fleet supervisor / solo auto-resume / console branch on instead of parsing the prose degraded_reason. Absent for an interactive / close-path record (no loop)."
+          "enum": ["done", "budget-exhausted", "max-invocations", "wall-clock", "blocked-on-approval", "no-progress", "engine-crash", "blocked-on-transport", "scope-misconfig"],
+          "description": "OPTIONAL (autonomous looped runs only): the STRUCTURED, machine-readable reason the whole resume loop stopped (KEYSTONE B) — a typed field the fleet supervisor / solo auto-resume / console branch on instead of parsing the prose degraded_reason. Absent for an interactive / close-path record (no loop). `scope-misconfig` is the NON-redrivable scope/config fail-fast (D5b)."
         },
         "redrivable": {
           "type": "integer",
