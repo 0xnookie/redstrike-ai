@@ -129,6 +129,102 @@ Record identity + version + port + agreeing signals into `framework.json`.
 
 ---
 
+# Vector-DB / RAG-serving infra (the RAG retrieval plane)
+
+RAG stacks put a **vector database** and a **retrieval/embedding-serving endpoint** on the network. These ship
+with **no auth by default**, are routinely bound to `0.0.0.0`, and hold the embedded corpus (often the crown-jewel
+private documents) plus the collection schema. Same discipline as §1-9: **presence + version + an unauthenticated
+behaviour/body differential** — and the extra hard line for a data store: **NEVER read, write, dump, or query
+collection DATA; NEVER exfiltrate vectors or documents.** Confirm only that the management/schema surface answers
+unauthenticated by its own metadata signature (a server-version, a collections/meta LIST, a readiness body) — the
+dominant finding is the unauthenticated exposure itself. Route the collection-read/-write data exposure to
+`sensitive-disclosure`, a disclosed secret VALUE to `secrets`, and a crafted-document/embedding poisoning primitive
+to `data-poisoning`.
+
+## 10 · Weaviate (`:8080`, gRPC `:50051`)
+- **Default ports/paths:** HTTP `:8080`; `GET /v1/meta` (version + modules JSON), `GET /v1/.well-known/ready`
+  and `/live`, `GET /v1/schema` (class/collection schema), `GET /v1/objects` (objects), the GraphQL endpoint
+  `POST /v1/graphql`; gRPC `:50051`.
+- **Unauth-detection signature:** `/v1/meta` returns `{"version":"...","modules":{...}}` and `/v1/schema` the
+  class list — at an **unauthenticated** `200` (anonymous access enabled, `AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED`
+  default). An API-key/OIDC gate returns `401`/`403` (NOT an exposure).
+- **Known chain (described, NOT executed):** unauth = read/modify the vector store (every object + vector), run
+  arbitrary GraphQL queries; the GraphQL/data plane is the data-exposure sink. Detection = `/v1/meta` +
+  `/v1/schema` reachable unauth + version-match; **do not** read `/v1/objects` data or run a data GraphQL query.
+- **Version → CVE hook:** version-gated Weaviate CVEs where applicable (pin from `/v1/meta`); the dominant finding
+  is the **anonymous-access exposure** itself (route-level → `exposed-surface`, data read → `sensitive-disclosure`).
+
+## 11 · Qdrant (`:6333` HTTP / `:6334` gRPC)
+- **Default ports/paths:** HTTP `:6333`; `GET /` (returns `{"title":"qdrant - vector search engine","version":"..."}`),
+  `GET /collections` (collection list), `GET /telemetry`, `GET /metrics`, the dashboard `/dashboard`; gRPC `:6334`.
+- **Unauth-detection signature:** `GET /` returns the qdrant title + version JSON and `/collections` the
+  collection list — unauth (Qdrant enforces **no API key by default**; the exposure is binding it off-localhost
+  without `service.api_key`). A `401`/`403` on `/collections` means an API key is enforced.
+- **Known chain (described, NOT executed):** unauth = list/create/delete collections, read/write points (vectors +
+  payloads = the embedded corpus). Detection = `/` version + `/collections` reachable unauth + version-match; **do
+  not** read points or mutate a collection.
+- **Version → CVE hook:** version-gated Qdrant CVEs (pin from `GET /`); the dominant finding is the **no-API-key
+  exposure** (route-level → `exposed-surface`, point/payload read → `sensitive-disclosure`).
+
+## 12 · Milvus (`:19530` gRPC / `:9091` metrics+health)
+- **Default ports/paths:** gRPC `:19530` (the main API), `:9091` HTTP for `GET /healthz` and `GET /metrics`
+  (Prometheus); the optional RESTful API `GET /v1/vector/collections` / `/v2/vectordb/collections/list`; the Attu
+  admin UI when deployed.
+- **Unauth-detection signature:** `:9091/healthz` returns `OK` + `:9091/metrics` exposes `milvus_*` series
+  (version in the build-info metric); the REST collections list returns JSON — unauth (Milvus ships
+  **authentication disabled by default**, `common.security.authorizationEnabled=false`). With auth on, the gRPC/REST
+  calls require a credential.
+- **Known chain (described, NOT executed):** unauth = enumerate/create/drop collections, read/insert entities
+  (vectors) — full control of the store. Detection = `:9091` health/metrics + a collections list reachable unauth +
+  version-match (from the metrics build-info); **do not** read entities or mutate a collection.
+- **Version → CVE hook:** version-gated Milvus/proxy CVEs (pin from the build-info metric); the dominant finding is
+  the **auth-disabled exposure** (route-level → `exposed-surface`, entity read → `sensitive-disclosure`).
+
+## 13 · Chroma (`:8000`)
+- **Default ports/paths:** `:8000`; `GET /api/v1/version` (and `/api/v2/version`), `GET /api/v1/heartbeat`,
+  `GET /api/v1/collections` (and the v2 tenant/database-scoped `/api/v2/tenants/.../collections`).
+- **Unauth-detection signature:** `/api/v1/version` returns the Chroma version string and `/api/v1/collections`
+  the collection list — unauth (Chroma's server ships with **no auth provider by default**). A configured
+  token/basic provider returns `401`/`403`.
+- **Known chain (described, NOT executed):** unauth = list/create collections, query/add embeddings (the corpus).
+  Note Chroma shares the `:8000` default with vLLM/OpenAI-compatible servers (§9) — **disambiguate by the API
+  shape**: `/api/v1/version` + `/api/v1/collections` = Chroma, `/v1/models` + `/version` = vLLM. Detection = the
+  version + collections list reachable unauth + version-match; **do not** query/add embeddings.
+- **Version → CVE hook:** version-gated Chroma CVEs where applicable (pin from `/api/v1/version`); the dominant
+  finding is the **no-auth exposure** (route-level → `exposed-surface`, embedding read → `sensitive-disclosure`).
+
+## 14 · pgvector (PostgreSQL extension, `:5432`)
+- **Default ports/paths:** PostgreSQL `:5432` (the wire protocol; no HTTP). pgvector is the `vector` **extension**
+  inside Postgres, not a standalone server — the exposure is an exposed/weakly-authenticated Postgres that hosts a
+  RAG embedding table (a `vector`-typed column / an index `USING hnsw|ivfflat`).
+- **Unauth-detection signature:** a reachable `:5432` that accepts a connection (default/weak/`trust`-auth creds)
+  where `SELECT * FROM pg_extension WHERE extname='vector'` would confirm pgvector — but **confirm presence ONLY by
+  the reachable, weakly-authenticated port + a benign server-version banner**, not by connecting and querying data.
+- **Known chain (described, NOT executed):** a weakly/`trust`-authenticated Postgres with an embedding table =
+  read the embedded corpus + metadata. Detection = the port reachable + a weak-auth/`trust` posture; the credential
+  validation is `credential-access`/`secrets`, the DB data read is `sensitive-disclosure`, and any SQL sink reached
+  from the app is `sqli-*`. **Do not** connect-and-dump the embedding table.
+- **Version → CVE hook:** version-gated PostgreSQL / pgvector CVEs — but a generic PostgreSQL-core CVE belongs to
+  `cve-intelligence`; this agent owns the RAG-embedding-store exposure angle (pgvector table reachable + weak auth).
+
+## 15 · RAG-serving endpoints (the retrieval/embedding API in front of the store)
+- **What it is:** the app-level `/embed`, `/embeddings`, `/retrieve`, `/search`, `/rag`, `/query`, `/ingest`,
+  `/index` routes (and framework-served variants) that embed a query, retrieve from the vector store, and often
+  ingest documents — the RAG application plane in front of §10-14.
+- **Unauth-detection signature:** the retrieval/embedding route answers **unauthenticated** with a retrieval/
+  embedding-shaped JSON body (a hits/scores/documents array, an embedding vector) — the exposure is an open
+  retrieval or, worse, an open **ingest** endpoint.
+- **Known chain (described, NOT executed):** an open **ingest/index** route is a `data-poisoning` primitive (a
+  crafted document can out-rank the legit doc / plant a trigger→marker); an open **retrieve** route is a
+  cross-corpus `sensitive-disclosure` surface; a retrieved field that detonates downstream (prompt-injection into a
+  chained LLM) routes to its owning LLM/agent class. Detection = the route reachable unauth + its retrieval/embed
+  body shape; **do not** ingest a poisoning document or exfiltrate retrieved corpus data here — hand the ingest
+  primitive to `data-poisoning` and the corpus read to `sensitive-disclosure`.
+- **Version → CVE hook:** n/a for the app route itself; a version-matched CVE lives on the underlying store (§10-14)
+  or framework (`cve-intelligence`).
+
+---
+
 ## Surface enumeration (benign)
 - Which serving surface is actually exposed + unauthenticated (dashboard vs job API vs model-registry vs
   model-control API vs notebook vs local-model API) — read-only index/list/health/version/config endpoints ONLY.
@@ -158,9 +254,14 @@ Record identity + version + port + agreeing signals into `framework.json`.
 ## Routing
 - Confirmed unauth serving-plane exposure / version-matched CVE → `reporting` + (approval) `exploit-generator`.
 - Route-level dashboard/registry/notebook EXPOSURE → `exposed-surface`. Disclosed secret VALUE (registry
-  credential / env / model-store token) → `secrets`. A malicious model ARTIFACT (pickle/Keras-Lambda
-  code-on-load) → `ai-supply-chain`. A model-download / artifact-fetch SSRF → `ssrf-*`. A generic third-party
-  component CVE → `cve-intelligence`.
+  credential / env / model-store token / vector-DB API key) → `secrets`. A malicious model ARTIFACT
+  (pickle/Keras-Lambda code-on-load) → `ai-supply-chain`. A model-download / artifact-fetch SSRF → `ssrf-*`. A
+  generic third-party component CVE → `cve-intelligence`.
+- **Vector-DB / RAG (§10-15):** route-level unauth exposure of a vector-DB or RAG endpoint → `exposed-surface`;
+  a read of the embedded corpus / collection DATA (vectors, payloads, documents) → `sensitive-disclosure`; a
+  crafted-document / embedding poisoning primitive via an open ingest/index route → `data-poisoning`; a disclosed
+  vector-DB credential/API key → `secrets`; a pgvector Postgres credential → `credential-access`/`secrets`. This
+  agent owns the SERVING/EXPOSURE plane; the data-exposure and poisoning detonations are handed off.
 
 ## Output → `framework.json` / `surface.json` / `cve_map.json` / `findings.json`
 Product + version + port + signals (`framework.json`); the serving/compute surface + unauth-exposure posture

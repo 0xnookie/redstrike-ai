@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/iac_context.schema.json",
+  "title": "Redstrike IaC Context",
+  "description": "White-box pre-analysis emitted by the iac-context feeder: ranked candidate cloud-misconfig attack PATHS derived from authorized Infrastructure-as-Code / serverless source (Terraform, CloudFormation, CDK, Kubernetes manifests, Serverless Framework, SAM, Pulumi), each routed to the cloud / k8s-attacks / secrets executor that CONFIRMS it against the running environment. A parse/grep hit is a LEAD, not a finding — static only, no runtime proof here; the routed executor proves or refutes each path live.",
+  "type": "object",
+  "required": ["target", "generated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this context document (current = 1). Optional and backward-compatible (mirrors coverage_ledger.map_version)." },
+    "target": { "type": "string" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "scope_ref": { "type": "string" },
+    "iac_sources": {
+      "type": "array",
+      "description": "the authorized IaC/serverless source artifacts parsed",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string" },
+          "kind": { "enum": ["terraform", "cloudformation", "cdk", "k8s-manifest", "helm-chart", "serverless-framework", "sam", "pulumi", "arm-bicep", "other"] },
+          "provider": { "enum": ["aws", "azure", "gcp", "kubernetes", "multi", "other"] },
+          "resources": { "type": "integer", "description": "count of declared resources parsed from this artifact" }
+        }
+      }
+    },
+    "attack_paths": {
+      "type": "array",
+      "description": "ranked candidate source->reachable cloud-misconfig attack paths; each is a LEAD the routed executor PROVES against the running environment, never a finding here",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "route"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^iac-[0-9]{3,}$" },
+          "file": { "type": "string" },
+          "line": { "type": "integer" },
+          "kind": { "enum": ["over-permissive-iam", "passrole", "public-storage", "unauth-function-url", "unauth-api-route", "secret-in-iac", "overbroad-network-rule", "privileged-workload"], "description": "the IaC misconfig class the path implies" },
+          "resource": { "type": "string", "description": "the declared resource address, e.g. aws_iam_policy.admin / AWS::S3::Bucket.data / Deployment/web" },
+          "provider": { "enum": ["aws", "azure", "gcp", "kubernetes", "multi", "other"] },
+          "route": { "enum": ["cloud", "k8s-attacks", "secrets"], "description": "the executor that confirms this path against the running environment" },
+          "confidence": { "enum": ["high", "medium", "low"], "description": "lead QUALITY for routing (not a severity claim) — a declared wildcard/public/privileged primitive is high; a conditional/guarded one is lower. The routed executor still proves it live." },
+          "snippet": { "type": "string", "description": "the matched declaration (redacted — never a secret VALUE)" },
+          "rationale": { "type": "string", "description": "why this is reachable/impactful: the primitive the misconfig grants and the boundary it crosses" },
+          "runtime_check": { "type": "string", "description": "the benign confirmation the routed executor should run (e.g. sts:GetCallerIdentity against the role, an anonymous bucket GET, an unauthenticated function-URL probe) — a hint, not a command" }
+        }
+      }
+    },
+    "secret_candidates": {
+      "type": "array",
+      "description": "hardcoded-secret leads in IaC vars/state/outputs -> secrets skill; the VALUE is never stored here, only a fingerprint",
+      "items": { "type": "object", "required": ["file"], "additionalProperties": false, "properties": { "file": { "type": "string" }, "line": { "type": "integer" }, "type": { "type": "string" }, "fingerprint": { "type": "string" } } }
+    },
+    "routing": {
+      "type": "array",
+      "description": "executor hints: which executors the attack_paths fan out to",
+      "items": { "type": "object", "required": ["executor"], "additionalProperties": false, "properties": { "executor": { "enum": ["cloud", "k8s-attacks", "secrets"] }, "count": { "type": "integer" }, "note": { "type": "string" } } }
+    },
+    "notes": { "type": "string", "description": "optional free-form feeder notes" }
+  }
+}

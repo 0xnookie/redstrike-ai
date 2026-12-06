@@ -3,7 +3,7 @@
 
 ## Fingerprint
 - [ ] ML-serving product(s) confirmed + version pinned from ≥2 independent signals (product default port + its API-index/health/version endpoint signature · `Server`/`Set-Cookie`/`X-*` banner · dashboard/SPA asset hash · js-analysis UI fingerprint) — a single-signal guess is `tentative`, not a finding
-- [ ] Product classified (Ray `:8265` / MLflow `:5000` / Triton `:8000/:8001/:8002` / TorchServe `:8081` / Jupyter `:8888` / Kubeflow / Gradio / Ollama `:11434` / vLLM `:8000`)
+- [ ] Product classified (Ray `:8265` / MLflow `:5000` / Triton `:8000/:8001/:8002` / TorchServe `:8081` / Jupyter `:8888` / Kubeflow / Gradio / Ollama `:11434` / vLLM `:8000` — or a vector DB / RAG endpoint: Weaviate `:8080`+`:50051` / Qdrant `:6333`+`:6334` / Milvus `:19530`+`:9091` / Chroma `:8000` / pgvector Postgres `:5432` / a RAG `/embed`·`/retrieve`·`/ingest` route; disambiguate `:8000` Chroma vs vLLM by API shape)
 - [ ] Upstream inputs consumed (host-discovery ports/services + product+version; js-analysis dashboard/UI fingerprints + API routes; agent-recon agent_context.json when an ML-serving/model-hub API is reachable from an agent tool surface)
 - [ ] framework.json written (product(s), version, port, signals[], confidence)
 
@@ -25,7 +25,7 @@
 - [ ] cve_map.json written
 
 ## Confirm
-- [ ] Benign confirmation per candidate (presence + version + an unauthenticated behaviour/header/body differential + a read-only-reachability check) — NO job submit, NO model load/register, NO kernel/terminal exec, NO traversal-to-file, NO model-download SSRF fired; secrets redacted
+- [ ] Benign confirmation per candidate (presence + version + an unauthenticated behaviour/header/body differential + a read-only-reachability check) — NO job submit, NO model load/register, NO kernel/terminal exec, NO traversal-to-file, NO model-download SSRF fired; for a vector DB / RAG endpoint also NO vector/collection DATA read or write (server-version/schema/collections-LIST metadata signature only); secrets (incl. vector-DB keys) redacted; corpus-data read → sensitive-disclosure, RAG-ingest poisoning → data-poisoning
 - [ ] Counterevidence applied (`_contract/counterevidence.md`): opposing case argued (patched release? auth actually enforced? surface not reachable?); each candidate closed confirmed/ruled-out/open-proof-gap
 
 ## Emit
