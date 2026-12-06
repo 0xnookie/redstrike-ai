@@ -38,8 +38,8 @@
         <li><a href="#what">What is it</a></li>
         <li><a href="#flow">How it works</a></li>
         <li><a href="https://github.com/0xnookie/redstrike-ai#-agents--skills">Agents</a></li>
-        <li><a href="https://github.com/0xnookie/redstrike-ai#%EF%B8%8F-console">Console</a></li>
-        <li><a href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf">Sample report</a></li>
+        <li><a href="#console">Console</a></li>
+        <li><a href="#report">Sample report</a></li>
         <li><a href="https://github.com/0xnookie/redstrike-ai#readme">Docs</a></li>
       </ul>
       <div class="nav-cta">
@@ -267,6 +267,142 @@
         </ol>
       </div>
     </section>
+
+    <!-- ============================== CONSOLE ============================== -->
+    <section class="console" id="console">
+      <svg class="flow-edge edge-dark" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="40" y="0" width="40" height="40"/><rect x="80" y="0" width="40" height="40"/><rect x="120" y="0" width="40" height="40"/><rect x="160" y="0" width="40" height="40"/><rect x="160" y="40" width="40" height="40"/><rect x="480" y="0" width="40" height="40"/><rect x="560" y="0" width="40" height="40"/><rect x="640" y="0" width="40" height="40"/><rect x="800" y="0" width="40" height="40"/><rect x="800" y="40" width="40" height="40"/><rect x="1280" y="0" width="40" height="40"/><rect x="1360" y="0" width="40" height="40"/><rect x="1600" y="0" width="40" height="40"/><rect x="1800" y="0" width="40" height="40"/><rect x="1800" y="40" width="40" height="40"/><rect x="1840" y="0" width="40" height="40"/><rect x="1960" y="0" width="40" height="40"/><rect x="2080" y="0" width="40" height="40"/><rect x="2080" y="40" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/><rect x="2200" y="40" width="40" height="40"/></g><g class="fe-tone"><rect x="240" y="0" width="40" height="40"/><rect x="520" y="0" width="40" height="40"/><rect x="880" y="0" width="40" height="40"/><rect x="1400" y="0" width="40" height="40"/><rect x="1480" y="0" width="40" height="40"/><rect x="1560" y="0" width="40" height="40"/><rect x="1920" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="600" y="60" width="20" height="20"/><rect x="1460" y="40" width="20" height="20"/><rect x="1620" y="60" width="20" height="20"/><rect x="2020" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="110" y="70" width="10" height="10"/><rect x="400" y="60" width="10" height="10"/><rect x="850" y="90" width="10" height="10"/><rect x="1430" y="50" width="10" height="10"/><rect x="2200" y="50" width="10" height="10"/></g><g class="fe-red"><rect x="660" y="50" width="10" height="10"/><rect x="1640" y="40" width="20" height="20"/></g></svg>
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">// the console</p>
+          <h2>Mission control for a live engagement</h2>
+          <p>A dark, keyboard-driven web console over the real engagement data. Watch the orchestrator dispatch agents, see findings land as they are accepted, and launch, approve or stop a run from the browser.</p>
+        </header>
+
+        <div class="cx" data-cx>
+          <div class="cx-tabs" role="tablist" aria-label="Console views">
+            <button class="cx-tab" role="tab" id="cx-t0" aria-controls="cx-view" aria-selected="true" data-key="dash"><span>Dashboard</span><i></i></button>
+            <button class="cx-tab" role="tab" id="cx-t1" aria-controls="cx-view" aria-selected="false" tabindex="-1" data-key="orch"><span>Orchestration</span><i></i></button>
+            <button class="cx-tab" role="tab" id="cx-t2" aria-controls="cx-view" aria-selected="false" tabindex="-1" data-key="find"><span>Findings</span><i></i></button>
+            <button class="cx-tab" role="tab" id="cx-t3" aria-controls="cx-view" aria-selected="false" tabindex="-1" data-key="chains"><span>Attack chains</span><i></i></button>
+            <button class="cx-tab" role="tab" id="cx-t4" aria-controls="cx-view" aria-selected="false" tabindex="-1" data-key="assets"><span>Assets &amp; scope</span><i></i></button>
+            <button class="cx-tab" role="tab" id="cx-t5" aria-controls="cx-view" aria-selected="false" tabindex="-1" data-key="agents"><span>Agents</span><i></i></button>
+            <button class="cx-tab" role="tab" id="cx-t6" aria-controls="cx-view" aria-selected="false" tabindex="-1" data-key="engage"><span>Engagements</span><i></i></button>
+            <button class="cx-tab" role="tab" id="cx-t7" aria-controls="cx-view" aria-selected="false" tabindex="-1" data-key="report"><span>Report</span><i></i></button>
+          </div>
+
+          <div class="cx-tilt">
+            <figure class="cx-window">
+              <div class="cx-bar">
+                <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="cx-url" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>localhost:8787<b class="cx-path"></b></span>
+                <button class="window-toggle cx-toggle" type="button" aria-label="Pause the tour" aria-pressed="false">
+                  <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg>
+                  <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2v9.6a.6.6 0 0 0 .9.5l7.6-4.8a.6.6 0 0 0 0-1L5.9 2.7a.6.6 0 0 0-.9.5Z"/></svg>
+                </button>
+              </div>
+              <div class="cx-screen" id="cx-view" role="tabpanel" aria-labelledby="cx-t0">
+                <img class="is-on" src="assets/console/dashboard.webp" width="1920" height="1200" alt="Console dashboard: KPI tiles, findings over time, severity breakdown and the two-altitude review panel" data-path="" />
+                <img src="assets/console/orchestration.webp" width="1920" height="1200" loading="lazy" alt="Console orchestration view: the orchestrator dispatching to skills and reviewer subagents, the task queue and the dispatch log" data-path="/orchestration" />
+                <img src="assets/console/findings.webp" width="1920" height="1200" loading="lazy" alt="Console findings table: severity-coded findings with CVSS scores and accepted status" data-path="/findings" />
+                <img src="assets/console/attack-chains.webp" width="1920" height="1200" loading="lazy" alt="Console attack-chains view: an entry, pivot and escalation chain composed from accepted findings" data-path="/chains" />
+                <img src="assets/console/assets.webp" width="1920" height="1200" loading="lazy" alt="Console assets view: asset, port and coverage tiles above the radial coverage map" data-path="/assets" />
+                <img src="assets/console/agents.webp" width="1920" height="1200" loading="lazy" alt="Console agents view: the executor and reviewer fleet by family, with live status" data-path="/agents" />
+                <img src="assets/console/engagements.webp" width="1920" height="1200" loading="lazy" alt="Console engagements view: a running engagement with coverage progress, stop control and approvals" data-path="/engagements" />
+                <img src="assets/console/report.webp" width="1920" height="1200" loading="lazy" alt="Console report view: executive summary, severity counts and headline findings" data-path="/report" />
+                <div class="cx-pal" aria-hidden="true">
+                  <div class="cx-pal-box">
+                    <div class="cx-pal-in"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="cx-pal-q"></span><i class="cx-caret"></i><span class="cx-pal-ph">Jump to a view, engagement or finding…</span><kbd>esc</kbd></div>
+                    <p class="cx-pal-h">Views</p>
+                    <ul class="cx-pal-list"></ul>
+                    <div class="cx-pal-ft"><span><kbd>↵</kbd> open</span><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>⌘</kbd><kbd>K</kbd> anywhere</span></div>
+                  </div>
+                </div>
+              </div>
+            </figure>
+          </div>
+
+          <p class="cx-cap" aria-live="polite"><b>Dashboard</b><span>KPIs, findings over time, severity breakdown, the two-altitude review, top issues, exposed assets and agent activity.</span></p>
+        </div>
+
+        <ul class="cx-feats">
+          <li>
+            <div class="cxf-art cxf-keys" aria-hidden="true"><kbd class="key">⌘</kbd><kbd class="key">K</kbd></div>
+            <h3>⌘K to anything</h3>
+            <p>Jump to any view, switch engagement or open any finding. A terminal status bar keeps scope, rate limit and live severity tallies in view.</p>
+          </li>
+          <li>
+            <div class="cxf-art cxf-log" aria-hidden="true">
+              <span><b class="o">out</b> sqli-inband-verify</span>
+              <span><b class="i">in</b> jwt · token forged</span>
+              <span><b class="o">out</b> idor · two identities</span>
+            </div>
+            <h3>Live orchestration</h3>
+            <p>The task flow follows the engine's own task list: work streams out to skills and subagents, and each result travels back to the orchestrator.</p>
+          </li>
+          <li>
+            <div class="cxf-art" aria-hidden="true"><span class="cxf-toast"><i></i>RS-008 <em>accepted</em></span></div>
+            <h3>Findings land as they happen</h3>
+            <p>While a run is live, the console re-reads only the files that changed, and new findings flash into the tables with a notice.</p>
+          </li>
+          <li>
+            <div class="cxf-art cxf-ctl" aria-hidden="true"><span>Launch</span><span class="on">Approve</span><span class="stop">Stop</span></div>
+            <h3>An opt-in control plane</h3>
+            <p>Token-gated and localhost-only. Start it with control enabled to launch, approve and stop autonomous runs from the browser.</p>
+          </li>
+        </ul>
+
+        <div class="cx-run">
+          <div class="cx-term">
+            <div class="cx-term-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>run it locally</span><button class="cx-copy" type="button" data-copy="python scripts/console.py" title="Copy the viewer command">Copy</button></div>
+<pre><code><span class="p">$</span> python scripts/console.py <span class="c"># read-only viewer, every engagement → :8787</span>
+<span class="p">$</span> python scripts/console_control.py --enable-control <span class="c"># control plane → :8788</span></code></pre>
+          </div>
+          <p class="cx-note">Renders the JSON the skills emit, with no demo data. Next.js, TypeScript and Tailwind. The screenshots show a synthetic <span class="mono">example.test</span> engagement.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== SAMPLE REPORT ============================== -->
+    <section class="report" id="report">
+      <svg class="flow-edge" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="200" y="0" width="40" height="40"/><rect x="240" y="0" width="40" height="40"/><rect x="320" y="0" width="40" height="40"/><rect x="400" y="0" width="40" height="40"/><rect x="1040" y="0" width="40" height="40"/><rect x="1040" y="40" width="40" height="40"/><rect x="1360" y="0" width="40" height="40"/><rect x="1360" y="40" width="40" height="40"/><rect x="1520" y="0" width="40" height="40"/><rect x="1680" y="0" width="40" height="40"/><rect x="1920" y="0" width="40" height="40"/><rect x="2000" y="0" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/><rect x="2200" y="40" width="40" height="40"/><rect x="2240" y="0" width="40" height="40"/><rect x="2240" y="40" width="40" height="40"/><rect x="2280" y="0" width="40" height="40"/><rect x="2280" y="40" width="40" height="40"/></g><g class="fe-tone"><rect x="280" y="0" width="40" height="40"/><rect x="560" y="0" width="40" height="40"/><rect x="880" y="0" width="40" height="40"/><rect x="1120" y="0" width="40" height="40"/><rect x="1560" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="360" y="40" width="20" height="20"/><rect x="580" y="20" width="20" height="20"/><rect x="1720" y="20" width="20" height="20"/><rect x="1880" y="40" width="20" height="20"/><rect x="2140" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="480" y="70" width="10" height="10"/><rect x="750" y="80" width="10" height="10"/><rect x="1130" y="70" width="10" height="10"/><rect x="2040" y="60" width="10" height="10"/></g><g class="fe-red"><rect x="520" y="20" width="20" height="20"/><rect x="1900" y="70" width="10" height="10"/></g></svg>
+      <div class="container rp">
+        <div class="rp-copy">
+          <p class="eyebrow">// the deliverable</p>
+          <h2>Ends in a report, not a chat log</h2>
+          <p class="rp-lede">Every engagement ends in a client-grade PDF, rendered straight from the engagement's markdown source of truth and built only from accepted findings.</p>
+
+          <dl class="rp-stats">
+            <div><dt>Pages</dt><dd>18</dd></div>
+            <div><dt>Validated findings</dt><dd>6</dd></div>
+            <div><dt>Composed chain</dt><dd>1</dd></div>
+          </dl>
+
+          <ul class="rp-list">
+            <li data-p="0">Dark branded cover with a confidentiality banner</li>
+            <li data-p="1">Two-level table of contents with dotted leaders</li>
+            <li data-p="2">Severity-tinted finding cards with CVSS pills</li>
+            <li data-p="3">Dark command-window terminals for every PoC</li>
+            <li data-p="4">A composed attack chain, then coverage and limitations</li>
+          </ul>
+
+          <div class="rp-ctas">
+            <a class="btn btn-red btn-lg btn-px" href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf">Read the sample report<i class="px" aria-hidden="true"></i></a>
+            <a class="btn btn-ghost btn-lg" href="https://github.com/0xnookie/redstrike-ai/blob/main/examples/sample-report/report.md">View the markdown source</a>
+          </div>
+          <p class="rp-note">Illustrative sample: the target (“Northwind Store”), company and all data are fictional.</p>
+        </div>
+
+        <div class="rp-stage">
+          <div class="rp-fan">
+            <a class="rp-page" style="--i:4" href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf" aria-label="Sample report page 15: attack chains"><img src="assets/report/p15.webp" width="820" height="1160" loading="lazy" alt="" /><span>p.15 · attack chain</span></a>
+            <a class="rp-page" style="--i:3" href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf" aria-label="Sample report page 10: evidence terminals"><img src="assets/report/p10.webp" width="820" height="1160" loading="lazy" alt="" /><span>p.10 · evidence</span></a>
+            <a class="rp-page" style="--i:2" href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf" aria-label="Sample report page 7: findings overview"><img src="assets/report/p07.webp" width="820" height="1160" loading="lazy" alt="" /><span>p.07 · findings</span></a>
+            <a class="rp-page" style="--i:1" href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf" aria-label="Sample report page 3: table of contents"><img src="assets/report/p03.webp" width="820" height="1160" loading="lazy" alt="" /><span>p.03 · contents</span></a>
+            <a class="rp-page" style="--i:0" href="https://github.com/0xnookie/redstrike-ai/blob/main/assets/sample-report.pdf" aria-label="Sample report cover"><img src="assets/report/p01.webp" width="820" height="1160" alt="" /><span>p.01 · cover</span></a>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -289,7 +425,7 @@
             <a href="#what">What is it</a>
             <a href="#flow">How it works</a>
             <a href="https://github.com/0xnookie/redstrike-ai#-agents--skills">Agents</a>
-            <a href="https://github.com/0xnookie/redstrike-ai#%EF%B8%8F-console">Console</a>
+            <a href="#console">Console</a>
           </div>
         </nav>
         <a class="footer-social" href="https://github.com/0xnookie/redstrike-ai" aria-label="Redstrike AI on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a>
@@ -408,6 +544,7 @@
     })();
   </script>
   <script src="flow.js" defer></script>
+  <script src="showcase.js" defer></script>
   <script>
     /* footer wordmark: a red light follows the pointer */
     (function () {
