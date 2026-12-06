@@ -74,6 +74,18 @@ class SkipsAndPending(unittest.TestCase):
         self.assertEqual(r["gaps"][0]["type"], "skipped-but-signalled")
         self.assertEqual(r["gaps"][0]["severity"], "high")
 
+    def test_explicit_operator_scope_downgrades_narrowed_skip(self):
+        # C2 recall-safety: under an EXPLICIT operator CI diff-scope the full recon signals still match a
+        # narrowed-out class's triggers, but that skip is an advisory (info, operator_narrowed), NOT a HIGH gap.
+        led = [{"id": "xss", "status": "skipped", "reason": "no routing trigger matched (diff-scope)"}]
+        r = ra.audit(led, {"sink:dom"}, MAPC, explicit_operator_scope=True,
+                     baseline_engagement_ref="acme-2026-10")
+        g = next(x for x in r["gaps"] if x["type"] == "skipped-but-signalled")
+        self.assertEqual(g["severity"], "info")
+        self.assertTrue(g["operator_narrowed"])
+        self.assertIn("acme-2026-10", g["detail"])
+        self.assertEqual(r["summary"]["high"], 0)  # no false HIGH recall gap for the operator-narrowed skip
+
     def test_legit_skip_no_signal_is_silent(self):
         led = [{"id": "xss", "status": "skipped", "reason": "no reflection, DOM sink, or injectable param"}]
         self.assertEqual(ra.audit(led, set(), MAPC)["summary"]["total"], 0)

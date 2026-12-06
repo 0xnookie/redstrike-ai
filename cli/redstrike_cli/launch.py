@@ -97,6 +97,15 @@ def _seed_coverage_ledger(engagement_dir: Path, repo_root: Path, python_exe: str
     cmd = [python_exe, str(script), "--plan", "--engagement", str(engagement_dir)]
     if enablements is not None:
         cmd += ["--enablements", enablements]
+    # EXPLICIT OPERATOR CI DIFF-SCOPE (C2): when ci_scope.py has written runtime/diff_scope_signals.json, the
+    # operator has explicitly narrowed this run to the CHANGED attack surface — PREFER that restricted signal
+    # set for planning (instead of the recall-safe attempt-all default) and record the scope provenance, so
+    # the recall/exhaustion gates KNOW the out-of-scope classes were operator-narrowed (never a silent recall
+    # cut). Absent → unchanged (attempt-all). coverage.py records every out-of-scope class skipped-with-reason.
+    diff_sig = engagement_dir / "runtime" / "diff_scope_signals.json"
+    ci_scope = engagement_dir / "runtime" / "ci_scope.json"
+    if diff_sig.is_file():
+        cmd += ["--signals", str(diff_sig), "--scope-provenance", str(ci_scope)]
     try:
         subprocess.run(
             cmd,

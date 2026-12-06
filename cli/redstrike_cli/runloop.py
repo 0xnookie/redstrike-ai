@@ -215,6 +215,24 @@ def classify_resume(loop_reason, redrivable, pending_approvals, *, resumes, max_
     return STOP
 
 
+def solo_stop_guidance(loop_reason, engagement_id, *, max_budget_usd=None) -> str | None:
+    """A one-line operator guidance for a stopped SOLO autonomous invocation: the structured ``loop_reason``
+    token + the EXACT relaunch command. None for DONE (nothing to relaunch) and for an unknown/None reason.
+    Printed on EVERY non-DONE solo stop so an operator always sees why it stopped + how to continue — even on a
+    one-shot `--autonomous` run that did not auto-resume, or after the supervisor's resume budget is spent.
+    The relaunch RESUMES the same session (re-runs the completion contract from the on-disk state — it never
+    skips a class or lowers a floor); a BUDGET stop additionally needs a higher cap. Pure (no I/O)."""
+    if not loop_reason or loop_reason == DONE:
+        return None
+    cmd = f"redstrike run {engagement_id} --autonomous --resume"
+    if loop_reason == BUDGET_EXHAUSTED:
+        if isinstance(max_budget_usd, (int, float)) and max_budget_usd:
+            cmd += f" --max-budget-usd <higher than {float(max_budget_usd):.2f}>"
+        else:
+            cmd += " --max-budget-usd <higher>"
+    return f"solo stop [{loop_reason}] — relaunch: {cmd}"
+
+
 def read_loop_outcome(eng_dir: Path) -> tuple[str | None, int]:
     """(loop_reason, redrivable) from the LATEST runtime/diagnostics.json run (the structured stop-reason
     KEYSTONE B persists). (None, 0) when there is no concluded run. Fail-safe; never raises."""
@@ -821,6 +839,141 @@ def _depth_annotation(c: dict) -> str:
     return f" [{' · '.join(parts)}]" if parts else ""
 
 
+# --- estate-plan consumption (ESTATE-ORDERING overlay, one altitude ABOVE hunt_plan) -----------------
+# The estate-planner emits <engagement>/estate_plan.json (schema skills/_contract/estate_plan.schema.json):
+# the cross-host attack graph + ranked objective-reachable paths + a `next_actions[]` queue of host×class
+# moves that most advance the operator objectives across the WHOLE estate. It sits one altitude above the
+# strategist — the strategist's hunt_plan.json orders ONE target's class loop; the estate plan orders work
+# ACROSS hosts/AD/services and ties it to objectives. Until now NOTHING consumed next_actions[] — it was
+# advisory JSON a human hand-acted on. This overlay CONSUMES it exactly like `order_outstanding` consumes
+# hunt_plan: it lifts the estate-named host×class to the FRONT of the already-ordered outstanding wave and
+# injects `_estate_focus_clause` into the continue-prompt. STRICTLY ORDER + OBJECTIVE + depth-floor-or-ABOVE:
+# it NEVER drops/skips a class the plan omits (they keep normal priority + full coverage), NEVER lowers the
+# recall floor (a depth_hint only ADDS effort above the escalation ladder), and NEVER authorizes an exploit
+# (the per-class executor + its `*-verify` reviewer + the approval gate own that). Absent/empty plan ⇒ exact
+# current behavior (no-op). coverage.py stays the SOLE ledger owner — the plan writes no ledger.
+
+def read_estate_plan(eng_dir: Path) -> dict | None:
+    return _read_json(Path(eng_dir) / "estate_plan.json")
+
+
+def _estate_next_actions(plan: dict | None) -> list:
+    """The estate_plan next_actions[] sorted by ascending `rank` (1 = hunt next), tolerant of a missing/
+    malformed plan or entry (skipped). Each item is normalized to {rank, class, host, objective,
+    advances_edge, depth_hint}; an entry with no `class` is dropped. Pure."""
+    out: list = []
+    if not isinstance(plan, dict):
+        return out
+    for e in plan.get("next_actions") or []:
+        if not isinstance(e, dict):
+            continue
+        cid = e.get("class")
+        if not cid:
+            continue
+        try:
+            rank = int(e["rank"]) if e.get("rank") is not None else None
+        except (TypeError, ValueError):
+            rank = None
+        out.append({"rank": rank, "class": str(cid), "host": e.get("host"),
+                    "objective": e.get("objective"), "advances_edge": e.get("advances_edge"),
+                    "depth_hint": e.get("depth_hint")})
+    out.sort(key=lambda a: (a["rank"] if a["rank"] is not None else float("inf")))
+    return out
+
+
+def _estate_class_order(plan: dict | None) -> dict:
+    """{class_id -> best (lowest) estate front-ordering key} over next_actions[]. A class named for several
+    hosts keeps its best rank; an entry with no numeric rank is ordered after the ranked ones (stable by
+    queue position). Pure."""
+    order: dict = {}
+    for i, a in enumerate(_estate_next_actions(plan)):
+        cid = a["class"]
+        key = a["rank"] if a["rank"] is not None else (10_000 + i)
+        if cid not in order or key < order[cid]:
+            order[cid] = key
+    return order
+
+
+def _lookup_estate_rank(cid: str, order: dict):
+    """The estate front-ordering key for coverage category ``cid``: exact match first, then the SAME
+    hyphen-family fallback `order_outstanding` uses (estate 'xss' covers 'xss-reflected'; 'ssrf' covers
+    'ssrf-cloud'), choosing the lowest matching key. None when the estate plan does not name it. Pure."""
+    if cid in order:
+        return order[cid]
+    best = None
+    for cls, key in order.items():
+        if cid.startswith(cls + "-") or cls.startswith(cid + "-"):
+            if best is None or key < best:
+                best = key
+    return best
+
+
+def order_outstanding_by_estate(outstanding: list, estate_plan: dict | None) -> list:
+    """Lift the host×class the estate_plan's next_actions[] name to the FRONT of the already-ordered
+    outstanding wave (ascending estate rank — rank 1 hunted next), keeping EVERY class the plan does not name
+    in its prior order AFTER the estate-named ones (stable). A pure ORDER overlay one altitude ABOVE the
+    hunt_plan ranking (which `order_outstanding` already applied): it NEVER drops a class, NEVER changes a
+    status, and NEVER lowers a floor — a class the estate plan omits simply keeps normal priority and its full
+    coverage obligation. Absent/empty estate_plan ⇒ the input list is returned unchanged. Each lifted item is
+    annotated `_estate_rank`; items keep their existing `_rank`/`_depth`/`_diversity` from the hunt_plan
+    ordering (nothing is removed)."""
+    order = _estate_class_order(estate_plan)
+    if not order:
+        return list(outstanding)
+    front, rest = [], []
+    for i, c in enumerate(outstanding):
+        if not isinstance(c, dict):
+            rest.append((i, c))
+            continue
+        cid = str(c.get("id") or c.get("name") or "")
+        er = _lookup_estate_rank(cid, order)
+        item = dict(c)
+        if er is not None:
+            item["_estate_rank"] = er
+            front.append((er, i, item))
+        else:
+            rest.append((i, item))
+    front.sort(key=lambda t: (t[0], t[1]))               # estate rank, then original position (stable)
+    return [it for _, _, it in front] + [it for _, it in rest]   # `rest` already in original (hunt_plan) order
+
+
+def _estate_focus_clause(eng_dir: Path, *, max_list: int = 12) -> str:
+    """Render the estate_plan's cross-host next_actions[] into an ESTATE-ORDERING + OBJECTIVE resume directive
+    — a sibling of `host_focus_clause` / `_strategist_clause`. It names the host×class moves to hunt next (in
+    ascending estate rank) and the objective each advances, so the wave pursues the top objective-reachable
+    paths across the estate. ORDER + OBJECTIVE + depth-floor-or-ABOVE ONLY (restated in the directive so the
+    engine can't read it as license): it NEVER skips a class the plan omits (they keep normal priority + full
+    coverage), NEVER lowers the recall floor (a depth_hint only ADDS effort above the escalation ladder), and
+    NEVER authorizes an exploit (the executor + its '*-verify' reviewer + the approval gate own that). '' when
+    there is no estate_plan, so the healthy path is byte-for-byte unchanged."""
+    actions = _estate_next_actions(read_estate_plan(eng_dir))
+    if not actions:
+        return ""
+    bullets = []
+    for a in actions[:max_list]:
+        rank = a["rank"] if a["rank"] is not None else "?"
+        host = f" on {a['host']}" if a.get("host") else ""
+        obj = f" → advances objective '{a['objective']}'" if a.get("objective") else ""
+        edge = f" (confirms candidate edge {a['advances_edge']})" if a.get("advances_edge") else ""
+        hint = a.get("depth_hint")
+        depth = f" [depth ≥ {hint}]" if hint else ""
+        bullets.append(f"  - rank {rank}: {a['class']}{host}{obj}{edge}{depth}")
+    more = len(actions) - min(len(actions), max_list)
+    if more > 0:
+        bullets.append(f"  - …and {more} more in estate_plan.json next_actions[]")
+    return (
+        " ESTATE PLAN (cross-host objective ORDER — one altitude above the per-target hunt_plan): an "
+        "estate_plan.json ranks the host×class moves that most advance the operator objectives across the "
+        "estate (typically confirming a `candidate` edge on a top-ranked path). Hunt these moves FIRST, in "
+        "ascending rank (rank 1 next). This is ORDER + OBJECTIVE + depth-floor-or-ABOVE ONLY: every class the "
+        "plan does NOT name stays routed at normal priority and still owes its FULL coverage (never a skip); a "
+        "depth_hint only ADDS effort above the escalation-ladder floor (never below it); and it NEVER "
+        "authorizes an exploit — the executor, its '*-verify' reviewer, and the approval gate remain the sole "
+        "path for any gated action:\n"
+        + "\n".join(bullets)
+    )
+
+
 # --- continue-prompt (pure) --------------------------------------------------
 def _chain_pending_clause(eng_dir: Path, *, max_list: int = 12) -> str:
     """A resume-prompt directive naming the ACCEPTED feeder findings that still lack a chain (from
@@ -1199,6 +1352,9 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
     hunt_plan exists."""
     ledger = read_ledger(eng_dir)
     outstanding = order_outstanding(outstanding_categories(ledger), read_hunt_plan(eng_dir))
+    # ESTATE overlay (C1): lift the estate_plan's next_actions[] host×class to the FRONT of the already
+    # hunt_plan-ordered wave (ORDER + objective only — never a skip, never a floor change). No-op when absent.
+    outstanding = order_outstanding_by_estate(outstanding, read_estate_plan(eng_dir))
     head = (
         f"Continue Redstrike engagement '{engagement_id}' from where the previous invocation "
         f"stopped (it hit its per-invocation turn cap, not the end of the work). Authorization "
@@ -1222,6 +1378,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
             "whole run at a gate."
             + chain_clause
             + _strategist_clause(eng_dir)
+            + _estate_focus_clause(eng_dir)
             + _steering_clause(eng_dir)
         )
     shown = outstanding[:max_list]
@@ -1290,6 +1447,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         "then write the report."
         + chain_clause
         + _strategist_clause(eng_dir)
+        + _estate_focus_clause(eng_dir)
         + _steering_clause(eng_dir)
         + volatile
     )
@@ -1703,8 +1861,20 @@ def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
     #    attempted/findings_count progress the loop reads. (On resume it normally already exists.)
     if not (eng / "coverage_ledger.json").is_file():
         args = ["--plan", "--engagement", str(eng)]
+        # EXPLICIT OPERATOR CI DIFF-SCOPE (C2): if ci_scope.py wrote runtime/diff_scope_signals.json, the
+        # operator narrowed this run to the CHANGED surface — PREFER that restricted signal set and record the
+        # scope provenance (explicit_operator_scope) so the recall/exhaustion gates know the out-of-scope
+        # classes were operator-narrowed, never a silent cut. Else fall back to the recon signals.json. Absent
+        # both → attempt-all (unchanged). (Defense-in-depth: launch._seed_coverage_ledger usually seeds first.)
+        diff_sig = eng / "runtime" / "diff_scope_signals.json"
         sig = eng / "signals.json"
-        if sig.is_file():
+        if diff_sig.is_file():
+            args += ["--signals", str(diff_sig),
+                     "--scope-provenance", str(eng / "runtime" / "ci_scope.json")]
+            emit(ui.info("diff-scope: planning the restricted CHANGED-surface class set from "
+                         "runtime/diff_scope_signals.json (explicit operator scope — out-of-scope classes "
+                         "recorded skipped-with-reason, never a silent recall cut)"))
+        elif sig.is_file():
             args += ["--signals", str(sig)]
         _run_script(repo, "coverage.py", args)
     # 3. surface DRIFT across the resume boundary → re-convergence inbox (DELIVER 2). Diff this engagement's

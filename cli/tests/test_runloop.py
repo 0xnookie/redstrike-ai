@@ -906,6 +906,86 @@ class TestHuntPlanOrdering(unittest.TestCase):
             self.assertIn("general-purpose", p)     # the anonymous-batch anti-pattern is named + forbidden
 
 
+def _write_estate_plan(eng_dir, next_actions):
+    (pathlib.Path(eng_dir) / "estate_plan.json").write_text(
+        json.dumps({"version": 1, "engagement": "acme-eng", "generated_at": "x", "iteration": 0,
+                    "nodes": [], "edges": [], "next_actions": next_actions}), encoding="utf-8")
+
+
+class TestEstatePlanOrdering(unittest.TestCase):
+    """C1: continue_prompt consumes estate_plan.json as an ESTATE-ORDERING overlay one altitude ABOVE the
+    hunt_plan — it lifts the next_actions[] host×class to the FRONT and emits an estate-focus clause. Pure
+    ORDER/objective overlay: never drops a class, never lowers the recall floor, absent plan is a no-op."""
+
+    def test_order_lifts_estate_class_to_front(self):
+        outstanding = [{"id": "xss", "status": "pending"}, {"id": "sqli", "status": "pending"},
+                       {"id": "ad-adcs", "status": "pending"}]
+        plan = {"next_actions": [{"rank": 1, "class": "ad-adcs"}, {"rank": 2, "class": "sqli"}]}
+        ordered = runloop.order_outstanding_by_estate(outstanding, plan)
+        self.assertEqual([c["id"] for c in ordered], ["ad-adcs", "sqli", "xss"])  # estate rank first, rest after
+        self.assertEqual(ordered[0]["_estate_rank"], 1)
+        self.assertNotIn("_estate_rank", ordered[2])  # unnamed class carries no estate annotation
+
+    def test_order_never_drops_a_class_or_lowers_floor(self):
+        # RECALL FLOOR: a class the estate plan does NOT name stays in the queue (normal priority); a plan that
+        # names a non-outstanding class adds nothing — the outstanding set is preserved exactly (no skip).
+        outstanding = [{"id": "xss", "status": "pending"}, {"id": "sqli", "status": "pending"}]
+        ordered = runloop.order_outstanding_by_estate(outstanding, {"next_actions": [{"rank": 1, "class": "ssrf"}]})
+        self.assertEqual(sorted(c["id"] for c in ordered), ["sqli", "xss"])  # every class still present
+
+    def test_family_fallback(self):
+        outstanding = [{"id": "xss-reflected", "status": "pending"}, {"id": "idor", "status": "pending"}]
+        ordered = runloop.order_outstanding_by_estate(outstanding, {"next_actions": [{"rank": 1, "class": "xss"}]})
+        self.assertEqual([c["id"] for c in ordered], ["xss-reflected", "idor"])  # 'xss' covers 'xss-reflected'
+
+    def test_absent_or_empty_plan_is_noop(self):
+        outstanding = [{"id": "a", "status": "pending"}, {"id": "b", "status": "pending"}]
+        self.assertEqual([c["id"] for c in runloop.order_outstanding_by_estate(outstanding, None)], ["a", "b"])
+        self.assertEqual([c["id"] for c in runloop.order_outstanding_by_estate(outstanding, {"next_actions": []})],
+                         ["a", "b"])
+
+    def test_continue_prompt_reorders_and_emits_estate_clause(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending"}, {"id": "ad-adcs", "status": "pending"}])
+            _write_estate_plan(eng, [{"rank": 1, "class": "ad-adcs", "host": "ca01", "objective": "obj-da",
+                                      "advances_edge": "e2", "depth_hint": "deep", "rationale": "confirm ESC1"}])
+            p = runloop.continue_prompt("acme-eng", eng)
+            self.assertLess(p.index("- ad-adcs"), p.index("- xss"))  # estate class lifted to the front
+            self.assertIn("ESTATE PLAN", p)
+            self.assertIn("ca01", p)           # the host to hunt on
+            self.assertIn("obj-da", p)         # the objective it advances
+            # the clause RESTATES the invariants so the engine can't read it as license
+            self.assertIn("never a skip", p.lower())              # no class can be skipped
+            self.assertIn("full coverage", p.lower())             # every unnamed class still owes full coverage
+            self.assertIn("never below it", p.lower())            # depth_hint only ADDS above the floor
+            self.assertIn("never authorizes an exploit", p.lower())  # approval gate stays the sole path
+
+    def test_continue_prompt_no_estate_clause_when_absent(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "sqli", "status": "pending"}])
+            self.assertNotIn("ESTATE PLAN", runloop.continue_prompt("acme-eng", eng))
+
+
+class TestSoloStopGuidance(unittest.TestCase):
+    """C3: a stopped SOLO autonomous invocation surfaces the structured loop_reason + the exact relaunch
+    command on EVERY non-DONE stop; DONE prints nothing."""
+
+    def test_done_is_none(self):
+        self.assertIsNone(runloop.solo_stop_guidance(runloop.DONE, "acme"))
+        self.assertIsNone(runloop.solo_stop_guidance(None, "acme"))
+
+    def test_ceiling_partial_relaunches_resume(self):
+        g = runloop.solo_stop_guidance(runloop.MAX_INVOCATIONS, "acme-eng")
+        self.assertIn("max-invocations", g)
+        self.assertIn("redstrike run acme-eng --autonomous --resume", g)
+
+    def test_budget_relaunch_wants_higher_cap(self):
+        g = runloop.solo_stop_guidance(runloop.BUDGET_EXHAUSTED, "acme-eng", max_budget_usd=20.0)
+        self.assertIn("budget-exhausted", g)
+        self.assertIn("--max-budget-usd", g)
+        self.assertIn("20.00", g)
+
+
 class TestPlanPreSteps(unittest.TestCase):
     """#4: the loop runs the plan scripts ITSELF as deterministic pre-steps instead of relying on the model.
     surface.py --plan is an idempotent merge (safe every resume); coverage.py --plan only runs when the
@@ -950,6 +1030,28 @@ class TestPlanPreSteps(unittest.TestCase):
                 # the ledger-REBUILD call (--plan), not the --host-plan ranking artifact, carries the signals.
                 cov_args = next(a for r, a in calls if r == "coverage.py" and "--plan" in a)
                 self.assertIn("--signals", cov_args)
+        finally:
+            runloop._run_script = orig
+
+    def test_coverage_plan_prefers_diff_scope_signals(self):
+        # C2: when ci_scope wrote runtime/diff_scope_signals.json, the ledger-create PREFERS it (restricted
+        # CHANGED-surface scope) over the full recon signals.json, and passes --scope-provenance so the ledger
+        # records explicit_operator_scope — never a silent recall cut.
+        calls = []
+        orig = runloop._run_script
+        runloop._run_script = lambda repo, rel, args, **k: (calls.append((rel, list(args))) or True)
+        try:
+            with _Eng() as eng:
+                (eng / "signals.json").write_text("[]", encoding="utf-8")
+                (eng / "runtime" / "diff_scope_signals.json").write_text('["endpoint:api"]', encoding="utf-8")
+                (eng / "runtime" / "ci_scope.json").write_text("{}", encoding="utf-8")
+                runloop.run_plan_steps(pathlib.Path("/repo"), eng)
+                cov = next(a for r, a in calls if r == "coverage.py" and "--plan" in a)
+                self.assertIn("--signals", cov)
+                # the diff-scope signal file wins over signals.json
+                self.assertIn(str(eng / "runtime" / "diff_scope_signals.json"), cov)
+                self.assertNotIn(str(eng / "signals.json"), cov)
+                self.assertIn("--scope-provenance", cov)  # provenance recorded => explicit_operator_scope
         finally:
             runloop._run_script = orig
 

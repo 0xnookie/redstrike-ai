@@ -475,9 +475,15 @@ def order_classes(plan: dict) -> list:
 
 
 def build_ci_scope(*, surface_report=None, changed_files=None, source_context=None,
-                   base="", head="", requested_phases=None, engagement="", generated=None) -> dict:
+                   base="", head="", requested_phases=None, engagement="", generated=None,
+                   baseline_ref="") -> dict:
     """Assemble the ci_scope.json artifact: the changed surface, the derived diff-scope signal set, the
-    routed plan (implicated vs out-of-scope classes), and the ordered hunt queue. Pure: no I/O, no git."""
+    routed plan (implicated vs out-of-scope classes), and the ordered hunt queue. Pure: no I/O, no git.
+
+    ``baseline_ref`` (the prior full-run surface snapshot / engagement the delta was computed against) is
+    recorded as ``baseline_engagement_ref`` so a downstream consumer (the coverage ledger's scope provenance,
+    then recall-audit / exhaustion-adversary) can treat an 'unchanged-surface' skip as justified ONLY against
+    a NAMED prior full run — never a free-floating narrowing. '' when no baseline was given."""
     surface_signals, surface_ev = signals_from_surface_diff(surface_report or {})
     source_signals, source_ev = signals_from_changed_files(changed_files or [], source_context)
 
@@ -524,6 +530,7 @@ def build_ci_scope(*, surface_report=None, changed_files=None, source_context=No
         "mode": mode,
         "base": str(base or ""),
         "head": str(head or ""),
+        "baseline_engagement_ref": str(baseline_ref or ""),
         "explicit_operator_scope": True,
         "note": ("Explicit operator-chosen CI diff-scope: only the CHANGED attack surface is in play. "
                  "Unchanged surface is deliberately OUT of scope and recorded below (never silently "
@@ -822,9 +829,12 @@ def selftest() -> None:
 
     # --- build_ci_scope: the full artifact ---
     scope = build_ci_scope(surface_report=sd, changed_files=["src/routes/orders.js"],
-                           base="v1.0.0", head="v1.1.0", generated="2026-01-01T00:00:00Z")
+                           base="v1.0.0", head="v1.1.0", generated="2026-01-01T00:00:00Z",
+                           baseline_ref="acme-2026-10")
     assert scope["mode"] == "combined" and scope["explicit_operator_scope"] is True
     assert scope["base"] == "v1.0.0" and scope["head"] == "v1.1.0"
+    assert scope["baseline_engagement_ref"] == "acme-2026-10"       # a named prior full-run baseline
+    assert build_ci_scope(changed_files=["x.js"])["baseline_engagement_ref"] == ""  # absent when none given
     assert "endpoint:api" in scope["diff_scope_signals"]
     assert any(c["class"] == "api" for c in scope["implicated_classes"])
     assert all("reason" in c and c["reason"] for c in scope["out_of_scope_classes"])
@@ -929,9 +939,14 @@ def main(argv=None) -> int:
                  "and/or a source diff (--source-dir --base, or --changed-file)")
 
     source_context = load_source_context(args.engagement) if args.engagement else None
+    # The prior full-run the delta was computed against, named so an 'unchanged-surface' skip is justified
+    # only against a named baseline (recorded into ci_scope.json → the coverage ledger's scope provenance).
+    baseline_ref = (Path(args.baseline_engagement).name if args.baseline_engagement
+                    else (args.surface_baseline or ""))
     scope = build_ci_scope(surface_report=surface_report, changed_files=changed_files,
                            source_context=source_context, base=args.base or "", head=args.head or "",
-                           engagement=(Path(args.engagement).name if args.engagement else ""))
+                           engagement=(Path(args.engagement).name if args.engagement else ""),
+                           baseline_ref=baseline_ref)
 
     # 2) write the diff-scope artifacts (skipped on a dry-run preview)
     out_path = Path(args.out) if args.out else (

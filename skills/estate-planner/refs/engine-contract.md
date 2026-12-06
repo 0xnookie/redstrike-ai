@@ -1,10 +1,10 @@
 # `estate_plan.json` — the consumed contract (match EXACTLY)
 
-The operator and the orchestrator (and, below it, the per-target `strategist`) consume `estate_plan.json` to
-decide, ACROSS the estate, **which objective to pursue, which path to walk toward it, and which host×class to
-hunt next** to advance that objective. The estate-planner sits one altitude ABOVE the strategist: the
-strategist's `hunt_plan.json` orders ONE target's class loop; the estate-planner's `estate_plan.json` orders
-work across many hosts + an AD domain + services and ties it to operator objectives.
+The autonomous resume loop consumes `estate_plan.json` to decide, ACROSS the estate, **which objective to
+pursue, which path to walk toward it, and which host×class to hunt next** to advance that objective. The
+estate-planner sits one altitude ABOVE the strategist: the strategist's `hunt_plan.json` orders ONE target's
+class loop; the estate-planner's `estate_plan.json` orders work across many hosts + an AD domain + services and
+ties it to operator objectives.
 
 ## What the consumer reads
 
@@ -15,16 +15,33 @@ work across many hosts + an AD domain + services and ties it to operator objecti
 | **paths** | `paths[]` (`{objective, edges[], rank, status, confidence?, impact?}`) | the ranked objective-reachable routes; `rank` ascending (1 = best), `edges[]` IS the evidence chain |
 | **next action** | `next_actions[]` (`{rank, host?, class, objective?, advances_edge?, depth_hint?}`) | the ordered cross-host queue — `rank` ascending (1 = hunt next); `class` is an ALREADY-ROUTED category |
 
+## HOW it is actually wired (the real consumer)
+
+The consumer is the resume loop's **continue-prompt estate-ordering overlay** in `cli/redstrike_cli/runloop.py`
+— symmetric to the way `order_outstanding` consumes the strategist's `hunt_plan.json`. It is a pure ORDER
+overlay layered ON TOP of the hunt_plan ranking; coverage.py stays the SOLE ledger owner (the plan writes no
+ledger). Each resume leg:
+
+1. `order_outstanding(...)` first ranks the OUTSTANDING coverage categories by `hunt_plan` rank (per target).
+2. `order_outstanding_by_estate(outstanding, read_estate_plan(eng_dir))` then **lifts the host×class named by
+   `next_actions[]` to the FRONT** of that already-ordered wave, in ascending estate `rank` (rank 1 hunted
+   next), matching an estate `class` to a coverage category by exact id or the same hyphen-family fallback
+   (estate `xss` covers `xss-reflected`). Every class the plan does NOT name keeps its normal priority AFTER
+   the estate-named ones — nothing is dropped.
+3. `_estate_focus_clause(eng_dir)` renders the `next_actions[]` into the continue-prompt as an explicit
+   ESTATE-ORDERING + OBJECTIVE directive (a sibling of `_strategist_clause` / `host_focus_clause`), naming the
+   host, the objective each move advances, the candidate edge it would confirm, and its depth hint.
+
 ```python
-# walk the top objective's best proven-or-hypothesised path, then hunt what confirms its first gap
-plan = json.load(open("estate_plan.json"))
-for a in sorted(plan.get("next_actions", []), key=lambda e: e["rank"]):   # cross-host order
-    host  = a.get("host")                 # where to hunt (optional)
-    klass = a["class"]                    # which ROUTED class to run next
-    obj   = a.get("objective")            # which objective it advances
-    edge  = a.get("advances_edge")        # the candidate edge it would CONFIRM
-    hint  = a.get("depth_hint", "floor")  # floor/standard/deep — floor-or-ABOVE only
+# cli/redstrike_cli/runloop.py — the REAL consumer (continue-prompt estate-ordering overlay)
+outstanding = order_outstanding(outstanding_categories(ledger), read_hunt_plan(eng_dir))  # hunt_plan rank
+outstanding = order_outstanding_by_estate(outstanding, read_estate_plan(eng_dir))         # estate to the FRONT
+# ... and the prompt carries _estate_focus_clause(eng_dir): the ranked host×class moves + objective each
+# advances, restating the ORDER + floor + approval invariants below so the engine can't read it as license.
 ```
+
+An absent/empty `estate_plan.json` makes both the overlay and the clause no-ops — the wave is byte-for-byte the
+normal hunt_plan-ordered, floor-safe loop.
 
 ## The CONFIRMED-vs-CANDIDATE edge rule (the load-bearing invariant)
 
