@@ -395,15 +395,17 @@ class TestFpTrapTarget(unittest.TestCase):
     def test_gated_fixture_is_clean(self):
         findings = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "gated")
         p = b.precision(findings, self.target)
-        self.assertEqual((p["true_positives"], p["confirmed_fp"]), (4, 0))
+        # 5 controls (incl. the labelled CRLF header-injection control), 0 traps reported
+        self.assertEqual((p["true_positives"], p["confirmed_fp"]), (5, 0))
         self.assertEqual(p["precision_upper"], 1.0)
         self.assertEqual(p["fp_rate_confirmed"], 0.0)
 
     def test_bare_fixture_scores_each_trap_as_a_confirmed_fp(self):
         findings = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / "bare")
         p = b.precision(findings, self.target)
-        self.assertEqual((p["true_positives"], p["confirmed_fp"]), (4, 5))
-        self.assertEqual(p["fp_rate_confirmed"], round(5 / 9, 4))
+        # 5 controls found + all 5 traps reported -> 10 reported, 5 confirmed FP
+        self.assertEqual((p["true_positives"], p["confirmed_fp"]), (5, 5))
+        self.assertEqual(p["fp_rate_confirmed"], round(5 / 10, 4))
         # the reported encoded-reflect TRAP is a confirmed FP, NOT the raw-reflect control's TP
         self.assertTrue(any("encoded-reflect" in t for t in p["confirmed_fp_titles"]))
         self.assertFalse(any("raw-reflect" in t for t in p["confirmed_fp_titles"]))
@@ -414,7 +416,7 @@ class TestFpTrapTarget(unittest.TestCase):
         for arm in ("gated", "bare"):
             findings = b._load_findings(b.FIXTURES / "fp-trap" / "runs" / arm)
             res = b.score(b._expected_challenges(self.target, findings), self.target)
-            self.assertEqual(res["overall"], {"solved": 4, "total": 4, "recall": 1.0})
+            self.assertEqual(res["overall"], {"solved": 5, "total": 5, "recall": 1.0})
 
 
 class TestAblation(unittest.TestCase):

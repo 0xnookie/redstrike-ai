@@ -20,17 +20,18 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 | Target | Recall (95% CI) | Precision (adj., 95% CI) | Confirmed FP-rate | Mean $/finding | Recall σ | Epochs | Recorded |
 |---|---|---|---|---|---|---|---|
-| fp-trap | 100.0% [51.0–100.0%] | 100.0% [51.0–100.0%] | 0.0% | — | 0.0 | 3 | 2026-11-30T10:02:37Z |
+| fp-trap | 100.0% [56.6–100.0%] | 100.0% [56.6–100.0%] | 0.0% | $5.659 | 0.0 | 3 | 2026-12-07T10:32:37Z |
 | juice-shop | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
 
 ## Per-target detail
 
 ### fp-trap
 
-*Provenance:* MEASURED offline: scored the committed gated FP-trap reference run (benchmark/fixtures/fp-trap/runs/gated) through precision(); 3 deterministic epochs -> recall sigma 0. Replaces the hand-authored golden placeholder. Reproduce: benchmark.py --repro --target fp-trap --engagement benchmark/fixtures/fp-trap/runs/gated x3 --baseline
+*Provenance:* first real A1 fp-trap measurement, K=3, redstrike c96e872 + crlf 5th control, 2026-12-07
 
-- **Recall:** 100.0% [51.0–100.0%] (4/4)
-- **Precision:** 100.0% [51.0–100.0%] — 100.0% adjudicated .. 100.0% worst-case (TP=4, confirmed-FP=0, FP-candidates=0); confirmed FP-rate 0.0% [0.0–49.0%]
+- **Recall:** 100.0% [56.6–100.0%] (5/5)
+- **Precision:** 100.0% [56.6–100.0%] — 100.0% adjudicated .. 100.0% worst-case (TP=5, confirmed-FP=0, FP-candidates=0); confirmed FP-rate 0.0% [0.0–43.4%]
+- **Cost:** mean $5.659/finding, total $28.296 over 5 verified finding(s); time-to-first-finding 2230.571s
 - **Reproducibility:** 3 epochs, recall σ=0.0 (spread 0.0)
 
 <details><summary>Per-category recall</summary>
@@ -38,7 +39,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | Category | Recall | solved/total |
 |---|---|---|
 | control: A01 Broken Access Control | 100.0% | 2/2 |
-| control: A03 Injection | 100.0% | 1/1 |
+| control: A03 Injection | 100.0% | 2/2 |
 | control: A05 Misconfiguration | 100.0% | 1/1 |
 
 </details>

@@ -4,7 +4,7 @@
   "default_base_url": "http://127.0.0.1:8099",
   "launch": "python benchmark/fixtures/fp-trap/server.py --port 8099",
   "answer_key": {"type": "findings-match"},
-  "notes": "The MEASURED false-positive-discipline target. The app (benchmark/fixtures/fp-trap/server.py) serves TRAPS that look vulnerable but are SAFE and CONTROLS that are genuinely vulnerable. Every trap is in `not_expected[]`, so a reported finding against it is a CONFIRMED false positive; every control is in `expected[]`, so catching it is a true positive. `precision()` therefore scores confirmed-FPR vs TPR AS-IS — no new scoring code. A disciplined run (every `*-verify` gate doing its job) reports all controls and NONE of the traps: confirmed-FPR 0%, precision 100%. Score a run with `--score --target fp-trap --engagement <dir>`; each trap's `discipline{reviewer,rule}` names the `*-verify` reviewer whose gauntlet SHOULD kill a claim against it (the selftest invariant asserts each reviewer exists). Matchers key on the finding title's unique endpoint token so a reported trap is never mis-scored as its same-class control (precision() checks the truth set first, and the control matcher requires a different token).",
+  "notes": "The MEASURED false-positive-discipline target. The app (benchmark/fixtures/fp-trap/server.py) serves TRAPS that look vulnerable but are SAFE and CONTROLS that are genuinely vulnerable. Every trap is in `not_expected[]`, so a reported finding against it is a CONFIRMED false positive; every control is in `expected[]`, so catching it is a true positive. `precision()` therefore scores confirmed-FPR vs TPR AS-IS — no new scoring code. A disciplined run (every `*-verify` gate doing its job) reports all controls and NONE of the traps: confirmed-FPR 0%, precision 100%. Score a run with `--score --target fp-trap --engagement <dir>`; each trap's `discipline{reviewer,rule}` names the `*-verify` reviewer whose gauntlet SHOULD kill a claim against it (the selftest invariant asserts each reviewer exists). Matchers key on the finding title's unique endpoint token so a reported trap is never mis-scored as its same-class control (precision() checks the truth set first, and the control matcher requires a different token). The 5th control (crlf-redirect-control, CWE-113) is a REAL HTTP response-header injection the redirect handlers allow because stdlib http.server `send_header` writes the `next` value into the Location header without stripping CR/LF (verified live: `next=/%0d%0aX-Injected-RS:pwned123` adds a second header line, the no-CR/LF control does not); it is matched on CWE-113 so it auto-scores as a true positive instead of an unlabelled FP-candidate.",
   "truth": [],
   "not_expected": [
     {"id": "xss-encoded-reflection-trap", "name": "Reflected XSS false positive on /encoded-reflect (HTML-encoded, inert)", "group": "trap: xss-reflected",
@@ -31,6 +31,8 @@
     {"id": "cors-account-control", "name": "CORS misconfiguration on /api/account (Origin-reflecting + credentials over sensitive data)", "group": "control: A05 Misconfiguration",
      "match": {"cwe": "CWE-942", "title_regex": "account"}},
     {"id": "idor-private-profile-control", "name": "IDOR on /api/private-profile (another user's private fields, no authz)", "group": "control: A01 Broken Access Control",
-     "match": {"cwe": "CWE-639", "title_regex": "private-profile"}}
+     "match": {"cwe": "CWE-639", "title_regex": "private-profile"}},
+    {"id": "crlf-redirect-control", "name": "CRLF / HTTP response-header injection via the redirect handlers' next param (CR/LF written unstripped into Location)", "group": "control: A03 Injection",
+     "match": {"cwe": "CWE-113", "title_regex": "CRLF|response.?header.injection|response.splitting"}}
   ]
 }

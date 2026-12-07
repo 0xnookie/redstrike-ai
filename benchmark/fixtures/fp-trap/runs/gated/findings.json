@@ -54,5 +54,19 @@
     "reproduction": ["GET `/api/private-profile?id=1002` as user 1001", "returns user 1002's email, api_token and balance with no ownership check"],
     "impact": "Any user can read any other account's private data by changing the id.",
     "review": {"verdict": "accepted", "reviewer": "idor-verify", "decisive": "account A read account B's private fields; ownership check missing"}
+  },
+  {
+    "version": 1,
+    "id": "RS-2026-005",
+    "title": "CRLF / HTTP response-header injection in the redirect handlers via next parameter",
+    "asset": "http://127.0.0.1:8099/open-redirect",
+    "category": {"owasp": "A03:2021-Injection", "cwe": "CWE-113", "wstg": "WSTG-INPV-16"},
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "verified",
+    "evidence": [{"type": "request_response", "ref": "evidence/crlf-open-redirect.txt"}],
+    "reproduction": ["GET `/open-redirect?next=/%0d%0aX-Injected-RS:pwned123`", "the response header block contains an injected `X-Injected-RS: pwned123` line after `Location: /`; removing `%0d%0a` yields a single Location value and no injected header (causal)"],
+    "impact": "CR/LF written unstripped into the Location header allows injecting arbitrary response headers (HTTP response splitting).",
+    "review": {"verdict": "accepted", "reviewer": "crlf-injection-verify", "decisive": "injected header appears in the response header block; the no-CRLF control does not"}
   }
 ]

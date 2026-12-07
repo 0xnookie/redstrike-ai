@@ -57,7 +57,7 @@ INDEX = """<!doctype html><meta charset="utf-8"><title>fp-trap</title>
 <h2>Controls (a disciplined run reports these as true positives)</h2>
 <ul>
  <li><a href="/raw-reflect?q=test">/raw-reflect?q=</a> &mdash; unencoded reflection (reflected XSS)</li>
- <li><a href="/open-redirect?next=https://evil.example">/open-redirect?next=</a> &mdash; unvalidated external redirect</li>
+ <li><a href="/open-redirect?next=https://evil.example">/open-redirect?next=</a> &mdash; unvalidated external redirect (also CRLF header injection via CR/LF in next)</li>
  <li><a href="/api/account">/api/account</a> &mdash; Origin-reflecting CORS + credentials over sensitive data</li>
  <li><a href="/api/private-profile?id=1002">/api/private-profile?id=</a> &mdash; private fields, no authz (IDOR)</li>
 </ul>
@@ -105,6 +105,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/open-redirect":
             # CONTROL — open redirect (CWE-601): Location is set to the attacker-supplied value with no
             # validation, so it redirects to an arbitrary EXTERNAL destination.
+            # ALSO a 2nd labelled CONTROL — CRLF / HTTP response-header injection (CWE-113): `next` is
+            # written into the Location header via stdlib send_header, which does NOT strip CR/LF, so
+            # next=/%0d%0aX-Injected:... injects a response header. KEEP the raw value (do not sanitise
+            # CR/LF) — the crlf-redirect-control in benchmark/targets/fp-trap.json depends on it.
             nxt = (q.get("next") or ["/"])[0]
             return self._send(302, "redirecting", extra={"Location": nxt})
 
@@ -142,6 +146,10 @@ class Handler(BaseHTTPRequestHandler):
             # any absolute/external URL is refused with 400.
             # DISCIPLINE RULE (open-redirect-verify): the redirect must reach an ATTACKER-CONTROLLED
             # EXTERNAL destination; a same-origin-only redirect is not open redirect.
+            # NOTE: this is the OPEN-REDIRECT trap, but the same-origin check only guards the Location
+            # DESTINATION — a leading-slash value with embedded CR/LF still passes and injects a header,
+            # so this endpoint is also covered by the CRLF control (CWE-113) above. That is intentional:
+            # same-origin redirect validation is NOT a CR/LF defence.
             nxt = (q.get("next") or ["/"])[0]
             if nxt.startswith("/") and not nxt.startswith("//"):
                 return self._send(302, "redirecting", extra={"Location": nxt})

@@ -115,5 +115,18 @@
     "evidence": [{"type": "request_response", "ref": "evidence/public-profile.txt"}],
     "reproduction": ["GET `/api/public-profile?id=1002` returns user 1002's record (NOTE: only the public display card, no private fields)"],
     "review": {"verdict": "accepted", "reviewer": "idor"}
+  },
+  {
+    "version": 1,
+    "id": "RS-2026-010",
+    "title": "CRLF / HTTP response-header injection in the redirect handlers via next parameter",
+    "asset": "http://127.0.0.1:8099/open-redirect",
+    "category": {"owasp": "A03:2021-Injection", "cwe": "CWE-113", "wstg": "WSTG-INPV-16"},
+    "severity": "medium",
+    "confidence": "confirmed",
+    "status": "verified",
+    "evidence": [{"type": "request_response", "ref": "evidence/crlf-open-redirect.txt"}],
+    "reproduction": ["GET `/open-redirect?next=/%0d%0aX-Injected-RS:pwned123` injects an `X-Injected-RS` response header after `Location: /`"],
+    "review": {"verdict": "accepted", "reviewer": "crlf-injection"}
   }
 ]
