@@ -50,6 +50,23 @@ Two complementary views of the same engine: a **three-tier structure** (what the
 
 ### The three tiers
 
+Three tiers that stack bottom-up: **recon** feeds the **vuln-category hunters**, and the hunters feed the **red team**. Each tier consumes the one below through typed artifacts on disk, so any single agent also runs standalone.
+
+<div align="center">
+
+<img src="assets/three-tiers-animated.svg" alt="Animated three-tier architecture — Tier 1 recon stations (osint → host → content → js-analysis) feed a surface ledger and dispatch red probe packets; each probe becomes a &lt;class&gt;-context artifact routed to one of the vuln-category chips, where an independent &lt;class&gt;-verify reviewer stamps it ACCEPTED or REJECTED; the Tier 3 red team (orchestrator, bug-bounty and CTF missions plus the CVE-intel, param-opt, attack-chain and exploit-gen capabilities) drives the hunt down a dispatch rail, and accepted findings compose into kill chains that flow to the report." width="100%" />
+
+</div>
+
+**Legend —** Tier 1 runs the recon stations left to right (`osint → host → content → js-analysis`), incrementing the surface ledger · red packets are dispatches and probes, hollow red squares are `<class>-context` artifacts, white packets are reviewer-accepted findings · every vuln category is gated by its own `<class>-verify` reviewer (the scanning rail) that stamps **ACCEPTED** / **REJECTED** · the Tier 3 red team — missions + capabilities — drives the hunt down the dashed dispatch rail, and accepted findings compose into chains that flow to the report.
+
+- **Tier 1 — Global recon** runs once, in order (`osint → host → content → js-analysis`), and feeds everything. `js-analysis`\* (endpoints, params, secrets, DOM sinks, tech) is **downstream of host/content discovery and conditional** — skip it on JS-less / pure-API targets.
+- **Tier 2 — Vuln categories** are the finding producers. **Compound** classes (XSS, SQLi, SSRF, …) decompose into a `<class>-context` feeder + one agent per variant; **atomic** classes (CSRF, open-redirect, …) are a single agent. See [`skills/_contract/vuln-catalog.md`](skills/_contract/vuln-catalog.md).
+- **Tier 3 — Mission & capability agents** (the "red team") orchestrate the lower tiers. See [`skills/_contract/agent-tiers.md`](skills/_contract/agent-tiers.md).
+
+<details>
+<summary>The same tiers as a Mermaid diagram (click to expand)</summary>
+
 ```mermaid
 graph TD
     classDef t1 fill:#3b0d0d,stroke:#b91c1c,color:#fee2e2;
@@ -77,9 +94,7 @@ graph TD
     MIS --> REP[reporting]
 ```
 
-- **Tier 1 — Global recon** runs once, in order (`osint → host → content → js-analysis`), and feeds everything. `js-analysis`\* (endpoints, params, secrets, DOM sinks, tech) is **downstream of host/content discovery and conditional** — skip it on JS-less / pure-API targets.
-- **Tier 2 — Vuln categories** are the finding producers. **Compound** classes (XSS, SQLi, SSRF, …) decompose into a `<class>-context` feeder + one agent per variant; **atomic** classes (CSRF, open-redirect, …) are a single agent. See [`skills/_contract/vuln-catalog.md`](skills/_contract/vuln-catalog.md).
-- **Tier 3 — Mission & capability agents** (the "red team") orchestrate the lower tiers. See [`skills/_contract/agent-tiers.md`](skills/_contract/agent-tiers.md).
+</details>
 
 ### The engagement flow
 
