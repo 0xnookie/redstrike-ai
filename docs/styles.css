@@ -466,10 +466,10 @@ h1 span { display: block; }
 }
 .flow-log { min-width: 0; color: #c9c9d0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .flow-caret { color: var(--red-ink); }
-.flow-line b { font-weight: 600; }
-.flow-line .ok { color: #fff; }
-.flow-line .no { color: var(--red-ink); text-decoration: line-through; text-decoration-thickness: 1px; }
-.flow-line .dim { color: #7c7c86; }
+.flow-line b, .tiers-line b { font-weight: 600; }
+.flow-line .ok, .tiers-line .ok { color: #fff; }
+.flow-line .no, .tiers-line .no { color: var(--red-ink); text-decoration: line-through; text-decoration-thickness: 1px; }
+.flow-line .dim, .tiers-line .dim { color: #7c7c86; }
 .flow-line .gap { color: var(--red-ink); }
 .flow-legend { display: flex; gap: 18px; flex-shrink: 0; color: #8b8b95; font-size: 12px; }
 .flow-legend li { display: inline-flex; align-items: center; gap: 7px; }
@@ -491,6 +491,33 @@ h1 span { display: block; }
 .step-n { font: 500 12.5px/1 var(--mono); color: var(--red-ink); letter-spacing: .06em; }
 .steps h3 { font-weight: 500; font-size: 18px; letter-spacing: -.015em; }
 .steps p { color: var(--muted); font-size: 14.5px; line-height: 1.55; }
+
+/* ------------------------------------------------------------ three tiers (first half of .flow) */
+.flow-next { margin-top: 150px; }
+.tiers-stage { position: relative; padding: 18px 20px 8px; }
+.tiers-svg { width: 100%; height: auto; overflow: visible; margin: 0 auto; }
+.tiers-stage.is-v .tiers-svg { max-width: 460px; }
+.tiers-fx { position: absolute; left: 0; top: 0; pointer-events: none; }
+.tr-band { fill: rgba(255,255,255,.016); stroke: rgba(255,255,255,.08); stroke-width: 1; }
+.tr-accent.t1 { fill: #b91c1c; }
+.tr-accent.t2 { fill: #ef4444; }
+.tr-accent.t3 { fill: #f87171; }
+.tr-div { stroke: var(--line); stroke-width: 1; }
+.tr-tier { font: 600 calc(11.5px * var(--fz, 1)) var(--mono); fill: var(--red-ink); letter-spacing: .14em; }
+.tr-name { font: 500 calc(17px * var(--fz, 1)) var(--sans); fill: #f4f4f6; letter-spacing: -.015em; }
+.tr-tier, .tr-name { paint-order: stroke; stroke: #111114; stroke-width: 5px; stroke-linejoin: round; }
+.tr-bus { stroke: rgba(255,90,82,.34); stroke-width: 1.2; }
+.tr-bus.dn { stroke: rgba(255,255,255,.2); stroke-dasharray: 3 5; }
+.tr-trace { stroke: rgba(255,90,82,.17); stroke-width: 1; }
+.tr-trace.dn { stroke: rgba(255,255,255,.16); stroke-dasharray: 3 5; }
+.tr-card { fill: #17171b; stroke: #3a3a42; stroke-width: 1; }
+.tr-card.ms { stroke: rgba(255,90,82,.4); }
+.tr-sheet { fill: #18181b; stroke: rgba(255,255,255,.5); stroke-width: 1; }
+.tr-sheet.back { stroke: rgba(255,255,255,.22); }
+.tr-count { font: 600 calc(11.5px * var(--fz, 1)) var(--mono); fill: #fff; }
+.lg-art { background: transparent; border: 1.5px solid var(--red-hi); box-shadow: 0 0 6px rgba(255,64,64,.6); }
+.lg-disp { background: transparent; border: 1.5px solid #fff; border-radius: 1px !important; transform: rotate(45deg) scale(.85); }
+.steps.steps-3 { grid-template-columns: repeat(3, 1fr); }
 
 /* ------------------------------------------------------------ console */
 .console {
@@ -836,6 +863,9 @@ h1 span { display: block; }
   .steps li { border-bottom: 1px solid var(--line); }
   .steps li:nth-child(odd) { border-right: 1px solid var(--line); }
   .steps li:last-child { border-bottom: 0; border-right: 0; grid-column: 1 / -1; }
+  .steps.steps-3 li { border-bottom: 0; border-right: 0; }
+  .steps.steps-3 li + li { border-left: 1px solid var(--line); }
+  .steps.steps-3 li:last-child { grid-column: auto; }
   .footer-top { grid-template-columns: 1fr auto; }
   .footer-cols { grid-column: 1 / -1; grid-row: 2; }
   .card-wide, .card-safety { grid-template-columns: 1fr; }
@@ -878,6 +908,10 @@ h1 span { display: block; }
   .steps { grid-template-columns: 1fr; }
   .steps li { border-right: 0 !important; }
   .steps li:last-child { grid-column: auto; }
+  .steps.steps-3 { grid-template-columns: 1fr; }
+  .steps.steps-3 li + li { border-left: 0; border-top: 1px solid var(--line); }
+  .flow-next { margin-top: 110px; }
+  .tiers-stage { padding: 14px 10px 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

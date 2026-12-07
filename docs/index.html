@@ -215,7 +215,49 @@
     <!-- ============================== ENGAGEMENT FLOW ============================== -->
     <section class="flow" id="flow">
       <svg class="flow-edge" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="40" y="0" width="40" height="40"/><rect x="80" y="0" width="40" height="40"/><rect x="160" y="0" width="40" height="40"/><rect x="160" y="40" width="40" height="40"/><rect x="480" y="0" width="40" height="40"/><rect x="720" y="0" width="40" height="40"/><rect x="760" y="0" width="40" height="40"/><rect x="760" y="40" width="40" height="40"/><rect x="920" y="0" width="40" height="40"/><rect x="920" y="40" width="40" height="40"/><rect x="1280" y="0" width="40" height="40"/><rect x="1280" y="40" width="40" height="40"/><rect x="1320" y="0" width="40" height="40"/><rect x="1960" y="0" width="40" height="40"/><rect x="1960" y="40" width="40" height="40"/><rect x="2160" y="0" width="40" height="40"/><rect x="2160" y="40" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/></g><g class="fe-tone"><rect x="440" y="0" width="40" height="40"/><rect x="680" y="0" width="40" height="40"/><rect x="840" y="0" width="40" height="40"/><rect x="960" y="0" width="40" height="40"/><rect x="1640" y="0" width="40" height="40"/><rect x="2320" y="0" width="40" height="40"/><rect x="2360" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="40" y="40" width="20" height="20"/><rect x="80" y="40" width="20" height="20"/><rect x="240" y="20" width="20" height="20"/><rect x="720" y="40" width="20" height="20"/><rect x="980" y="60" width="20" height="20"/><rect x="1060" y="60" width="20" height="20"/><rect x="1460" y="20" width="20" height="20"/><rect x="1620" y="40" width="20" height="20"/><rect x="2040" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="40" y="50" width="10" height="10"/><rect x="140" y="70" width="10" height="10"/><rect x="450" y="60" width="10" height="10"/><rect x="660" y="110" width="10" height="10"/><rect x="790" y="60" width="10" height="10"/><rect x="2020" y="80" width="10" height="10"/><rect x="2110" y="110" width="10" height="10"/><rect x="2240" y="90" width="10" height="10"/></g><g class="fe-red"><rect x="770" y="60" width="10" height="10"/><rect x="1780" y="20" width="20" height="20"/></g></svg>
-      <div class="container">
+      <div class="container" id="tiers">
+        <header class="section-head">
+          <p class="eyebrow">// the three tiers</p>
+          <h2>The three tiers</h2>
+          <p>Recon feeds the hunters, the hunters feed the red team, and the red team runs the engagement. Every hand-off is a typed artifact on disk, never agent chatter, so any agent can run standalone and the whole engagement can be audited and replayed.</p>
+        </header>
+
+        <figure class="flow-panel">
+          <div class="tiers-stage">
+            <svg class="tiers-svg" role="img" aria-label="Three-tier architecture. Tier 3, the red team: mission agents (orchestrator, bug bounty, CTF solver) dispatch the tiers below, and capability agents (CVE intelligence, parameter optimization, attack-chain discovery, exploit generator) prioritise hunters, compose accepted findings into kill chains and turn them into benign PoCs for the report. Tier 2, vuln categories: per-class executors, each paired with its own independent reviewer; only accepted findings move up. Tier 1, global recon: OSINT, host discovery, content discovery and JS analysis build the surface ledger that feeds Tier 2 through typed context contracts."></svg>
+            <canvas class="tiers-fx" aria-hidden="true"></canvas>
+          </div>
+          <figcaption class="flow-foot">
+            <p class="flow-log" aria-hidden="true"><span class="flow-caret">&rsaquo;</span> <span class="tiers-line"><b>orchestrator</b> scope confirmed <span class="dim">· dispatching recon</span></span></p>
+            <ul class="flow-legend">
+              <li><i class="lg-probe"></i>probe</li>
+              <li><i class="lg-art"></i>context artifact</li>
+              <li><i class="lg-ok"></i>accepted finding</li>
+              <li><i class="lg-disp"></i>dispatch</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <ol class="steps steps-3">
+          <li>
+            <span class="step-n">TIER 1</span>
+            <h3>Global recon</h3>
+            <p>OSINT, then host and content discovery, then JS analysis, once and in order. The result is the surface ledger and the per-class context every hunter reads.</p>
+          </li>
+          <li>
+            <span class="step-n">TIER 2</span>
+            <h3>Vuln categories</h3>
+            <p>Close to 100 per-class executors across web, AI/LLM, Web3, Active Directory, cloud, mobile and post-ex. Each is paired with its own reviewer, so only accepted findings leave this tier.</p>
+          </li>
+          <li>
+            <span class="step-n">TIER 3</span>
+            <h3>Red team</h3>
+            <p>Mission agents own the goal, budget and rules of engagement, and dispatch the tiers below. Capability agents prioritise by CVE, tune payloads, compose accepted findings into kill chains and turn them into benign, approval-gated PoCs.</p>
+          </li>
+        </ol>
+      </div>
+
+      <div class="container flow-next">
         <header class="section-head">
           <p class="eyebrow">// the engagement flow</p>
           <h2>The engagement flow</h2>
@@ -543,6 +585,7 @@
       document.addEventListener('visibilitychange', function () { document.hidden ? stop() : start(); });
     })();
   </script>
+  <script src="tiers.js" defer></script>
   <script src="flow.js" defer></script>
   <script src="showcase.js" defer></script>
   <script>
