@@ -1009,6 +1009,12 @@ def cmd_fleet(args, repo: Path) -> int:
         "shard_models": args.shard_models,
         "max_turns": args.max_turns,
         "base": [sys.executable, "-m", "redstrike_cli"],
+        # Shape-A provider selection forwarded to every worker. Without --allow-unproven-model a fleet
+        # launched while a non-native provider is the active engine would fail closed at the worker's
+        # eligibility gate. Native/default selections forward nothing (byte-identical default argv).
+        "provider": getattr(args, "provider", None),
+        "profile": getattr(args, "profile", None),
+        "allow_unproven": bool(getattr(args, "allow_unproven_model", False)),
     }
     per_run_rps = fleetmod.governor_rps(args.global_rps, args.max_concurrency)
     slice_budget = fleetmod.partition_budget(args.max_budget_usd, len(resolved))
@@ -1022,6 +1028,14 @@ def cmd_fleet(args, repo: Path) -> int:
                  if per_run_rps else "per-run scope rate_limit_rps only (no global rps ceiling set)")))
     if args.shard_models:
         print(ui.kv("per-run shards", args.shard_models))
+    # Non-default provider selection → surface it once at the fleet level (the default stays silent).
+    if run_opts["provider"] or run_opts["profile"] or run_opts["allow_unproven"]:
+        print(ui.kv("provider", " · ".join(
+            x for x in (run_opts["provider"], run_opts["profile"],
+                        "allow-unproven" if run_opts["allow_unproven"] else None) if x)))
+        if run_opts["allow_unproven"]:
+            print(ui.warn("UNPROVEN third-party model opted in — EVERY worker egresses its whole "
+                          "engagement context to the provider endpoint (authorized lab / non-production only)"))
 
     if preauth_classes and args.dry_run:
         print(ui.kv("pre-authorize", ", ".join(preauth_classes)
@@ -1032,7 +1046,9 @@ def cmd_fleet(args, repo: Path) -> int:
         print(ui.rule("DRY RUN — per-worker argv (first target)"))
         argv = fleetmod.build_run_argv(
             resolved[0], budget=slice_budget, max_turns=args.max_turns, allow=args.allow or [],
-            shard_models=args.shard_models, base=run_opts["base"])
+            shard_models=args.shard_models, base=run_opts["base"],
+            provider=run_opts["provider"], profile=run_opts["profile"],
+            allow_unproven=run_opts["allow_unproven"])
         print("  " + " ".join(shlex.quote(a) for a in argv))
         print()
         print(ui.info("dry run — nothing launched, nothing written. Drop --dry-run to run the fleet."))
@@ -2331,6 +2347,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="autonomous allowlist entry forwarded to every worker (e.g. --allow 'Bash(nmap *)')")
     fl.add_argument("--shard-models", dest="shard_models", metavar="A,B,...",
                     help="per-run concurrent hunt-pool shard models forwarded to every worker")
+    fl.add_argument("--provider", metavar="PROVIDER",
+                    help="engine provider (Shape A) forwarded to every worker: anthropic (native, default) · "
+                         "openrouter · deepseek. A non-native provider is lab-only + needs --allow-unproven-model.")
+    fl.add_argument("--profile", metavar="PROFILE",
+                    help="provider/role profile forwarded to every worker: max-trust (native default) · "
+                         "balanced · cheap (see `redstrike models profiles`).")
+    fl.add_argument("--allow-unproven-model", dest="allow_unproven_model", action="store_true",
+                    help="explicit opt-in so every worker may run on an UNPROVEN third-party provider/model "
+                         "(authorized lab / non-production only — each worker egresses to the endpoint). "
+                         "Without it a fleet on a non-native active engine fails closed.")
     fl.add_argument("--max-turns", type=int, default=fleetmod.DEFAULT_MAX_TURNS,
                     help=f"per-worker per-invocation turn cap (default {fleetmod.DEFAULT_MAX_TURNS})")
     fl.add_argument("--max-resumes", type=int, default=fleetmod.DEFAULT_MAX_RESUMES,
