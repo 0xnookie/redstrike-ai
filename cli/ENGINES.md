@@ -102,6 +102,75 @@ and never kills the others; the global budget is **partitioned** across shards u
 counter); the shared ledgers (`coverage.py` / `surface.py` / `dedup.py`) are concurrency-safe via a
 cross-process file lock + atomic rename; and every shard's attempts are aggregated into the run diagnostics.
 
+## Multi-provider (Shape A) — same engine, a different model/vendor via env
+
+This is a **different axis** from the engine-adapter work above. The adapters swap the whole agent loop
+(`claude` → Codex / Agent SDK). **Shape A keeps the one `ClaudeCodeEngine`** — and therefore the scope
+gate (defense **layer 2**) and the OS sandbox wiring — and simply points that same `claude` binary at a
+provider other than Anthropic by setting environment variables. No proxy, no new engine, no change to the
+spawn code: the launcher already lets `os.environ` flow into the `claude` child, so the provider is chosen
+entirely in env.
+
+Three providers are modelled, all in the same `engine_group = "anthropic"` (they speak the native
+Anthropic **Messages** API):
+
+| provider | kind | base_url (ROOT) | auth var | default model |
+|---|---|---|---|---|
+| `anthropic` | native · trust anchor | *(default endpoint — set nothing)* | `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN`) | `claude-opus-5-5` |
+| `openrouter` | third-party gateway (can be cross-vendor) | `https://openrouter.ai/api` | `ANTHROPIC_AUTH_TOKEN` | `anthropic/claude-opus-5-5` |
+| `deepseek` | third-party single-vendor | `https://api.deepseek.com/anthropic` | `ANTHROPIC_AUTH_TOKEN` | `deepseek-chat` |
+
+A selection expands into `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL` + the tier pins
+(`ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`), the auth token, and
+`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. The **native default resolves to NO env mutation at all** —
+`redstrike run` with no provider selection is byte-identical to running `claude` directly.
+
+### The three gotchas (why a careless setup 404s / 400s / double-bills)
+
+1. **ROOT base_url, not `/v1`.** Claude Code appends `/v1/messages` itself. A base_url ending in `/v1`
+   becomes `/v1/v1/messages` → **404**. Always give the provider's ROOT (e.g. `…/api`, `…/anthropic`),
+   never the `…/v1` endpoint. `doctor` and the preflight surface this shape check.
+2. **`ANTHROPIC_API_KEY` must be empty** when using a third-party `ANTHROPIC_AUTH_TOKEN`: if both are set
+   the API key wins and the run silently goes back to (and bills) native Anthropic. Selecting a
+   third-party provider therefore *clears* `ANTHROPIC_API_KEY` to `""`.
+3. **Real slugs vs. auto-map.** A gateway needs the provider's real model slug (e.g.
+   `anthropic/claude-opus-5-5`), not a bare alias like `opus`/`sonnet` — OpenRouter 400s a bare alias,
+   and DeepSeek only auto-maps `claude-*` names. So on a third-party run the launcher **does not pass
+   `--model <alias>`**; the resolved `ANTHROPIC_MODEL` env var drives the model instead.
+
+### Profiles (role → provider/slug pins)
+
+- **`max-trust`** *(default, live-safe)* — native Anthropic end-to-end: the trust anchor. Opus executor,
+  Sonnet reviewers, Haiku recon (today's tiering). Resolves to no env mutation.
+- **`balanced`** *(lab-only until attested)* — via OpenRouter: a DeepSeek executor/recon with Claude
+  reviewers → **cross-vendor** verification. Whether subagent tier-pins route under a gateway is an
+  empirical UNKNOWN to confirm at onboarding.
+- **`cheap`** *(lab-only)* — single-vendor DeepSeek end-to-end. Executor and reviewer share a vendor, so
+  cross-model verification is reduced; the report must carry that caveat.
+
+### The lab-only / unproven gate (the safety line)
+
+A non-native provider/profile is **UNPROVEN** in P1 (there is no attestation producer yet) and is
+therefore **not live-eligible by default**. It runs only behind an explicit opt-in — `--allow-unproven-model`
+on the CLI (or the console's recorded data-egress consent) — mirroring how `get_engine(allow_ungated=…)`
+gates a half-built engine. Pointing `ANTHROPIC_BASE_URL` at a third party means the **whole engagement
+context egresses to that endpoint**, so `redstrike run` prints a one-time data-egress warning plus the
+cross-model-verification caveats before a third-party leg. Keys live in env / the secret store only, never
+in argv, logs, findings, or the report.
+
+### CLI surface
+
+- `redstrike models` — list providers + profiles + the active selection + masked key status
+  (`redstrike models providers` / `… profiles` sub-list).
+- `redstrike models use <profile|provider> [--model SLUG]` — persist a selection to
+  `~/.redstrike/config.json` and print the resolved env plan + safety posture + routing caveats. Runs nothing.
+- `redstrike models key <provider> [--clear]` — store (hidden `getpass`) / clear the provider api key in the
+  secret store. Never echoed.
+- `redstrike config get|set|path` — thin accessor over `~/.redstrike/config.json` (`profile`/`provider`/`model`).
+- `redstrike run … [--provider P] [--profile PR] [--model SLUG] [--allow-unproven-model]` — resolve + apply
+  the provider env, gate eligibility, then launch. `doctor` shows the resolved provider block + base_url
+  shape + masked key + safety posture.
+
 ## Wiring (done)
 
 1. `redstrike --engine <id> …` (global flag; default `$REDSTRIKE_ENGINE` or `claude-code`) selects

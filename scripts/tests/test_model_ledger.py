@@ -50,6 +50,40 @@ class ModelFamily(unittest.TestCase):
         self.assertNotEqual(ml.model_family("opus"), ml.model_family("sonnet"))
 
 
+class VendorOf(unittest.TestCase):
+    """The LOCKED vendor taxonomy (spec §2.1) — NARROWER than model_family: the default opus executor and
+    sonnet reviewer are DIFFERENT families but the SAME vendor 'anthropic', so every new vendor rule
+    no-ops on the all-Claude default."""
+
+    def test_anchor_vendor_constant(self):
+        self.assertEqual(ml.ANCHOR_VENDOR, "anthropic")
+
+    def test_anthropic_from_claude_and_family_tokens(self):
+        for s in ("claude-opus-5-5", "opus", "sonnet", "haiku", "Opus 4.8",
+                  "claude-3-5-haiku-20241022", "anthropic/claude-sonnet-5-5",
+                  "us.anthropic.claude-opus-4"):
+            self.assertEqual(ml.vendor_of(s), "anthropic", s)
+
+    def test_deepseek(self):
+        self.assertEqual(ml.vendor_of("deepseek/deepseek-chat"), "deepseek")
+        self.assertEqual(ml.vendor_of("deepseek-reasoner"), "deepseek")
+        self.assertEqual(ml.vendor_of("deepseek-chat"), "deepseek")
+
+    def test_slug_prefix(self):
+        self.assertEqual(ml.vendor_of("openai/gpt-4o"), "openai")
+        self.assertEqual(ml.vendor_of("meta-llama/llama-3-70b"), "meta-llama")
+
+    def test_unknown_and_empty(self):
+        self.assertEqual(ml.vendor_of("mistral-large"), "unknown")   # no slug, not anchor/deepseek
+        self.assertEqual(ml.vendor_of(""), "")
+        self.assertEqual(ml.vendor_of(None), "")
+
+    def test_vendor_is_narrower_than_family(self):
+        # opus and sonnet are DIFFERENT families but the SAME vendor
+        self.assertNotEqual(ml.model_family("opus"), ml.model_family("sonnet"))
+        self.assertEqual(ml.vendor_of("opus"), ml.vendor_of("sonnet"))
+
+
 class RecordRead(unittest.TestCase):
     def test_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
@@ -57,6 +91,7 @@ class RecordRead(unittest.TestCase):
             e = ml.record(eng, "executor", "xss", "claude-opus-4-8", agent_id="xss-reflected")
             self.assertEqual(e["role"], "executor")
             self.assertEqual(e["model_family"], "opus")
+            self.assertEqual(e["vendor"], "anthropic")        # additive vendor field (spec §2.2)
             self.assertEqual(e["agent_id"], "xss-reflected")
             led = ml.read(eng)
             self.assertEqual(led["version"], ml.SCHEMA_VERSION)
@@ -149,6 +184,96 @@ class Diversity(unittest.TestCase):
             self.assertIn("cannot be measured", a["reason"])
 
 
+class VendorDiversity(unittest.TestCase):
+    """The ADDITIVE vendor axis (spec §2.1/§3): distinguishes cross-FAMILY-same-vendor (opus vs sonnet ->
+    NOT cross-vendor) from cross-VENDOR (anthropic vs deepseek). The all-Claude default MUST report
+    cross_vendor_available=False with an honest 'by design' reason, while the family-based guarantee is
+    unchanged."""
+
+    def test_default_all_anthropic_is_not_cross_vendor(self):
+        """THE INVARIANT: opus executor + sonnet reviewer + sonnet adversary = family-diverse but one
+        vendor 'anthropic' -> cross_vendor_available False, by design (NOT a defect)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "executor", "xss", "opus")
+            ml.record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify")
+            ml.record(eng, "exhaustion-adversary", None, "sonnet")
+            # the family axis still sees the designed diversity (unchanged behaviour)
+            self.assertTrue(ml.diversity_assessment(eng)["cross_model_available"])
+            self.assertTrue(ml.reviewer_cross_model(eng)["reviewer_diverse"])
+            # the vendor axis sees ONE vendor -> no cross-vendor, by design
+            va = ml.vendor_diversity_assessment(eng)
+            self.assertFalse(va["cross_vendor_available"])
+            self.assertEqual(va["executor_vendors"], ["anthropic"])
+            self.assertEqual(va["reviewer_vendors"], ["anthropic"])
+            self.assertEqual(va["adversary_vendor"], "anthropic")
+            self.assertIn("by design", va["reason"].lower())
+
+    def test_cross_vendor_true_via_reviewer(self):
+        """A non-anchor (deepseek) executor verified by the anchor (anthropic) reviewer IS cross-vendor."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "executor", "xss", "deepseek/deepseek-chat")
+            ml.record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify")
+            va = ml.vendor_diversity_assessment(eng)
+            self.assertTrue(va["cross_vendor_available"])
+            self.assertEqual(va["executor_vendors"], ["deepseek"])
+            self.assertEqual(va["reviewer_vendors"], ["anthropic"])
+
+    def test_cross_vendor_true_via_adversary(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "executor", "xss", "deepseek-chat")
+            ml.record(eng, "exhaustion-adversary", None, "opus")   # anchor adversary over deepseek exec
+            va = ml.vendor_diversity_assessment(eng)
+            self.assertTrue(va["cross_vendor_available"])
+            self.assertEqual(va["adversary_vendor"], "anthropic")
+
+    def test_non_anchor_same_vendor_collapse_is_not_cross_vendor(self):
+        """A deepseek executor verified by a deepseek reviewer is same-vendor -> NOT cross-vendor (and the
+        reason is NOT the 'by design' anchor message)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "executor", "xss", "deepseek/deepseek-chat")
+            ml.record(eng, "reviewer", "xss", "deepseek-reasoner", agent_id="xss-reflected-verify")
+            va = ml.vendor_diversity_assessment(eng)
+            self.assertFalse(va["cross_vendor_available"])
+            self.assertEqual(va["executor_vendors"], ["deepseek"])
+            self.assertNotIn("by design", va["reason"].lower())
+            self.assertIn("not achieved", va["reason"].lower())
+
+    def test_unmeasurable_without_executors(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "reviewer", "xss", "sonnet")   # no executor recorded
+            va = ml.vendor_diversity_assessment(eng)
+            self.assertFalse(va["cross_vendor_available"])
+            self.assertEqual(va["executor_vendors"], [])
+            self.assertIn("cannot be measured", va["reason"])
+
+    def test_missing_ledger_never_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            va = ml.vendor_diversity_assessment(pathlib.Path(d))   # empty/missing ledger
+            self.assertFalse(va["cross_vendor_available"])
+            self.assertEqual(va["executor_vendors"], [])
+
+    def test_back_compat_derives_vendor_on_read(self):
+        """An older record WITHOUT a stored `vendor` field derives it from `model` on read (same verdict)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "executor", "xss", "deepseek/deepseek-chat")
+            ml.record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify")
+            led = ml.read(eng)
+            for e in led["entries"]:
+                e.pop("vendor", None)   # simulate a pre-vendor ledger on disk
+            ml.atomic_write(ml._ledger_path(eng), json.dumps(led, indent=2) + "\n")
+            # confirm the field is actually gone on disk
+            self.assertTrue(all("vendor" not in e for e in ml.read(eng)["entries"]))
+            va = ml.vendor_diversity_assessment(eng)
+            self.assertTrue(va["cross_vendor_available"])   # derived from model, same result
+            self.assertEqual(va["executor_vendors"], ["deepseek"])
+
+
 class RecordSafe(unittest.TestCase):
     """The non-raising dispatch-path wrapper (Keystone A): it must NEVER raise and must SKIP an
     unknown/falsy model rather than fabricate a meaningless entry."""
@@ -213,6 +338,16 @@ class Schema(unittest.TestCase):
             ml.record(eng, "executor", "xss", "opus", agent_id="xss-reflected")
             ml.record(eng, "exhaustion-adversary", None, "sonnet")
             led = ml.read(eng)
+            ok, note = vc._validate_against_schema(led, SCHEMA_REL)
+            self.assertTrue(ok, note)
+
+    def test_vendor_field_validates(self):
+        """The additive `vendor` field (spec §2.2) is an allowed optional property in the schema."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            ml.record(eng, "executor", "xss", "deepseek/deepseek-chat")  # stores vendor='deepseek'
+            led = ml.read(eng)
+            self.assertEqual(led["entries"][0]["vendor"], "deepseek")
             ok, note = vc._validate_against_schema(led, SCHEMA_REL)
             self.assertTrue(ok, note)
 

@@ -91,8 +91,11 @@ export default function ConnectionsPage() {
 
           <p className="mt-4 text-[12px] leading-relaxed text-muted">
             Click <strong className="text-fg">Log in</strong> to connect through the provider’s own browser flow, or{" "}
-            <strong className="text-fg">Use a key</strong> to paste one. Claude is the live engine today; Codex, Gemini
-            and Grok can be stored but aren’t live engines yet.
+            <strong className="text-fg">Use a key</strong> to paste one. Claude is the live-safe engine. OpenRouter and
+            DeepSeek run the <strong className="text-fg">same engine pointed at a different model</strong> via an API key
+            (Shape A) — they are <strong className="text-fg">lab-only / unproven</strong> by default and require an explicit
+            data-egress consent at connect, since the whole engagement context is sent to that endpoint. Codex, Gemini and
+            Grok can be stored but aren’t live engines yet.
           </p>
         </>
       )}

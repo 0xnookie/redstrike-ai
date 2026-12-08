@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   KeyRound, PlugZap, Unplug, Loader2, CheckCircle2, LogIn, ExternalLink, X,
-  ShieldCheck, Terminal, AlertTriangle,
+  ShieldCheck, Terminal, AlertTriangle, FlaskConical, Globe,
 } from "lucide-react";
 import { useControl } from "./ControlProvider";
 import type { ProviderAuth, SetAuthBody, LoginStatus } from "@/lib/control";
+import { getProviderModels } from "@/lib/control";
 import { Select } from "@/components/ui/primitives";
 import { cx } from "@/lib/format";
 import { hexA } from "@/lib/theme";
@@ -35,6 +36,14 @@ const PROVIDER_META: Record<string, ProviderMeta> = {
   grok: {
     vendor: "xAI", mono: "Gk", tint: "#14b8a6",
     blurb: "xAI's Grok models, including the agentic grok-code-fast-1 coding model. Stored for lab use.",
+  },
+  openrouter: {
+    vendor: "Model gateway", mono: "OR", tint: "#7c6cf0",
+    blurb: "Routes the SAME Claude Code engine to OpenRouter models via an API key (Shape A). Lab-only · unproven — sends the engagement context to the gateway.",
+  },
+  deepseek: {
+    vendor: "DeepSeek", mono: "DS", tint: "#4d6bfe",
+    blurb: "Points the same engine at DeepSeek's Anthropic-compatible endpoint via an API key. Lab-only · unproven — sends the engagement context to DeepSeek.",
   },
 };
 function metaFor(id: string, label: string): ProviderMeta {
@@ -96,22 +105,56 @@ const METHOD_ICON: Record<string, typeof KeyRound> = {
 };
 const CUSTOM = "__custom__";
 
+/* Public gateway ROOT URLs for the Shape-A third-party providers (non-secret; Claude Code appends
+   /v1/messages). Used as a read-only fallback so the card can show the endpoint even before the
+   snapshot reports `base_url`. Must match the locked provider data table. */
+const GATEWAY_BASE_URL: Record<string, string> = {
+  openrouter: "https://openrouter.ai/api",
+  deepseek: "https://api.deepseek.com/anthropic",
+};
+
 function firstUrl(s: string | undefined): string | null {
   const m = s?.match(/https?:\/\/[^\s"']+/);
   return m ? m[0] : null;
 }
 
-/* ---- model dropdown (shown once connected) ---- */
+/* ---- model dropdown (shown once connected) ----
+   For a catalog-backed provider (OpenRouter) the options come from the live catalog the plane
+   fetches server-side (GET /api/auth/<id>/models); it degrades to the provider's seed list on any
+   error, and the Custom… escape hatch always stays. Non-catalog providers behave exactly as before. */
 function ModelSelect({ id, p }: { id: string; p: ProviderAuth }) {
-  const { setModel } = useControl();
+  const { setModel, token } = useControl();
+  const [catalog, setCatalog] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    const backed = id === "openrouter" || !!p.catalog_url;
+    if (!backed || !token) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const m = await getProviderModels(token, id);
+        if (alive && m.length) setCatalog(m);
+      } catch {
+        /* degrade to the seed list */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [id, p.catalog_url, token]);
+
+  const options = catalog ?? p.models;
   const current = p.model ?? "";
-  const known = current && p.models.includes(current);
-  const [sel, setSel] = useState(known ? current : current ? CUSTOM : p.models[0] ?? "");
+  const known = current && options.includes(current);
+  const [sel, setSel] = useState(known ? current : current ? CUSTOM : options[0] ?? "");
   const [custom, setCustom] = useState(known ? "" : current);
 
   const apply = (v: string) => {
     if (v.trim()) void setModel(id, v.trim());
   };
+
+  // keep the selected value present as an option even if the just-loaded catalog omits it
+  const shown = sel && sel !== CUSTOM && !options.includes(sel) ? [sel, ...options] : options;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -125,7 +168,7 @@ function ModelSelect({ id, p }: { id: string; p: ProviderAuth }) {
         }}
         className="h-8 bg-card pr-7 text-xs"
       >
-        {p.models.map((m) => (
+        {shown.map((m) => (
           <option key={m} value={m}>
             {m}
           </option>
@@ -294,11 +337,21 @@ function KeyForm({ id, p, onDone }: { id: string; p: ProviderAuth; onDone: () =>
   const [method, setMethod] = useState(p.methods[0]);
   const [value, setValue] = useState("");
   const [working, setWorking] = useState(false);
+  const thirdParty = !!p.third_party;
+  const [consent, setConsent] = useState(false);
+
+  // A third-party (OpenRouter/DeepSeek) connect is gated on explicit data-egress consent.
+  const canSubmit = !!value.trim() && (!thirdParty || consent);
 
   const submit = async () => {
     if (!value.trim()) return;
+    if (thirdParty && !consent) return; // Connect stays disabled until consent is checked
     setWorking(true);
-    const body: SetAuthBody = { method, value: value.trim() };
+    // third-party activation REQUIRES consent:true (the plane refuses otherwise). Native connects
+    // never send it, so the default path is byte-identical.
+    const body: SetAuthBody = thirdParty
+      ? { method, value: value.trim(), consent: true }
+      : { method, value: value.trim() };
     const ok = await setProviderAuth(id, body);
     setWorking(false);
     if (ok) {
@@ -309,6 +362,34 @@ function KeyForm({ id, p, onDone }: { id: string; p: ProviderAuth; onDone: () =>
 
   return (
     <div className="mt-3 flex flex-col gap-2">
+      {thirdParty && (
+        <div className="flex flex-col gap-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3 text-[12px] leading-relaxed text-amber-400/90">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300">
+              <FlaskConical size={11} /> lab-only · unproven model
+            </span>
+            <span className="text-amber-400/80">same engine, different model — not live-eligible by default</span>
+          </div>
+          <p>
+            Connecting points the engine’s base URL at <strong className="text-amber-300">{p.label}</strong>, so the{" "}
+            <strong className="text-amber-300">whole engagement context is sent to that endpoint</strong>. Your key is held
+            only in the control-plane process and never written to disk.
+          </p>
+          <p>
+            Cross-model verification may be reduced (a reviewer can share the executor’s vendor) — findings carry that
+            caveat. Use only against authorized lab targets.
+          </p>
+          <label className="mt-0.5 flex cursor-pointer items-start gap-2 text-[12px] text-fg">
+            <input
+              type="checkbox"
+              checked={consent}
+              onChange={(e) => setConsent(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-500"
+            />
+            <span>I authorize sending engagement data to this third-party endpoint (lab / authorized-testing use only).</span>
+          </label>
+        </div>
+      )}
       {p.methods.length > 1 && (
         <div className="flex gap-1">
           {p.methods.map((m) => (
@@ -340,10 +421,11 @@ function KeyForm({ id, p, onDone }: { id: string; p: ProviderAuth; onDone: () =>
         </div>
         <button
           onClick={() => void submit()}
-          disabled={working || !value.trim()}
+          disabled={working || !canSubmit}
+          title={thirdParty && !consent ? "Confirm the data-egress consent to connect" : undefined}
           className={cx(
             "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-brand px-4 text-sm font-medium text-brand-fg transition hover:brightness-110",
-            (working || !value.trim()) && "cursor-not-allowed opacity-60",
+            (working || !canSubmit) && "cursor-not-allowed opacity-60",
           )}
         >
           {working ? <Loader2 size={14} className="animate-spin" /> : <PlugZap size={14} />} Connect
@@ -359,6 +441,8 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
   const [mode, setMode] = useState<"none" | "login" | "key">("none");
   const [working, setWorking] = useState(false);
   const meta = metaFor(id, p.label);
+  const thirdParty = !!p.third_party;
+  const baseUrl = p.base_url ?? GATEWAY_BASE_URL[id];
 
   // "needs attention" == connected through a CLI login we don't own (can't disconnect here)
   const attention = p.connected && !p.can_disconnect;
@@ -409,6 +493,16 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
       {/* description */}
       <p className="line-clamp-2 min-h-[40px] text-[13px] leading-relaxed text-muted">{meta.blurb}</p>
 
+      {/* third-party gateway endpoint (read-only; ROOT url — Claude Code appends /v1/messages) */}
+      {thirdParty && baseUrl && (
+        <div className="flex items-center gap-1.5 rounded-lg border border-line bg-card2/50 px-2.5 py-1.5 text-[11px] text-muted">
+          <Globe size={12} className="shrink-0" />
+          <span className="min-w-0 truncate">
+            gateway <code className="text-fg">{baseUrl}</code>
+          </span>
+        </div>
+      )}
+
       {/* connected → the credential facts, dashboard-style stat tiles */}
       {p.connected && (
         <div className="grid grid-cols-3 gap-2">
@@ -450,10 +544,11 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
           <span
             className={cx(
               "rounded-md px-1.5 py-0.5 text-[10.5px] font-medium",
-              p.live ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400",
+              // a third-party model is runnable but UNPROVEN ⇒ honestly amber, never "live engine"
+              p.live && !thirdParty ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400",
             )}
           >
-            {p.live ? "live engine" : "lab only"}
+            {thirdParty ? "lab-only · unproven" : p.live ? "live engine" : "lab only"}
           </span>
         </div>
 

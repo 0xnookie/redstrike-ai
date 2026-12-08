@@ -103,10 +103,17 @@ export interface ProviderAuth {
   masked: string | null;  // last-4 hint — never the secret
   source: string | null;  // "ui" (set here) | "env" (present at startup)
   model?: string;         // providers with a model var
-  models: string[];       // dropdown options
+  models: string[];       // dropdown options (seed list; catalog-backed providers fetch /models)
   can_login: boolean;     // a click-to-login flow exists
   can_disconnect: boolean;// console-held cred (env/key) — false for a CLI login detected on disk
   login_running: boolean; // a login flow is in progress
+  // ---- Shape-A multi-provider (OpenRouter / DeepSeek: the SAME Claude Code engine pointed at a
+  // different model via ANTHROPIC_BASE_URL). All optional, so the existing providers
+  // (claude/codex/gemini/grok) render byte-identically without them. ----
+  third_party?: boolean;      // non-native (OpenRouter/DeepSeek): unproven ⇒ lab-only, egress consent required
+  base_url?: string | null;   // gateway ROOT url (host only, never a key) — shown read-only
+  cross_model?: boolean;      // whether cross-model verification is preserved (drives the honesty note)
+  catalog_url?: string | null;// present ⇒ the model list is catalog-backed (fetch /models for live options)
 }
 export interface LoginStatus {
   ok: boolean;
@@ -118,12 +125,18 @@ export interface LoginStatus {
 export interface AuthSnapshot {
   providers: Record<string, ProviderAuth>;
   engine: string;
+  // which anthropic-group provider the launched engine is pointed at ("claude" default). A
+  // third-party target ⇒ its provider entry carries third_party:true (lab-only / unproven).
+  engine_target?: string;
 }
 export interface SetAuthBody {
   method?: string;
   value?: string;
   model?: string;
   action?: "disconnect";
+  // REQUIRED by the plane to activate a THIRD-PARTY provider (recorded data-egress consent = the
+  // console's explicit opt-in; mirrors the CLI's --allow-unproven-model). Native connects omit it.
+  consent?: boolean;
 }
 
 export type ControlErrorKind =
@@ -302,6 +315,16 @@ export const disconnectProvider = (token: string, provider: string) =>
 
 export const setModel = (token: string, provider: string, model: string) =>
   request<AuthSnapshot>(`/api/auth/${encodeURIComponent(provider)}`, token, { method: "POST", body: JSON.stringify({ action: "set_model", model }) });
+
+// Model catalog for a provider's dropdown. For a catalog-backed provider (OpenRouter) the plane
+// fetches the live catalog server-side (short-TTL cached) and degrades to the seed list on any
+// failure; other providers just return their seed list. Accepts a bare array or {models:[...]}.
+export async function getProviderModels(token: string, provider: string): Promise<string[]> {
+  const d = await request<any>(`/api/auth/${encodeURIComponent(provider)}/models`, token);
+  if (Array.isArray(d)) return d as string[];
+  if (d && Array.isArray(d.models)) return d.models as string[];
+  return [];
+}
 
 // click-to-login: start the provider CLI's own browser/OAuth flow, then poll for completion
 export const startLogin = (token: string, provider: string) =>

@@ -395,6 +395,23 @@ def _load_model_ledger():
     return mod
 
 
+def _load_attest():
+    """Path-load scripts/attest.py (the attestation instrument; mirrors _load_benchmark/_load_model_ledger).
+    Returns the module, or None when it is absent (the instrument is not built yet) or fails to import --
+    so the continuous-re-attestation close hook stays a clean no-op rather than ever breaking the close."""
+    import importlib.util as _ilu
+    p = Path(__file__).resolve().parent / "attest.py"
+    if not p.is_file():
+        return None
+    try:
+        spec = _ilu.spec_from_file_location("rs_close_attest", str(p))
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def record_review_models(eng: Path) -> list:
     """A3 (manual/benchmark close path): record the reviewer / exhaustion-adversary / secondary-review model
     FAMILIES used, inferred from each producing agent's `model:` frontmatter PIN — the SAME deterministic,
@@ -464,6 +481,100 @@ def score_time_series(eng: Path, target: str, *, tolerance: float = 0.0) -> dict
     return out
 
 
+# --- close-time CONTINUOUS RE-ATTESTATION hook (P4): refresh drifted model attestations + auto-demote --- #
+# A model attestation (benchmark/model_profiles.json) is pinned to the redstrike_sha it was MEASURED at:
+# providers.live_eligible grants "live" ONLY for a status=="pass" record whose redstrike_sha == the CURRENT
+# sha (a stale-sha attestation is already treated as not-live). So when the framework moves on (a new
+# commit), every attestation DRIFTS and its subject model silently falls back to gated. This hook, OPT-IN
+# behind close.py's --reattest flag, closes that loop for a BENCHMARKED engagement: it path-loads
+# scripts/attest.py, reads the attestations, and for each one whose redstrike_sha != the current sha it
+# marks it re-attestation-due and -- when a re-score of THIS engagement is available for that model --
+# re-attests via attest.attest(). A regression (a role bar now fails on the fresh score) calls
+# attest.demote() so the model is explicitly flipped status->fail and providers.live_eligible auto-demotes
+# it from live. Structured EXACTLY like score_time_series: best-effort and never fatal. A missing attest.py
+# (the instrument not built), a missing/empty model_profiles.json, or no benchmark target is a clean no-op
+# with an honest printed line -- never an exception that breaks the close. It runs ONLY under --reattest,
+# so the default close path never reaches it and its behavior is byte-unchanged.
+
+def reattest_on_drift(eng: Path, target: str, *, attest=None) -> dict | None:
+    """Re-attest drifted model attestations at close and auto-demote regressions (P4). `attest` is the
+    attestation module; default None path-loads scripts/attest.py (tests inject a fake to stay independent
+    of P2's module). Returns a summary dict {current_sha, drifted[], reattested[], demoted[], stale[]} or
+    None when the step is skipped (no target / no instrument / no attestations). Never raises."""
+    if not target:
+        print("[close] re-attestation skipped: no benchmark target (not a benchmarked run) -- no-op")
+        return None
+    if attest is None:
+        attest = _load_attest()
+    if attest is None:
+        print("[close] re-attestation skipped: attest.py unavailable (attestation instrument not built) "
+              "-- no-op")
+        return None
+    try:
+        profiles = attest.load_profiles()
+    except Exception as e:  # pragma: no cover - defensive; load_profiles is contracted fail-safe
+        print(f"[close] re-attestation skipped: could not read model_profiles.json "
+              f"({type(e).__name__}) -- no-op", file=sys.stderr)
+        return None
+    attestations = (profiles or {}).get("attestations") or [] if isinstance(profiles, dict) else []
+    if not attestations:
+        print("[close] re-attestation: no attestations recorded (benchmark/model_profiles.json "
+              "absent/empty) -- no-op")
+        return None
+    try:
+        cur = str(attest.current_sha())
+    except Exception:
+        cur = ""
+    if not cur:
+        print("[close] re-attestation skipped: could not resolve the current redstrike sha -- no-op",
+              file=sys.stderr)
+        return None
+    summary = {"current_sha": cur, "drifted": [], "reattested": [], "demoted": [], "stale": []}
+    for a in attestations:
+        if not isinstance(a, dict):
+            continue
+        if str(a.get("redstrike_sha")) == cur:
+            continue  # current-sha attestation -> not drifted, leave it alone
+        model, provider, role = a.get("model"), a.get("provider"), a.get("role")
+        key = {"model": model, "provider": provider, "role": role, "was_sha": a.get("redstrike_sha")}
+        summary["drifted"].append(key)
+        # A drifted attestation is ALREADY not live (providers requires sha==current). Try to REFRESH it by
+        # re-scoring THIS engagement for that model; attest.attest raises / returns non-dict when no valid
+        # re-score exists for this engagement+model, in which case it stays stale / re-attestation-due.
+        try:
+            record = attest.attest(model, provider, role, eng, target)
+        except Exception:
+            record = None
+        if not isinstance(record, dict):
+            summary["stale"].append(key)
+            continue
+        try:
+            attest.write_attestation(record)  # upsert the fresh (current-sha) attestation
+        except Exception:  # pragma: no cover - defensive; write_attestation is contracted atomic/fail-safe
+            pass
+        status = record.get("status")
+        summary["reattested"].append({**key, "new_status": status})
+        if status != "pass":
+            # Regression: a role bar now fails on the fresh score -> demote so live_eligible drops it.
+            reason = (f"close-time re-attestation regression at sha {cur}: a {role} bar failed on re-score "
+                      f"of engagement {eng.name} against benchmark target '{target}'")
+            try:
+                if attest.demote(model, provider, role, reason):
+                    summary["demoted"].append(key)
+            except Exception:  # pragma: no cover - defensive; demote is contracted fail-safe
+                pass
+    nd, nr, ndm, ns = (len(summary["drifted"]), len(summary["reattested"]),
+                       len(summary["demoted"]), len(summary["stale"]))
+    if nd == 0:
+        print(f"[close] re-attestation: all {len(attestations)} attestation(s) current at sha {cur} -- "
+              "nothing drifted, no-op")
+    else:
+        print(f"[close] re-attestation: {nd} attestation(s) DRIFTED from current sha {cur} -- "
+              f"{nr} re-attested, {ndm} DEMOTED (regression -> status fail, auto-dropped from live), "
+              f"{ns} left re-attestation-due (no re-score of this engagement for that model).")
+    return summary
+
+
 def close(eng: Path, *, session: str = "") -> dict:
     """Record one honest run outcome for `eng` into runtime/diagnostics.json runs[], and return the record.
     Prefers the engine's diagnostics.assemble()/write() (its transport + empty-vs-clean classification), then
@@ -525,6 +636,12 @@ def main(argv=None) -> int:
                          "file if present, else no scoring)")
     ap.add_argument("--benchmark-tolerance", dest="benchmark_tolerance", type=float, default=0.0,
                     help="allowed recall/precision drop vs baseline before the series row flags a regression")
+    ap.add_argument("--reattest", action="store_true",
+                    help="OPT-IN continuous re-attestation: at close, re-score any model attestation in "
+                         "benchmark/model_profiles.json whose redstrike_sha has DRIFTED from the current sha "
+                         "against this benchmarked engagement, and auto-demote a regression (a role bar now "
+                         "fails). Default OFF -> default close behavior is unchanged. A no-op without "
+                         "scripts/attest.py, a model_profiles.json, or a resolvable benchmark target.")
     args = ap.parse_args(argv)
     eng = Path(args.engagement)
     if not eng.is_dir():
@@ -577,6 +694,14 @@ def main(argv=None) -> int:
     bench_target = resolve_benchmark_target(eng, getattr(args, "benchmark_target", "") or "")
     if bench_target:
         score_time_series(eng, bench_target, tolerance=getattr(args, "benchmark_tolerance", 0.0) or 0.0)
+
+    # Close-time CONTINUOUS RE-ATTESTATION hook (P4): OPT-IN behind --reattest (default OFF). Refresh model
+    # attestations whose redstrike_sha has drifted from the current sha by re-scoring this benchmarked
+    # engagement, and auto-demote a regression so providers.live_eligible drops the model from live.
+    # Best-effort (never fatal) and guarded by the flag, so the DEFAULT close path never reaches it and its
+    # behavior is byte-unchanged. Runs beside the measurement hook (after scoring, before the Option A gate).
+    if getattr(args, "reattest", False):
+        reattest_on_drift(eng, bench_target)
 
     # Option A: FAIL the close when a report-bound inline-accepted finding lacks its authoritative, id-keyed
     # verdict file — the diagnostics record above is still written (honest), but the close does not SUCCEED

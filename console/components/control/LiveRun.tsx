@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Radio, Rocket, Square, Loader2, Compass, Send } from "lucide-react";
+import { Radio, Rocket, Square, Loader2, Compass, Send, Cpu, ShieldCheck, FlaskConical } from "lucide-react";
 import { useControl } from "./ControlProvider";
 import { ApprovalsPanel } from "./ApprovalsPanel";
 import { RunStream } from "./RunStream";
 import { Card, Select } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/Toast";
+import { cx } from "@/lib/format";
 import type { SteerKind } from "@/lib/control";
 
 /**
@@ -47,6 +48,7 @@ export function LiveRun({ engagementId, onLaunch }: { engagementId: string; onLa
 
   return (
     <div className="space-y-3">
+      <EngineBadge />
       <div className="flex items-center gap-2">
         {running ? (
           <>
@@ -77,6 +79,52 @@ export function LiveRun({ engagementId, onLaunch }: { engagementId: string; onLa
       {(running || pending.length > 0) && <ApprovalsPanel />}
       {running && <SteerComposer />}
       <RunStream />
+    </div>
+  );
+}
+
+/**
+ * Which engine the launched runs will use, with an honest safety badge: Claude is live-safe (the
+ * trust anchor), while a Shape-A third-party model (OpenRouter / DeepSeek pointed at via
+ * ANTHROPIC_BASE_URL) is lab-only / unproven. Derived purely from the /api/auth snapshot's
+ * engine_target + that provider's third_party flag — renders nothing until the snapshot loads, so
+ * the default view is unchanged when no third-party provider is active.
+ */
+function EngineBadge() {
+  const { auth } = useControl();
+  if (!auth) return null;
+  const target = auth.engine_target ?? "claude";
+  const p = auth.providers?.[target];
+  const thirdParty = !!p?.third_party;
+  const name = p?.label ?? target;
+  const model = p?.model;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-card2/60 px-3 py-2 text-[11px]">
+      <span className="inline-flex items-center gap-1.5 text-muted">
+        <Cpu size={12} /> engine
+      </span>
+      <code className="text-fg">
+        {name}
+        {model ? ` · ${model}` : ""}
+      </code>
+      <span
+        className={cx(
+          "ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium",
+          thirdParty
+            ? "border border-amber-500/30 bg-amber-500/10 text-amber-400"
+            : "border border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
+        )}
+      >
+        {thirdParty ? (
+          <>
+            <FlaskConical size={11} /> lab-only (unproven)
+          </>
+        ) : (
+          <>
+            <ShieldCheck size={11} /> live-safe (Claude)
+          </>
+        )}
+      </span>
     </div>
   );
 }

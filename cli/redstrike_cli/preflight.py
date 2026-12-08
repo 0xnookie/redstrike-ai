@@ -66,6 +66,14 @@ def version_ok(v: tuple[int, int, int] | None, minimum=MIN_CLAUDE_VERSION) -> bo
 
 def claude_auth(claude_bin: str) -> tuple[bool | None, str]:
     """Best-effort: `claude auth status` exit 0 == logged in. Unknown on older builds."""
+    # Shape A (multi-provider): when the engine is pointed at a THIRD-PARTY Anthropic-compatible
+    # endpoint (a custom ANTHROPIC_BASE_URL) with ANTHROPIC_AUTH_TOKEN, `claude auth status` checks
+    # NATIVE Anthropic auth and would wrongly report "not logged in" — which can BLOCK an otherwise
+    # correct Shape-A run. The gateway token IS the auth here (it cannot be validated via native auth
+    # status), so recognize it up front, before interpreting the status probe.
+    _base = os.environ.get("ANTHROPIC_BASE_URL")
+    if _base and os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return True, f"ANTHROPIC_AUTH_TOKEN set via custom ANTHROPIC_BASE_URL ({_base})"
     rc, out, err = _run([claude_bin, "auth", "status"], timeout=25)
     s = (out or err or "").strip()
     # Recent builds emit JSON (loggedIn / authMethod), on both exit 0 and nonzero.
@@ -85,9 +93,28 @@ def claude_auth(claude_bin: str) -> tuple[bool | None, str]:
         return None, "could not determine (auth status unavailable)"
     if os.environ.get("ANTHROPIC_API_KEY"):
         return True, "ANTHROPIC_API_KEY set (will be billed to the key)"
+    if os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        # Shape-A gateway token without a custom base_url (the common case is handled above).
+        return True, "ANTHROPIC_AUTH_TOKEN set"
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         return True, "CLAUDE_CODE_OAUTH_TOKEN set"
     return False, (s.splitlines()[0] if s else "not logged in — run `claude auth login`")
+
+
+def _base_url_shape(url: str) -> tuple[bool, str]:
+    """Is an active third-party engine base_url the right SHAPE? Delegates to
+    providers.base_url_shape_ok, import-guarded so preflight stays import-safe even when the
+    providers module is absent or half-built (A1 builds it concurrently). Falls back to a local
+    check for the classic gotcha: Claude Code appends ``/v1/messages`` itself, so a base ending in
+    ``/v1`` 404s."""
+    try:
+        from .providers import base_url_shape_ok  # local import avoids an import cycle
+        return base_url_shape_ok(url)
+    except Exception:
+        u = (url or "").rstrip("/")
+        if u.endswith("/v1"):
+            return False, "base ends in /v1 — Claude Code appends /v1/messages (drop the trailing /v1)"
+        return True, "base_url shape ok (ROOT endpoint)"
 
 
 def is_windows() -> bool:
@@ -206,6 +233,19 @@ def gather(repo_root: Path) -> list[Check]:
     checks.append(
         Check("ok", "node", node) if node else Check("warn", "node", "absent (subagents/Playwright/MCP use Node)")
     )
+
+    # Shape-A multi-provider: when the engine is pointed at a THIRD-PARTY Anthropic-compatible endpoint,
+    # surface the active base_url + whether its shape is valid (a base ending in /v1 is the classic 404
+    # gotcha — Claude Code appends /v1/messages itself) + whether the gateway auth token is present.
+    # Native (no custom base_url) adds NO line, so default `doctor` output is unchanged.
+    base_url = os.environ.get("ANTHROPIC_BASE_URL")
+    if base_url:
+        shape_ok, why = _base_url_shape(base_url)
+        token = "auth token set" if os.environ.get("ANTHROPIC_AUTH_TOKEN") else \
+            "auth token MISSING (set it: `redstrike models key <provider>`)"
+        has_token = bool(os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+        lvl = "ok" if (shape_ok and has_token) else ("err" if not shape_ok else "warn")
+        checks.append(Check(lvl, "engine base_url", f"{base_url}  ·  {token}  ·  {why}"))
 
     if is_windows():
         checks.append(

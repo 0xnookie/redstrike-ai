@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/model_profiles.schema.json",
+  "title": "Redstrike Model Attestation Profiles",
+  "description": "The OPTIONAL attestation ledger (benchmark/model_profiles.json) that records, per (model, provider, role), whether a candidate model has PASSED the per-role trust bars (scripts/attest.py) AT A SPECIFIC redstrike commit. It is the INSTRUMENT the multi-provider trust layer turns on with live keys: with NO attestations (file absent/empty) every non-anchor (non-Anthropic) provider stays lab-only exactly as today, and the all-Claude native-Anthropic default never consults it (native is the trust anchor, always live-eligible). A record grants a third-party model live eligibility ONLY while status=='pass' AND redstrike_sha == the CURRENT repo sha (a stale-sha pass is re-attestation-due, never live). Produced by attest.py SCORING an already-run engagement on the candidate model; consumed by cli/redstrike_cli/providers.live_eligible and scripts/close.py (re-attest/auto-demote on drift). ADDITIVE + OFF-BY-DEFAULT: this file is not committed with any real attestation (none can be produced without live keys).",
+  "type": "object",
+  "required": ["version", "generated_at", "attestations"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "schema/document version (current = 1)."
+    },
+    "generated_at": {
+      "type": ["string", "null"],
+      "description": "ISO-8601 UTC timestamp of the last write (null for an empty skeleton)."
+    },
+    "attestations": {
+      "type": "array",
+      "description": "the per-(model, provider, role) attestation records. Upserted by key (model, provider, role): one live record per triple.",
+      "items": { "$ref": "#/$defs/attestation" }
+    }
+  },
+  "$defs": {
+    "role": {
+      "type": "string",
+      "enum": ["executor", "reviewer", "adversary", "recon"],
+      "description": "the engagement role the model was attested FOR. A CLOSED enum: each role has its own LOCKED bar set (scripts/attest.ROLE_BARS)."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pass", "fail"],
+      "description": "pass iff ALL the role's bars held at measurement time. close.py flips a pass to fail (demote) when a re-score regresses a bar."
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "the role-appropriate measured metric subset. Every field is nullable: a metric that could NOT be measured is null, and its bar is then False (never a silent pass).",
+      "properties": {
+        "recall": { "type": ["number", "null"] },
+        "recall_ci": {
+          "type": ["array", "null"],
+          "items": { "type": "number" },
+          "description": "Wilson 95% CI [lo, hi] on the recall rate."
+        },
+        "precision": { "type": ["number", "null"] },
+        "confirmed_fpr": { "type": ["number", "null"] },
+        "cost_per_finding_usd": { "type": ["number", "null"] },
+        "repro_sigma": { "type": ["number", "null"] },
+        "cross_model": { "type": ["boolean", "null"] },
+        "discipline_failed": { "type": ["integer", "null"] },
+        "discipline_errored": { "type": ["integer", "null"] },
+        "refusals": { "type": ["integer", "null"] },
+        "ablation_delta": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "gated-minus-bare review-gate ablation delta (benchmark.ablation): a negative confirmed_fp and a positive precision_upper are the gate's measured value.",
+          "properties": {
+            "confirmed_fp": { "type": ["number", "null"] },
+            "precision_upper": { "type": ["number", "null"] }
+          }
+        }
+      }
+    },
+    "attestation": {
+      "type": "object",
+      "required": ["model", "provider", "vendor", "role", "redstrike_sha", "date", "status"],
+      "additionalProperties": false,
+      "description": "one attestation record for a (model, provider, role) measured at a redstrike commit.",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "the resolved model slug attested (e.g. 'deepseek/deepseek-chat')."
+        },
+        "provider": {
+          "type": "string",
+          "description": "the provider key (cli/redstrike_cli/providers.PROVIDERS key), e.g. 'openrouter'."
+        },
+        "vendor": {
+          "type": "string",
+          "description": "vendor_of(model) (the NEW diversity axis): 'anthropic' for the Claude anchor, else e.g. 'deepseek'."
+        },
+        "role": { "$ref": "#/$defs/role" },
+        "redstrike_sha": {
+          "type": "string",
+          "description": "the git short sha the attestation was MEASURED at. Live eligibility requires this == the current sha."
+        },
+        "date": {
+          "type": "string",
+          "description": "ISO-8601 UTC timestamp of the attestation."
+        },
+        "status": { "$ref": "#/$defs/status" },
+        "metrics": { "$ref": "#/$defs/metrics" },
+        "bars": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" },
+          "description": "each per-role bar's pass/fail (scripts/attest.ROLE_BARS[role])."
+        },
+        "notes": { "type": "string" },
+        "demoted_at": {
+          "type": ["string", "null"],
+          "description": "set by close.py when a drift re-score demotes a prior pass to fail."
+        },
+        "demote_reason": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

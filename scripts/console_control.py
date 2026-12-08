@@ -120,12 +120,46 @@ def _rmtree_robust(path: Path) -> None:
 # environment so every `redstrike run` child inherits it — the user never edits a .env file.
 # In-memory only: nothing is written to disk, and it is lost on restart. Reachable only over the
 # loopback, bearer-token-gated /api surface, exactly like every other control endpoint.
+#
+# MULTI-PROVIDER (Shape A): `claude`, `openrouter` and `deepseek` all share ONE engine — the
+# ClaudeCodeEngine that owns the scope gate. A third-party gateway is selected by pointing that
+# engine at the provider's native Anthropic-Messages endpoint via ANTHROPIC_BASE_URL +
+# ANTHROPIC_AUTH_TOKEN + model/tier pins (NO proxy, NO new engine). Exactly ONE anthropic-group
+# provider is active at a time (_ENGINE_TARGET); connecting one clears the others' vars. A
+# third-party gateway ships the whole engagement context off-box, so a connect to it requires an
+# explicit data-egress consent and marks the run "unproven" (lab-only) until attested.
 _PROVIDERS = {
-    "claude": {"label": "Claude", "live": True,
+    "claude": {"label": "Claude", "live": True, "engine_group": "anthropic",
+               "base_url": None, "third_party": False,
                "methods": {"oauth_token": "CLAUDE_CODE_OAUTH_TOKEN", "api_key": "ANTHROPIC_API_KEY"},
                "model_var": "ANTHROPIC_MODEL", "default_model": "claude-opus-5-5",
                "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-8"],
                "login_cmd": ["claude", "setup-token"], "cred_paths": ["~/.claude/.credentials.json"]},
+    # Shape-A gateways: same ClaudeCodeEngine, pointed at the provider via ANTHROPIC_BASE_URL (the
+    # native Anthropic-Messages ROOT — Claude Code appends /v1/messages, so NO trailing /v1). API-key
+    # only (no login flow); the key lands in ANTHROPIC_AUTH_TOKEN (ANTHROPIC_API_KEY is emptied, since
+    # it would otherwise win). third_party => unproven => requires data-egress consent to connect.
+    "openrouter": {"label": "OpenRouter", "live": True, "engine_group": "anthropic",
+                   "base_url": "https://openrouter.ai/api", "base_url_var": "ANTHROPIC_BASE_URL",
+                   "third_party": True,
+                   "methods": {"api_key": "ANTHROPIC_AUTH_TOKEN"},
+                   "model_var": "ANTHROPIC_MODEL", "default_model": "anthropic/claude-opus-5-5",
+                   "tier_defaults": {"opus": "anthropic/claude-opus-5-5",
+                                     "sonnet": "anthropic/claude-sonnet-5-5",
+                                     "haiku": "anthropic/claude-haiku-5-5"},
+                   "models": ["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5",
+                              "anthropic/claude-haiku-5-5", "deepseek/deepseek-chat",
+                              "deepseek/deepseek-reasoner"],
+                   "catalog_url": "https://openrouter.ai/api/v1/models"},
+    "deepseek": {"label": "DeepSeek", "live": True, "engine_group": "anthropic",
+                 "base_url": "https://api.deepseek.com/anthropic", "base_url_var": "ANTHROPIC_BASE_URL",
+                 "third_party": True,
+                 "methods": {"api_key": "ANTHROPIC_AUTH_TOKEN"},
+                 "model_var": "ANTHROPIC_MODEL", "default_model": "deepseek-chat",
+                 "tier_defaults": {"opus": "deepseek-reasoner", "sonnet": "deepseek-chat",
+                                   "haiku": "deepseek-chat"},
+                 "models": ["deepseek-chat", "deepseek-reasoner"],
+                 "catalog_url": None},
     "codex":  {"label": "Codex (OpenAI)", "live": False,
                "methods": {"api_key": "OPENAI_API_KEY"},
                "model_var": "OPENAI_MODEL", "default_model": "gpt-5.5",
@@ -144,9 +178,203 @@ _PROVIDERS = {
 _CRED_SOURCE: dict[str, str] = {}   # provider -> "ui" (set here) | "env" (present at startup)
 _LOGIN: dict[str, dict] = {}        # provider -> {proc, out:[lines]} for an in-flight CLI login
 
+# Shape-A multi-provider state --------------------------------------------------------------
+# Which anthropic-group provider currently drives the single ClaudeCodeEngine. "claude" is the
+# default / trust anchor; set to "openrouter"/"deepseek" when a gateway is connected.
+_ENGINE_TARGET = "claude"
+# Third-party providers the operator has given explicit data-egress consent to (in-memory, like
+# _CRED_SOURCE). A recorded consent is the console's opt-in that makes a run live-eligible.
+_CONSENT: dict[str, bool] = {}
+# Env vars that belong ONLY to a third-party gateway activation. Cleared when switching to another
+# anthropic-group member so a stale base_url / tier pin / compat flag can never bleed across.
+# ANTHROPIC_MODEL (shared with native claude) and ANTHROPIC_API_KEY (the native cred) are handled
+# separately in the activate/deactivate helpers.
+_ANTHROPIC_TP_VARS = (
+    "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+)
+# OpenRouter live-catalog cache: provider -> (fetched_at, [model ids]). Short TTL; degrades to the
+# seed `models` list on any fetch error/timeout so the UI never blocks or errors on the catalog.
+_MODELS_CACHE: dict[str, tuple[float, list]] = {}
+_MODELS_TTL = 300.0  # seconds
+# A generic client name for the catalog fetch — carries NO user/engagement identity.
+_CATALOG_UA = "model-catalog/1.0"
+# vendor-of-slug (mirrors the CLI providers.py helper) — for the honest cross-model hint.
+_SLUG_ANTHROPIC_RE = re.compile(r"^(anthropic/)?claude", re.I)
+_SLUG_DEEPSEEK_RE = re.compile(r"deepseek", re.I)
+
 
 def _mask(val: str):
     return ("…" + val[-4:]) if val and len(val) >= 8 else ("set" if val else None)
+
+
+def _host_only(url):
+    """Host of a base_url for display — NEVER the path, query, or any secret. None for a null base."""
+    if not url:
+        return None
+    try:
+        from urllib.parse import urlparse
+        return urlparse(url).netloc or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _vendor_of_slug(slug: str) -> str:
+    """"anthropic" | "deepseek" | "unknown" — matches the CLI providers.py contract."""
+    s = (slug or "").strip()
+    if _SLUG_ANTHROPIC_RE.match(s):
+        return "anthropic"
+    if _SLUG_DEEPSEEK_RE.search(s):
+        return "deepseek"
+    return "unknown"
+
+
+def _cross_model_hint(provider: str) -> bool:
+    """True when the active engine target's executor-tier and reviewer-tier resolve to DIFFERENT
+    vendors (genuine cross-model verification). For a single-provider console activation this is the
+    provider's own opus-tier vs sonnet-tier — currently always same-vendor (so False), surfaced
+    honestly so the UI never implies cross-vendor review that isn't actually happening."""
+    spec = _PROVIDERS.get(provider) or {}
+    tiers = spec.get("tier_defaults") or {}
+    executor = tiers.get("opus") or spec.get("default_model") or ""
+    reviewer = tiers.get("sonnet") or ""
+    if not executor or not reviewer:
+        return False
+    return _vendor_of_slug(executor) != _vendor_of_slug(reviewer)
+
+
+def _activate_anthropic_group(provider: str, spec: dict, method: str, value: str, model) -> None:
+    """Mutual-exclusion connect within the anthropic engine group (claude / openrouter / deepseek):
+    exactly ONE drives the single ClaudeCodeEngine at a time.
+
+    Third-party => point the engine at the gateway (ANTHROPIC_BASE_URL + auth token + model/tier
+    pins + the experimental-betas compat flag) and clear the native creds. Claude => set the chosen
+    native method var, and (only when returning FROM a gateway) scrub the gateway's base_url / tier
+    pins / stale model so the native api-key/oauth path resolves cleanly. Secrets land in env only —
+    never on argv, never in any response."""
+    global _ENGINE_TARGET
+    prev = _ENGINE_TARGET
+    # Consent is meaningful only for the ACTIVE third-party; a switch invalidates any prior consent
+    # (the caller re-records it for a newly-connected gateway). Keeps the snapshot honest.
+    _CONSENT.clear()
+    if spec.get("third_party"):
+        for var in _ANTHROPIC_TP_VARS:
+            os.environ.pop(var, None)
+        os.environ.pop("ANTHROPIC_MODEL", None)
+        # ANTHROPIC_API_KEY beats ANTHROPIC_AUTH_TOKEN, so it must be EMPTIED (not just unset);
+        # drop any native oauth token too.
+        os.environ["ANTHROPIC_API_KEY"] = ""
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        os.environ[spec["methods"][method]] = value           # ANTHROPIC_AUTH_TOKEN = <gateway key>
+        os.environ[spec["base_url_var"]] = spec["base_url"]    # ANTHROPIC_BASE_URL = <ROOT>, not /v1
+        chosen = (str(model).strip() if model else "") or str(spec.get("default_model") or "")
+        if chosen:
+            os.environ[spec["model_var"]] = chosen             # ANTHROPIC_MODEL (real slug, no alias)
+        tiers = spec.get("tier_defaults") or {}
+        for env_name, tier in (("ANTHROPIC_DEFAULT_OPUS_MODEL", "opus"),
+                               ("ANTHROPIC_DEFAULT_SONNET_MODEL", "sonnet"),
+                               ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "haiku")):
+            if tiers.get(tier):
+                os.environ[env_name] = tiers[tier]
+        if tiers.get("sonnet"):
+            os.environ["CLAUDE_CODE_SUBAGENT_MODEL"] = tiers["sonnet"]   # the *-verify reviewers
+        os.environ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1"
+        _ENGINE_TARGET = provider
+    else:
+        # native claude: set the chosen method var, clear the other (existing behavior, unchanged)
+        for m, var in spec["methods"].items():
+            if m == method:
+                os.environ[var] = value
+            else:
+                os.environ.pop(var, None)
+        if prev != "claude":
+            # returning from a gateway: scrub its base_url / tier pins / stale model + the empty
+            # api-key sentinel so the native path resolves cleanly (a leftover gateway slug in
+            # ANTHROPIC_MODEL would otherwise break Claude).
+            for var in _ANTHROPIC_TP_VARS:
+                os.environ.pop(var, None)
+            os.environ.pop("ANTHROPIC_MODEL", None)
+            if os.environ.get("ANTHROPIC_API_KEY") == "":
+                os.environ.pop("ANTHROPIC_API_KEY", None)
+        if spec.get("model_var") and model:
+            os.environ[spec["model_var"]] = str(model).strip()
+        _ENGINE_TARGET = "claude"
+
+
+def _deactivate_anthropic_group(provider: str) -> None:
+    """Tear a third-party gateway down: drop its base_url / auth token / tier pins / model / compat
+    flag + recorded consent, and hand the single ClaudeCodeEngine back to native claude."""
+    global _ENGINE_TARGET
+    for var in _ANTHROPIC_TP_VARS:
+        os.environ.pop(var, None)
+    os.environ.pop("ANTHROPIC_MODEL", None)
+    # the third-party connect emptied ANTHROPIC_API_KEY (to beat the auth token); remove the sentinel
+    if os.environ.get("ANTHROPIC_API_KEY") == "":
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+    _CONSENT.pop(provider, None)
+    _ENGINE_TARGET = "claude"
+
+
+def _augment_run_args(args: list[str]) -> list[str]:
+    """Shape-A live-eligibility opt-in. When a third-party gateway drives the engine AND the operator
+    recorded data-egress consent at connect, a `redstrike run --autonomous` becomes live-eligible via
+    the CLI's --allow-unproven-model gate — the console's explicit opt-in IS the CLI's opt-in. The
+    gateway key stays in env; it is NEVER placed on argv. A native (claude) run is untouched, so the
+    default behavior is unchanged."""
+    if (args and args[0] == "run" and "--autonomous" in args
+            and "--allow-unproven-model" not in args):
+        spec = _PROVIDERS.get(_ENGINE_TARGET)
+        if spec and spec.get("third_party") and _CONSENT.get(_ENGINE_TARGET):
+            return args + ["--allow-unproven-model"]
+    return args
+
+
+def _fetch_catalog(url: str, *, timeout: float = 4.0) -> list:
+    """Fetch an OpenRouter-style model catalog with NO user/engagement identity (generic client),
+    a short timeout and a bounded read. Returns a de-duped list of model id strings, or raises on
+    any failure (the caller degrades to the seed list)."""
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": _CATALOG_UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (fixed https catalog URL)
+        raw = resp.read(4_000_000)  # cap the read; a models catalog is small
+    data = json.loads(raw.decode("utf-8", "replace"))
+    items = data.get("data") if isinstance(data, dict) else data
+    out, seen = [], set()
+    for it in (items or []):
+        mid = it.get("id") if isinstance(it, dict) else (it if isinstance(it, str) else None)
+        if mid and mid not in seen:
+            seen.add(mid)
+            out.append(str(mid))
+    if not out:
+        raise ValueError("empty catalog")
+    return out
+
+
+def provider_models(provider: str) -> dict:
+    """Model list for a provider. OpenRouter (catalog_url set) is served from a live catalog fetch
+    (short-TTL cached), degrading to the seed `models` on ANY error/timeout; everyone else returns
+    the seed list. Never blocks long (bounded timeout), never carries user identity."""
+    spec = _PROVIDERS.get(provider)
+    if not spec:
+        return {"ok": False, "error": f"unknown provider {provider}", "models": []}
+    seed = list(spec.get("models", []))
+    catalog_url = spec.get("catalog_url")
+    if not catalog_url:
+        return {"ok": True, "provider": provider, "models": seed, "source": "seed"}
+    now = time.time()
+    hit = _MODELS_CACHE.get(provider)
+    if hit and now - hit[0] < _MODELS_TTL:
+        return {"ok": True, "provider": provider, "models": list(hit[1]), "source": "catalog-cache"}
+    try:
+        models = _fetch_catalog(catalog_url)
+    except Exception:  # noqa: BLE001 — ANY failure degrades to the seed list
+        models = None
+    if models:
+        _MODELS_CACHE[provider] = (now, models)
+        return {"ok": True, "provider": provider, "models": models, "source": "catalog"}
+    return {"ok": True, "provider": provider, "models": seed, "source": "seed-fallback"}
 
 
 def _login_present(spec: dict) -> bool:
@@ -334,6 +562,11 @@ def auth_snapshot() -> dict:
         for method, var in spec["methods"].items():
             v = os.environ.get(var)
             if v:
+                # Third-party anthropic-group gateways SHARE ANTHROPIC_AUTH_TOKEN, so only the ACTIVE
+                # engine target "owns" the live token — otherwise openrouter+deepseek would BOTH show
+                # connected off one key.
+                if spec.get("third_party") and _ENGINE_TARGET != pid:
+                    continue
                 connected, via, masked = True, method, _mask(v)
                 break
         if not connected and _login_present(spec):
@@ -349,11 +582,28 @@ def auth_snapshot() -> dict:
                  # ours to delete — clearing env vars leaves it detected, so disconnect would no-op.
                  # Surface that so the UI shows an honest "log out via the CLI" hint instead.
                  "can_disconnect": bool(connected and via and via != "login"),
-                 "login_running": bool((lp := _LOGIN.get(pid)) and lp["proc"].poll() is None)}
+                 "login_running": bool((lp := _LOGIN.get(pid)) and lp["proc"].poll() is None),
+                 # Shape-A metadata for the UI (never a secret): engine grouping, gateway host (NOT
+                 # the key), the live catalog endpoint, and the egress-consent state for gateways.
+                 "engine_group": spec.get("engine_group"),
+                 "third_party": bool(spec.get("third_party")),
+                 "base_url": _host_only(spec.get("base_url")),
+                 "catalog_url": spec.get("catalog_url"),
+                 "is_active_engine": bool(spec.get("engine_group") == "anthropic" and _ENGINE_TARGET == pid)}
+        if spec.get("third_party"):
+            entry["consent"] = bool(_CONSENT.get(pid))
         if spec.get("model_var"):
             entry["model"] = os.environ.get(spec["model_var"]) or spec.get("default_model")
         providers[pid] = entry
-    return {"providers": providers, "engine": os.environ.get("REDSTRIKE_ENGINE", "claude-code")}
+    active = _PROVIDERS.get(_ENGINE_TARGET, {})
+    return {"providers": providers, "engine": os.environ.get("REDSTRIKE_ENGINE", "claude-code"),
+            # Active anthropic-group engine target: what actually drives a launched run.
+            "engine_target": _ENGINE_TARGET,
+            "third_party": bool(active.get("third_party")),
+            "base_url": _host_only(active.get("base_url")),   # HOST only — never the key
+            "model": (os.environ.get(active.get("model_var", "")) or active.get("default_model")),
+            "cross_model": _cross_model_hint(_ENGINE_TARGET),
+            "consent": (bool(_CONSENT.get(_ENGINE_TARGET)) if active.get("third_party") else None)}
 
 
 # --- redstrike CLI resolution ----------------------------------------------
@@ -371,6 +621,9 @@ def _redstrike_base() -> tuple[list[str], dict | None]:
 def _run_cli(args: list[str], *, capture: bool = True, background: bool = False):
     """Invoke the redstrike CLI. Global flags (e.g. --no-banner) go before the subcommand."""
     base, env = _redstrike_base()
+    # Shape-A: a consented third-party gateway run gets the CLI's --allow-unproven-model opt-in
+    # (native/claude runs are untouched). Operates on a copy; never adds the key to argv.
+    args = _augment_run_args(list(args))
     argv = base + ["--no-banner", "--no-color", *args]
     cwd = str(console.ROOT)
     if background:
@@ -672,6 +925,10 @@ def make_control_handler(target: Path, token: str):
             parts = path.strip("/").split("/")  # api / engagements / <id> / <verb>
             if len(parts) == 4 and parts[1] == "auth" and parts[3] == "login":
                 return self._json(HTTPStatus.OK, login_status(parts[2]))
+            if len(parts) == 4 and parts[1] == "auth" and parts[3] == "models":
+                # provider model list — OpenRouter from a live (short-TTL-cached) catalog fetch that
+                # degrades to the seed list on any error; everyone else returns the seed list.
+                return self._json(HTTPStatus.OK, provider_models(parts[2]))
             if len(parts) == 4 and parts[1] == "engagements":
                 eid, verb = parts[2], parts[3]
                 eng = engagement_dir(eid)
@@ -972,13 +1229,22 @@ def make_control_handler(target: Path, token: str):
             spec = _PROVIDERS.get(provider)
             if not spec:
                 return self._json(HTTPStatus.NOT_FOUND, {"error": f"unknown provider {provider}"})
+            anthropic_group = spec.get("engine_group") == "anthropic"
+            third_party = bool(spec.get("third_party"))
             if body.get("action") == "disconnect":
                 for var in spec["methods"].values():
                     os.environ.pop(var, None)
                 _CRED_SOURCE.pop(provider, None)
+                if third_party:
+                    # tearing down a gateway: also drop its base_url / tier pins / consent and hand
+                    # the single ClaudeCodeEngine back to native claude.
+                    _deactivate_anthropic_group(provider)
                 return self._json(HTTPStatus.OK, auth_snapshot())
             if body.get("action") == "set_model":
-                if spec.get("model_var") and body.get("model"):
+                # anthropic-group providers SHARE ANTHROPIC_MODEL; only mutate it for the ACTIVE
+                # engine target so picking a model for an inactive gateway can't clobber the live one.
+                if spec.get("model_var") and body.get("model") and (
+                        not anthropic_group or _ENGINE_TARGET == provider):
                     os.environ[spec["model_var"]] = str(body["model"]).strip()
                 return self._json(HTTPStatus.OK, auth_snapshot())
             method = body.get("method")
@@ -988,14 +1254,29 @@ def make_control_handler(target: Path, token: str):
                                   {"error": f"method must be one of {list(spec['methods'])}"})
             if not value:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "value required"})
-            # set the chosen var; clear this provider's other method so status stays unambiguous
-            for m, var in spec["methods"].items():
-                if m == method:
-                    os.environ[var] = value
-                else:
-                    os.environ.pop(var, None)
-            if spec.get("model_var") and body.get("model"):
-                os.environ[spec["model_var"]] = str(body["model"]).strip()
+            # DATA-EGRESS CONSENT: pointing the engine at a third-party gateway ships the whole
+            # engagement context off-box, so a connect to one requires an explicit per-connect opt-in.
+            if third_party and body.get("consent") is not True:
+                return self._json(HTTPStatus.BAD_REQUEST, {
+                    "error": "data-egress consent required: connecting a third-party provider points "
+                             "the engine at it and sends the engagement context there — resend with "
+                             "consent:true to confirm"})
+            model = body.get("model")
+            if anthropic_group:
+                # mutual exclusion: exactly one of claude/openrouter/deepseek drives the engine.
+                _activate_anthropic_group(provider, spec, method, value, model)
+                if third_party:
+                    _CONSENT[provider] = True
+            else:
+                # codex / gemini / grok: unchanged per-provider behavior — set the chosen var, clear
+                # this provider's other method so status stays unambiguous.
+                for m, var in spec["methods"].items():
+                    if m == method:
+                        os.environ[var] = value
+                    else:
+                        os.environ.pop(var, None)
+                if spec.get("model_var") and model:
+                    os.environ[spec["model_var"]] = str(model).strip()
             _CRED_SOURCE[provider] = "ui"
             return self._json(HTTPStatus.OK, auth_snapshot())
 

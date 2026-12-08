@@ -37,8 +37,9 @@ export default function SettingsPage() {
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold">Agent runtimes &amp; control plane</h2>
             <p className="mt-0.5 text-xs text-muted">
-              Connect the opt-in control plane and give the launched agents an engine — Claude Code, Codex, Gemini or
-              Grok, via subscription login or an API key. Now on the Connections view.
+              Connect the opt-in control plane and give the launched agents an engine — Claude Code (live-safe), or the
+              same engine pointed at an OpenRouter / DeepSeek model via an API key (Shape A: lab-only / unproven, gated on
+              a data-egress consent). Codex, Gemini and Grok can be stored too. Now on the Connections view.
             </p>
           </div>
           <ArrowRight size={17} className="shrink-0 text-muted transition group-hover:translate-x-0.5 group-hover:text-fg" />

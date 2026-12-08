@@ -2503,6 +2503,122 @@ def _reviewer_cross_model_check(eng: Path, findings: list) -> tuple:
     return hard, warns
 
 
+# --- B1v: NON-ANCHOR vendor cross-VENDOR verification block (multi-provider P3) --------------------- #
+# ADDITIVE sibling to _reviewer_cross_model_check above. That block enforces the DEFAULT family-based
+# guarantee (sonnet-primary vs opus-executor — a different FAMILY, SAME vendor "anthropic"). This block adds
+# an ORTHOGONAL axis, the VENDOR axis, which fires ONLY when a NON-ANCHOR vendor is in play. Family-diversity
+# (opus vs sonnet) is the default guarantee; vendor-diversity (anthropic vs deepseek) is the NEW axis used only
+# for non-anchor cases. The two blocks never overlap: the default all-Claude engagement has a non-anchor-empty
+# executor set, so THIS block is a pure no-op there and the family block alone governs it.
+#
+# WHY. A third-party executor (deepseek / openrouter / another non-anchor vendor) is LESS aligned with the
+# framework's safeguards than the anchor (anthropic). When such an executor produced a High/Critical/composite
+# finding, verifying it with a second reviewer of the SAME vendor re-confirms that vendor's own blind spots —
+# a less-aligned executor checked only by itself. The multi-provider trust layer requires the second review /
+# adversary for a non-anchor executor to be a DIFFERENT vendor (ideally the anchor).
+#
+# THE INVARIANT (multiprovider spec §1 — the single most important property). When the executor vendor IS the
+# anchor "anthropic" (the DEFAULT all-Claude engagement: opus executor, sonnet reviewer, opus adversary — all
+# vendor "anthropic") this check is a PURE NO-OP: no non-anchor vendor is in play, so it returns no errors and
+# no warnings and behaves byte-identically to before this block existed. A ledger that is absent, unreadable,
+# records only anthropic executors, or a model_ledger without vendor_diversity_assessment is likewise a NO-OP.
+# Only a genuinely RECORDED non-anchor executor vendor arms this block — so the full existing test suite (which
+# encodes the default path) stays green, proving the no-op.
+#
+# ESCALATION mirrors the siblings (_secondary_review_check / _reviewer_cross_model_check) and is bounded to the
+# same high-cost-to-be-wrong set (an accepted High/Critical finding, or ANY composite/chain): a same-vendor
+# verification for a non-anchor executor WARNS before the gates arm and is HARD once armed; routing (recall-
+# safe) to NEEDS-EVIDENCE / open-proof-gap, never a drop. An UN-MEASURABLE reviewer/adversary vendor while a
+# non-anchor executor IS recorded is a WARNING only (never a hard fail — a documented limitation). Guarded
+# exactly like its sibling: path-import model_ledger, tolerate absence / a missing vendor_diversity_assessment
+# (-> no-op), never crash.
+def _vendor_cross_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the non-anchor-vendor cross-vendor verification block (multi-provider P3).
+
+    NO-OP ([],[]) — byte-identical to pre-existing behaviour — in every anthropic-executor (DEFAULT) case: an
+    anthropic executor, an absent/unreadable ledger, a ledger with no non-anchor executor, or a model_ledger
+    without vendor_diversity_assessment. Fires ONLY when a NON-ANCHOR executor vendor is RECORDED in the ledger
+    AND a High/Critical/composite finding is in scope:
+      * a reviewer/adversary ran on a DIFFERENT vendor than the (non-anchor) executor -> GREEN ([],[]);
+      * every recorded reviewer/adversary vendor equals the non-anchor executor vendor -> same-vendor
+        verification -> HARD once armed / WARN before (cross-vendor verification is required);
+      * no reviewer/adversary vendor recorded (un-measurable) while the non-anchor executor IS recorded ->
+        WARN only (never hard)."""
+    ml = _try_import_model_ledger()
+    if not ml or not hasattr(ml, "vendor_diversity_assessment"):
+        return [], []  # vendor axis unavailable -> no-op (the anthropic default path is never affected)
+    # In scope: an accepted High/Critical finding, or ANY composite/chain (mirrors the siblings).
+    in_scope = []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        is_chain = bool(f.get("composite") or f.get("_composite"))
+        verdict, _ = _review_of(f, eng)
+        sev = str(f.get("severity", "")).lower()
+        if is_chain or (verdict == "accepted" and sev in _SECONDARY_REQUIRED_SEVERITIES):
+            in_scope.append(f)
+    if not in_scope:
+        return [], []  # nothing high-cost to guard
+    try:
+        va = ml.vendor_diversity_assessment(eng)
+    except Exception:  # noqa: BLE001 — a vendor read must never crash the completion gate
+        return [], []
+    if not isinstance(va, dict):
+        return [], []
+    anchor = getattr(ml, "ANCHOR_VENDOR", "anthropic")
+    exec_vendors = {v for v in (va.get("executor_vendors") or []) if v}
+    non_anchor_execs = sorted(v for v in exec_vendors if v != anchor)
+    if not non_anchor_execs:
+        # THE INVARIANT: an anchor-only (default) executor set, or an empty/unmeasured ledger -> PURE NO-OP.
+        return [], []
+    # A non-anchor executor IS in play — the vendor block is armed.
+    verif_vendors = {v for v in (va.get("reviewer_vendors") or []) if v}
+    adv = va.get("adversary_vendor")
+    if adv:
+        verif_vendors.add(adv)
+    if verif_vendors - exec_vendors:
+        # A reviewer/adversary ran on a DIFFERENT vendor than the non-anchor executor (ideally the anchor) ->
+        # cross-vendor verification is satisfied -> GREEN.
+        return [], []
+    armed = _gates_armed(eng, findings)
+    exec_desc = ", ".join(non_anchor_execs)
+    hard, warns = [], []
+    if not verif_vendors:
+        # Un-measurable: a non-anchor executor is recorded but NO reviewer/adversary vendor is. WARN only —
+        # recall-safe, never a hard fail (and the anchor default never reaches here: non_anchor_execs is empty).
+        for f in in_scope:
+            fid = f.get("id", "<no-id>")
+            warns.append(
+                f"{fid}: executor ran on a NON-ANCHOR vendor ({exec_desc}) but no reviewer/adversary vendor is "
+                f"recorded in runtime/model_ledger.json — cross-vendor verification (a reviewer of a DIFFERENT "
+                f"vendor, ideally the anchor '{anchor}') could NOT be measured. Record the reviewer/adversary "
+                f"dispatch (scripts/model_ledger.py record --role secondary-review --model <anchor-model>) so a "
+                f"non-anchor executor's verification vendor is a measured fact. [warning — recall-safe, never a "
+                f"hard fail]")
+        return hard, warns
+    # Same-vendor verification: every recorded reviewer/adversary ran on the SAME (non-anchor) vendor as the
+    # executor — a less-aligned third-party executor verified only by its own vendor.
+    for f in in_scope:
+        fid = f.get("id", "<no-id>")
+        is_chain = bool(f.get("composite") or f.get("_composite"))
+        what = ("composite/chain finding" if is_chain
+                else f"accepted {str(f.get('severity', '')).lower()}-severity finding")
+        msg = (f"{fid} ({what}): a less-aligned third-party executor was verified by a same-vendor second "
+               f"reviewer — cross-vendor verification is required for a non-anchor executor. The executor ran "
+               f"on a NON-ANCHOR vendor ({exec_desc}) and every recorded reviewer/adversary ran on the SAME "
+               f"vendor ({sorted(verif_vendors)}). Re-review this finding on a reviewer/adversary of a "
+               f"DIFFERENT vendor (ideally the anchor '{anchor}') and record the dispatch "
+               f"(scripts/model_ledger.py record --role secondary-review --model <anchor-model>); hold the "
+               f"finding at NEEDS-EVIDENCE / open-proof-gap until that cross-vendor re-review lands (recall-"
+               f"safe — bounced for re-review, never dropped).")
+        if armed:
+            hard.append("cross-vendor verification gate (report present → a High/Critical or composite finding "
+                        f"from a NON-ANCHOR executor needs a reviewer of a different vendor): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
 # --- Deliverable-consistency HARD gate (R4): attestation bound to measured recall ---------------- #
 # A report/attestation must not NARRATE a clean/hardened posture while the measured signals contradict it:
 # the recall reviewer flagged unadjudicated gaps (reviews/recall_audit.verdict.json), or the run itself was
@@ -2975,6 +3091,16 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # stay warn-only (the diversity visibility warning above). Green in the normal cross-model reviewer state.
     reviewer_xmodel_errors, reviewer_xmodel_warns = _reviewer_cross_model_check(eng, findings)
     top_warnings.extend(reviewer_xmodel_warns)
+    # Cross-VENDOR verification BLOCK (multi-provider P3, ADDITIVE sibling of the reviewer-diversity block):
+    # the family block above enforces the DEFAULT sonnet-vs-opus guarantee (same vendor "anthropic"). This block
+    # adds the VENDOR axis and fires ONLY when a NON-ANCHOR executor vendor (e.g. a third-party deepseek/
+    # openrouter leg) produced a High/Critical/composite finding — then the second reviewer/adversary must be a
+    # DIFFERENT vendor (ideally the anchor). Same-vendor verification of a non-anchor executor => HARD once a
+    # report exists (route to needs-evidence); un-measurable vendor while a non-anchor leg is recorded => warn.
+    # THE INVARIANT: an anthropic-executor (default all-Claude) engagement is a PURE NO-OP here — byte-identical
+    # to before this block existed — so the whole default path + test suite stays green.
+    vendor_xvendor_errors, vendor_xvendor_warns = _vendor_cross_check(eng, findings)
+    top_warnings.extend(vendor_xvendor_warns)
     # Deliverable-consistency gate (R4): a report/attestation must not assert a clean/hardened posture
     # while recall gaps are unadjudicated or the run was degraded/failed. HARD once a report exists.
     deliverable_errors = _deliverable_consistency_errors(eng, findings)
@@ -3047,7 +3173,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
                and (not recon_depth_errors) and (not objective_errors)
-               and (not fp_control_errors) and (not reviewer_xmodel_errors))
+               and (not fp_control_errors) and (not reviewer_xmodel_errors)
+               and (not vendor_xvendor_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -3074,6 +3201,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "objective_errors": objective_errors,
                           "fp_rejection_control_errors": fp_control_errors,
                           "reviewer_cross_model_errors": reviewer_xmodel_errors,
+                          "vendor_cross_errors": vendor_xvendor_errors,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -3189,6 +3317,12 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "same-model collapse or an unmeasured reviewer axis; route to needs-evidence):")
             for rxe in reviewer_xmodel_errors:
                 print(f"  - {rxe}")
+        if vendor_xvendor_errors:
+            print("\n✗ cross-vendor verification gate FAILED (a High/Critical or composite finding from a "
+                  "NON-ANCHOR vendor executor was verified only by a same-vendor second reviewer — cross-vendor "
+                  "verification is required; route to needs-evidence):")
+            for vxe in vendor_xvendor_errors:
+                print(f"  - {vxe}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -3232,6 +3366,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(objective_errors)} objectives error(s), "
               f"{len(fp_control_errors)} fp-rejection-control error(s), "
               f"{len(reviewer_xmodel_errors)} cross-model-reviewer error(s), "
+              f"{len(vendor_xvendor_errors)} cross-vendor error(s), "
               f"{len(all_warnings)} warning(s).")
         if failed:
             print("A failed finding is missing a required field or cites missing/empty evidence => fix before reporting.")

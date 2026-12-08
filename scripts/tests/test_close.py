@@ -486,5 +486,233 @@ class TestRecordReviewModels(unittest.TestCase):
         self.assertEqual(close.record_review_models(self._eng()), [])
 
 
+class _FakeAttest:
+    """A stand-in for scripts/attest.py (P2's module) built to the LOCKED §2.4 signatures, so these tests
+    stay independent of whether attest.py exists yet during the P4 build. Records write/demote calls so the
+    re-attestation close hook's effect can be asserted on fixtures."""
+
+    def __init__(self, attestations, *, cur="cursha", rescore=None, rescore_raises=False,
+                 load_raises=False):
+        self._profiles = {"version": 1, "generated_at": "2026-12-08T00:00:00Z",
+                          "attestations": list(attestations)}
+        self._cur = cur
+        self._rescore = rescore            # the <record> attest() returns, or None (= no re-score)
+        self._rescore_raises = rescore_raises
+        self._load_raises = load_raises
+        self.written = []
+        self.demoted = []
+        self.attest_calls = []
+
+    def current_sha(self, repo_root=None):
+        return self._cur
+
+    def load_profiles(self, repo_root=None):
+        if self._load_raises:
+            raise RuntimeError("corrupt model_profiles.json")
+        return self._profiles
+
+    def attest(self, model, provider, role, engagement, target, *, repo_root=None, sha=None):
+        self.attest_calls.append((model, provider, role, str(engagement), target))
+        if self._rescore_raises:
+            raise RuntimeError(f"no valid re-score of {engagement} for {model}")
+        if self._rescore is None:
+            return None
+        rec = dict(self._rescore)
+        rec.setdefault("model", model)
+        rec.setdefault("provider", provider)
+        rec.setdefault("role", role)
+        rec.setdefault("redstrike_sha", self._cur)
+        return rec
+
+    def write_attestation(self, record, repo_root=None):
+        self.written.append(record)
+        return pathlib.Path("benchmark/model_profiles.json")
+
+    def demote(self, model, provider, role, reason, *, repo_root=None):
+        self.demoted.append((model, provider, role, reason))
+        return True
+
+
+def _attn(model="deepseek/deepseek-chat", provider="openrouter", role="executor",
+          sha="oldsha", status="pass"):
+    """A §2.3 attestation record (minimal, enough fields for drift detection + re-attestation)."""
+    return {"model": model, "provider": provider, "vendor": "deepseek", "role": role,
+            "redstrike_sha": sha, "date": "2026-12-01T00:00:00Z", "status": status,
+            "metrics": {"recall": 0.34}, "bars": {"recall_not_regressed": True}, "notes": ""}
+
+
+class TestCloseReattest(unittest.TestCase):
+    """P4 close-time CONTINUOUS RE-ATTESTATION hook: refresh attestations whose redstrike_sha has DRIFTED
+    from the current sha by re-scoring this benchmarked engagement, and auto-demote a regression so
+    providers.live_eligible drops the model from live. Best-effort: no target / no instrument / no
+    attestations is a clean no-op, never an exception."""
+
+    def _eng(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        return pathlib.Path(self._tmp.name)
+
+    def test_no_target_is_noop(self):
+        # no benchmark target => clean no-op (not a benchmarked run), attest never consulted
+        fake = _FakeAttest([_attn()])
+        self.assertIsNone(close.reattest_on_drift(self._eng(), "", attest=fake))
+        self.assertEqual(fake.attest_calls, [])
+
+    def test_no_attest_module_is_noop(self):
+        # attest.py not built (real _load_attest returns None here) => clean no-op, never raises
+        self.assertIsNone(close.reattest_on_drift(self._eng(), "juice-shop", attest=None))
+
+    def test_no_attestations_is_noop(self):
+        fake = _FakeAttest([])   # empty/absent model_profiles.json
+        self.assertIsNone(close.reattest_on_drift(self._eng(), "juice-shop", attest=fake))
+        self.assertEqual(fake.attest_calls, [])
+
+    def test_load_profiles_failure_is_noop(self):
+        fake = _FakeAttest([_attn()], load_raises=True)
+        self.assertIsNone(close.reattest_on_drift(self._eng(), "juice-shop", attest=fake))
+
+    def test_current_attestation_is_untouched(self):
+        # an attestation already at the current sha is NOT drifted => not re-scored, not demoted
+        fake = _FakeAttest([_attn(sha="cursha")], cur="cursha")
+        out = close.reattest_on_drift(self._eng(), "juice-shop", attest=fake)
+        self.assertEqual(out["drifted"], [])
+        self.assertEqual(fake.attest_calls, [])
+        self.assertEqual(fake.demoted, [])
+
+    def test_drift_regression_demotes(self):
+        """(a) a DRIFTED attestation whose re-score REGRESSES (a role bar now fails) => re-attested then
+        demoted (status flipped to fail) so providers.live_eligible auto-drops it from live."""
+        regress = {"status": "fail", "bars": {"recall_not_regressed": False, "confirmed_fpr": True},
+                   "metrics": {"recall": 0.10}}
+        fake = _FakeAttest([_attn(sha="oldsha")], cur="cursha", rescore=regress)
+        out = close.reattest_on_drift(self._eng(), "juice-shop", attest=fake)
+        self.assertEqual(len(out["drifted"]), 1)
+        self.assertEqual(len(out["reattested"]), 1)
+        self.assertEqual(out["reattested"][0]["new_status"], "fail")
+        # the fresh record was persisted AND demote() was invoked for the regressing (model,provider,role)
+        self.assertEqual(len(fake.written), 1)
+        self.assertEqual(len(fake.demoted), 1)
+        self.assertEqual(fake.demoted[0][0], "deepseek/deepseek-chat")
+        self.assertEqual(fake.demoted[0][2], "executor")
+        self.assertEqual(len(out["demoted"]), 1)
+
+    def test_drift_pass_reattests_without_demote(self):
+        # a DRIFTED attestation whose re-score still PASSES => refreshed (written) to the current sha, NOT demoted
+        ok = {"status": "pass", "bars": {"recall_not_regressed": True}, "metrics": {"recall": 0.40}}
+        fake = _FakeAttest([_attn(sha="oldsha")], cur="cursha", rescore=ok)
+        out = close.reattest_on_drift(self._eng(), "juice-shop", attest=fake)
+        self.assertEqual(len(out["reattested"]), 1)
+        self.assertEqual(out["reattested"][0]["new_status"], "pass")
+        self.assertEqual(len(fake.written), 1)      # refreshed to current sha
+        self.assertEqual(fake.demoted, [])          # a pass is never demoted
+        self.assertEqual(out["demoted"], [])
+
+    def test_drift_without_rescore_stays_stale(self):
+        # DRIFTED but NO valid re-score of this engagement for that model (attest raises) => left
+        # re-attestation-due (stale): not refreshed, not demoted.
+        fake = _FakeAttest([_attn(sha="oldsha")], cur="cursha", rescore_raises=True)
+        out = close.reattest_on_drift(self._eng(), "juice-shop", attest=fake)
+        self.assertEqual(len(out["drifted"]), 1)
+        self.assertEqual(len(out["stale"]), 1)
+        self.assertEqual(out["reattested"], [])
+        self.assertEqual(fake.written, [])
+        self.assertEqual(fake.demoted, [])
+
+    def test_mixed_current_and_drifted(self):
+        regress = {"status": "fail", "bars": {"recall_not_regressed": False}}
+        fake = _FakeAttest([_attn(model="claude-opus", provider="anthropic", role="executor",
+                                  sha="cursha", status="pass"),          # current -> untouched
+                            _attn(model="deepseek/deepseek-chat", sha="oldsha")],  # drifted -> re-scored
+                           cur="cursha", rescore=regress)
+        out = close.reattest_on_drift(self._eng(), "juice-shop", attest=fake)
+        self.assertEqual(len(out["drifted"]), 1)                 # only the stale one
+        self.assertEqual(fake.attest_calls[0][0], "deepseek/deepseek-chat")
+        self.assertEqual(len(fake.demoted), 1)
+
+    def test_never_raises_on_broken_attest_methods(self):
+        # even if attest's methods misbehave the hook must never propagate an exception that breaks close
+        class _Broken(_FakeAttest):
+            def write_attestation(self, record, repo_root=None):
+                raise RuntimeError("disk full")
+
+            def demote(self, model, provider, role, reason, *, repo_root=None):
+                raise RuntimeError("boom")
+        regress = {"status": "fail", "bars": {"recall_not_regressed": False}}
+        fake = _Broken([_attn(sha="oldsha")], cur="cursha", rescore=regress)
+        out = close.reattest_on_drift(self._eng(), "juice-shop", attest=fake)  # must not raise
+        self.assertEqual(len(out["drifted"]), 1)
+        self.assertEqual(out["demoted"], [])   # demote raised -> not recorded, but no crash
+
+
+class TestCloseReattestWiring(unittest.TestCase):
+    """The --reattest flag wiring in main(): the hook runs ONLY under --reattest, so the DEFAULT close path
+    (no flag) never reaches it and its behavior is byte-unchanged."""
+
+    def _eng_with_finding(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        eng = pathlib.Path(self._tmp.name)
+        (eng / "findings.json").write_text(json.dumps([_finding("RS-2026-001")]), encoding="utf-8")
+        _write_verdict(eng, "RS-2026-001")   # reconciled so Option A passes (exit 0)
+        return eng
+
+    def test_default_close_does_not_invoke_reattest(self):
+        """(c) WITHOUT --reattest the re-attestation hook is NEVER called -> default close is unchanged."""
+        eng = self._eng_with_finding()
+        called = []
+        orig = close.reattest_on_drift
+        close.reattest_on_drift = lambda *a, **k: called.append((a, k))
+        try:
+            rc = close.main(["--engagement", str(eng)])
+        finally:
+            close.reattest_on_drift = orig
+        self.assertEqual(rc, 0)
+        self.assertEqual(called, [])   # hook not reached on the default path
+
+    def test_reattest_flag_invokes_hook(self):
+        eng = self._eng_with_finding()
+        called = []
+        orig = close.reattest_on_drift
+        close.reattest_on_drift = lambda *a, **k: called.append((a, k)) or None
+        try:
+            rc = close.main(["--engagement", str(eng), "--reattest"])
+        finally:
+            close.reattest_on_drift = orig
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(called), 1)   # hook reached exactly once under the flag
+
+    def test_cli_reattest_is_clean_noop_without_instrument(self):
+        """(b)/(c) end-to-end: --reattest on a benchmarked engagement with NO attest.py built yet is a clean
+        no-op (honest printed line) and the close otherwise behaves exactly as before (exit 0, record written)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "findings.json").write_text(json.dumps([_finding("RS-2026-001")]), encoding="utf-8")
+            _write_verdict(eng, "RS-2026-001")
+            (eng / "runtime").mkdir()
+            (eng / "runtime" / "benchmark_target").write_text("juice-shop\n", encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPTS / "close.py"),
+                                "--engagement", str(eng), "--reattest"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = r.stdout + r.stderr
+            # attest.py is not built on this branch -> an honest "unavailable -- no-op" line, never a crash
+            self.assertIn("re-attestation", out.lower())
+            self.assertIn("no-op", out.lower())
+            self.assertTrue((eng / "runtime" / "diagnostics.json").is_file())
+
+    def test_cli_without_reattest_prints_no_reattestation_line(self):
+        """(c) the default CLI path emits NO re-attestation output (proves the flag gates it)."""
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "findings.json").write_text(json.dumps([_finding("RS-2026-001")]), encoding="utf-8")
+            _write_verdict(eng, "RS-2026-001")
+            (eng / "runtime").mkdir()
+            (eng / "runtime" / "benchmark_target").write_text("juice-shop\n", encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPTS / "close.py"), "--engagement", str(eng)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("re-attestation", (r.stdout + r.stderr).lower())
+
+
 if __name__ == "__main__":
     unittest.main()
