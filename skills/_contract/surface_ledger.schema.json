@@ -41,7 +41,24 @@
             "entry_point": { "type": "string", "description": "the entry point/route the element was reached through." },
             "auth_state": { "type": "string", "description": "the auth state tested under (e.g. 'cookie', 'anon', 'bearer')." }
           }
+        },
+        "asset_value": {
+          "$ref": "#/$defs/value",
+          "description": "OPTIONAL, ADDITIVE per-element VALUE tag (named `asset_value` because the required `value` field above is the element string). An ORDER + DEPTH-BUDGET-only signal the strategist consumes to hunt a high-value element's class SOONER / DEEPER. It NEVER affects this element's status/routed_to/consumed_by, writes no ledger (coverage.py is the sole ledger owner), and can never lower the deterministic recall floor. Absent = NEUTRAL (treated as `standard`), never suppressing. NOT a routing signal (orthogonal to the closed signals vocabulary)."
         }
+      }
+    },
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The reusable per-asset VALUE object: an ordinal value band (+ optional 0-100 score from scripts/value_rank.py), the sensitive data classes the asset touches, and the WHY. ORTHOGONAL to routing — a RANKING input only (order + depth), never a routing signal and never a recall-floor input. All fields OPTIONAL; an empty object is neutral (treated as `standard`).",
+      "properties": {
+        "tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "ordinal value band; absent = neutral (standard)." },
+        "score": { "type": "integer", "minimum": 0, "maximum": 100, "description": "deterministic 0-100 value score from scripts/value_rank.py (optional)." },
+        "data_classes": { "type": "array", "items": { "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"] }, "description": "the sensitive data classes this asset handles/returns." },
+        "signals": { "type": "array", "items": { "type": "string" }, "description": "WHY, as neutral path/param/scope cues (e.g. 'path:/admin', 'param:ssn', 'returns_fields:email,dob', 'scope:payment'). These are value-rationale cues, NOT the closed routing-signal vocabulary." },
+        "confidence": { "enum": ["high", "medium", "low"], "description": "confidence in this value assessment." },
+        "rationale": { "type": "string", "description": "one-line human rationale for the tier/score." }
       }
     }
   }

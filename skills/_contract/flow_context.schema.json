@@ -56,7 +56,9 @@
                 "state_change": { "type": "boolean", "description": "true if the action mutates server state (the race / logic / CSRF surface)" },
                 "single_use": { "type": "boolean", "description": "the action is meant to succeed at most once per subject (coupon redeem, withdraw, confirm) — the race-condition over-redemption surface" },
                 "ui_selector": { "type": "string", "description": "optional selector / control hint so the browser driver can trigger the action in-page" },
-                "non_replayable": { "type": "boolean", "description": "the action rides a non-curl-constructible request (e.g. a Next.js / RSC server action: POST + Next-Action header + bound-state multipart body). The consuming executor must SOURCE + REPLAY it from proxy-context/http_history.json, not synthesize it (see _contract/proxy.md)." }
+                "non_replayable": { "type": "boolean", "description": "the action rides a non-curl-constructible request (e.g. a Next.js / RSC server action: POST + Next-Action header + bound-state multipart body). The consuming executor must SOURCE + REPLAY it from proxy-context/http_history.json, not synthesize it (see _contract/proxy.md)." },
+                "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "OPTIONAL, ADDITIVE value band for this action (does it move money, change an account, export data, cross a trust boundary?). A strategist ORDER + DEPTH ranking input only — never routes, never a ledger, never lowers the recall floor; absent = neutral (standard)." },
+                "data_classes": { "type": "array", "items": { "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"] }, "description": "OPTIONAL sensitive data classes this action touches or returns." }
               }
             }
           }
@@ -96,7 +98,9 @@
           "scope_states": { "type": "array", "items": { "type": "string", "pattern": "^st-[0-9]{3,}$" }, "description": "state ids this invariant governs" },
           "scope_actions": { "type": "array", "items": { "type": "string", "pattern": "^ac-[0-9]{3,}$" }, "description": "action ids whose abuse could violate it" },
           "break_impact": { "type": "string", "description": "the concrete impact if it breaks (money, access, data, quota) — so the executor rates severity to the real effect" },
-          "route": { "enum": ["business-logic", "race-condition", "auth-bypass", "idor", "privesc"], "description": "the executor best placed to prove a violation of this invariant" }
+          "route": { "enum": ["business-logic", "race-condition", "auth-bypass", "idor", "privesc"], "description": "the executor best placed to prove a violation of this invariant" },
+          "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "OPTIONAL, ADDITIVE value band for the asset this invariant governs. A strategist ORDER + DEPTH ranking input only — never routes, never a ledger, never lowers the recall floor; absent = neutral (standard)." },
+          "data_classes": { "type": "array", "items": { "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"] }, "description": "OPTIONAL sensitive data classes implicated if this invariant breaks." }
         }
       }
     },

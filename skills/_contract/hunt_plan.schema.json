@@ -27,6 +27,7 @@
   "$defs": {
     "entry": {
       "type": "object",
+      "description": "one ranked class the strategist is ordering. `asset_value` (optional) carries the target-value/HVT ranking input (from target_model.json) alongside `severity_ceiling` — both are informational ranking inputs, never a cap on reporting and never a skip.",
       "required": ["rank", "class", "queue_state", "depth_budget", "rationale"],
       "additionalProperties": false,
       "properties": {
@@ -55,6 +56,16 @@
         "severity_ceiling": {
           "enum": ["critical", "high", "medium", "low", "info"],
           "description": "the worst plausible impact if this class lands — a ranking input, never a cap on what is reported."
+        },
+        "asset_value": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "OPTIONAL, ADDITIVE target-value (HVT) ranking input for this class, derived from target_model.json (crown_jewels / sensitive_flows whose surface_refs intersect this class's routed surface, falling back to surface_ledger element asset_value). INFORMATIONAL like severity_ceiling: a high asset_value raises this class's rank (hunted sooner) and justifies depth_budget=deep + diversity_pass — ORDER + DEPTH only. It never skips a class, writes no ledger, and can never lower the deterministic recall floor; absent = neutral.",
+          "properties": {
+            "score": { "type": "integer", "minimum": 0, "maximum": 100, "description": "MAX value score (scripts/value_rank.py) over this class's routed high-value surface elements." },
+            "tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "the value band this class's surface tops out at." },
+            "hvt_refs": { "type": "array", "items": { "type": "string" }, "description": "target_model crown_jewel / sensitive_flow ids that justify the value (an audit trail for the ranking)." }
+          }
         },
         "depth_budget": { "$ref": "#/$defs/depth_budget" },
         "rationale": { "type": "string", "description": "why this class sits at this rank and budget — the reviewable reasoning." }
