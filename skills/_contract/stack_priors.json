@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "ledger_owner": "coverage.py",
+  "description": "Cross-run, stack-GENERIC first-probe ORDER-prior pack for the strategist: for a detected generic stack shape, which already-routed classes to probe first. ORDER-ONLY (never a router signal, never a ledger, never a recall-floor input); structurally leak-free (carries no host/url/id/secret/email/IP -- only generic stack tokens + routing-map class ids + neutral rationale).",
+  "priors": [
+    {
+      "stack": "spa-js",
+      "first_probe": ["xss", "api", "authz", "prototype-pollution", "open-redirect", "cors"],
+      "rationale": "Client-rendered JS single-page apps route user input through DOM sinks and a JSON API: probe DOM/reflected XSS, API object-authz, and client-side prototype pollution first."
+    },
+    {
+      "stack": "server-rendered",
+      "first_probe": ["xss", "sqli", "injection", "csrf", "auth"],
+      "rationale": "Server-rendered HTML reflects input into pages and backend queries: probe reflected/stored XSS, SQL injection, and template/command injection first, then CSRF."
+    },
+    {
+      "stack": "api-rest",
+      "first_probe": ["api", "authz", "auth", "injection", "ssrf"],
+      "rationale": "A REST/JSON API's dominant risk is broken object/function-level authorization: probe API object-authz and IDOR first, then auth, injection and SSRF."
+    },
+    {
+      "stack": "api-graphql",
+      "first_probe": ["api", "authz", "injection", "ssrf"],
+      "rationale": "GraphQL endpoints expose a broad object graph: probe API/GraphQL object-authz and IDOR first, then injection and SSRF via resolvers."
+    },
+    {
+      "stack": "php-cms",
+      "first_probe": ["file", "sqli", "injection", "exposed-surface", "xss"],
+      "rationale": "PHP content-management stacks are prone to file-inclusion/upload and SQL injection: probe path-traversal/upload and SQLi first, then exposed surface."
+    },
+    {
+      "stack": "java-enterprise",
+      "first_probe": ["injection", "xxe", "ssrf", "api", "auth"],
+      "rationale": "Enterprise Java stacks favor deserialization and XML parsing: probe deserialization/command injection, XXE, and SSRF first, then API authz."
+    },
+    {
+      "stack": "node-ssr",
+      "first_probe": ["injection", "prototype-pollution", "ssrf", "xss", "api"],
+      "rationale": "Node server-rendered stacks route input through template/command and merge sinks: probe template/command injection, prototype pollution, and SSRF first."
+    }
+  ]
+}

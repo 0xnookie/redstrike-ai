@@ -42,6 +42,17 @@ except ImportError:  # pragma: no cover - path fallback
     _esc = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_esc)
 
+# Shared tier/data-class constants live in value_rank.py — import, never redefine (the crown-jewel lens
+# reuses CROWN_JEWEL / SENSITIVE for its "is this a high-value asset?" test). Value is a TAG here, never a
+# routing signal and never a recall-floor input; the lens only ADDS a gap.
+try:
+    import value_rank as _vr  # when scripts/ is on sys.path
+except ImportError:  # pragma: no cover - path fallback
+    import importlib.util as _ilu2
+    _vspec = _ilu2.spec_from_file_location("value_rank", str(Path(__file__).resolve().parent / "value_rank.py"))
+    _vr = _ilu2.module_from_spec(_vspec)
+    _vspec.loader.exec_module(_vr)
+
 
 def _triggers_by_cat(map_categories) -> dict:
     return {c["id"]: set(c.get("triggers", []) or []) for c in map_categories}
@@ -562,6 +573,91 @@ def objective_gaps(objectives, resolved_ids) -> list:
     return out
 
 
+# --- CROWN-JEWEL DEPTH LENS (V9) — the recall altitude asks "were the crown jewels hunted the DEEPEST?" ---
+# coverage.py proves every class was accounted for; audit() proves an accounted-for clear is trustworthy;
+# this ADDS one more recall lens: a class whose routed surface TOUCHES a crown-jewel / sensitive asset (per
+# target_model.json crown_jewels, or a surface element tagged asset_value crown-jewel/sensitive) but which
+# cleared WITHOUT being hunted to full depth. Value is a TAG, never a routing signal: this lens is PURELY
+# ADDITIVE — it only ADDS a `crown-jewel-shallow` gap, NEVER removes an existing gap, lowers the recall
+# floor, or changes a verdict. A bad/empty value model only wastes ordering budget — never a silent miss.
+# UNKNOWN = NEUTRAL: an absent depth budget / absent value model fires NOTHING (byte-identical to before).
+_DEEP_DEPTH_TOKENS = frozenset({"deep", "full", "exhaustive", "max", "maximum", "thorough"})
+
+
+def _depth_token(entry) -> str:
+    """The depth-budget token a ledger entry recorded (lower-cased), or '' when none is recorded. An ABSENT
+    budget is NEUTRAL — it never fires the depth branch (UNKNOWN = NEUTRAL, never auto-high). Pure."""
+    for k in ("depth_budget", "depth", "budget"):
+        v = (entry or {}).get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip().lower()
+    return ""
+
+
+def crown_jewel_gaps(categories, crown_jewel_classes, signals, map_categories, escalations=None) -> list:
+    """Emit `crown-jewel-shallow` recall gaps (PURE — inputs injected, unit-testable, no I/O).
+
+    A class whose routed surface reaches a crown-jewel / sensitive asset but which cleared without full-depth
+    hunting is a HIGH recall gap — the highest-value assets must be hunted the DEEPEST. Two triggers:
+      (a) EMPTY on the crown-jewel surface with the escalation ladder UNEXHAUSTED — reuses `escalation.assess`
+          EXACTLY as the `shallow-clear` branch in `audit()` does (same prior derivation, same verdict test).
+      (b) a CROWN-JEWEL class run at a recorded depth-budget BELOW `deep` (an under-budgeted crown jewel).
+
+    crown_jewel_classes: {class_id: tier} where tier ∈ {value_rank.CROWN_JEWEL, value_rank.SENSITIVE} — the
+      coverage-ledger classes a crown-jewel/sensitive asset is reached through (load_and_audit computes this
+      from target_model.json crown_jewels surface_refs/asset_ref + surface asset_value tags; injected here so
+      the function is pure). Empty/missing ⇒ [] (no new gaps — byte-identical).
+
+    ADDITIVE ONLY: this NEVER removes a gap, lowers the floor, or changes a verdict; it coexists with the
+    ordinary `shallow-clear` gap for the same class (a crown-jewel surface deserves the elevated signal too).
+    """
+    cj = {}
+    for k, v in (crown_jewel_classes or {}).items():
+        key = str(k).strip()
+        tier = str(v or "").strip().lower()
+        if key and tier in (_vr.CROWN_JEWEL, _vr.SENSITIVE):
+            cj[key] = tier
+    if not cj:
+        return []
+    sig = set(signals or ())
+    esc_done = escalations or {}
+    trig = _triggers_by_cat(map_categories)
+    out = []
+    for c in categories or ():
+        cid = c.get("id")
+        if cid not in cj:
+            continue
+        tier = cj[cid]
+        st = c.get("status")
+        matched = set(c.get("triggers_matched") or [])
+        high_prior = bool(matched) or bool(trig.get(cid, set()) & sig)
+        n = c.get("findings_count") or 0
+        reasons = []
+        # (a) empty + ladder unexhausted — mirror the shallow-clear branch (same assess() call).
+        if st == "attempted" and n == 0:
+            prior = "high" if high_prior else "low"
+            a = _esc.assess(cid, 0, prior, escalations_done=esc_done.get(cid, []))
+            if a["verdict"] == "escalate":
+                reasons.append("it is EMPTY on this surface with the escalation ladder unexhausted ("
+                               + ", ".join(a["remaining"][:4]) + ")")
+        # (b) crown-jewel class hunted at a recorded depth-budget below `deep`.
+        if tier == _vr.CROWN_JEWEL and st in ("attempted", "blocked"):
+            depth = _depth_token(c)
+            if depth and depth not in _DEEP_DEPTH_TOKENS:
+                reasons.append(f"it was hunted at depth-budget '{depth}' (below 'deep') on a crown-jewel asset")
+        if reasons:
+            out.append({"category": cid, "type": "crown-jewel-shallow", "severity": "high",
+                        "detail": (f"class '{cid}' reaches a {tier} asset but " + "; and ".join(reasons)
+                                   + " — the highest-value assets must be hunted the DEEPEST, so a clear "
+                                   "here is not yet trustworthy for a crown-jewel surface"),
+                        "suggested_action": ("hunt this class to FULL depth on the crown-jewel surface "
+                                   "(exhaust its escalation ladder / raise its depth budget to 'deep'), or "
+                                   "record an honest accept with a named blocker (recall_audit.py --accept "
+                                   "crown-jewel-shallow:" + str(cid) + " --blocker <named-blocker> --reason ...)")})
+    out.sort(key=lambda g: g["category"] or "")
+    return out
+
+
 def _load_objectives(eng: Path) -> list:
     """The engagement's declared objectives [{id, question?, maps_to?}, ...] from the generated
     runtime/scope.json (written by scope.build_projection). [] when none are declared / the file is absent —
@@ -778,6 +874,121 @@ def _load_recon_depth(eng: Path):
     return None
 
 
+def _load_target_model(eng: Path):
+    """Parse target_model.json (root OR a subdir — strategist/, runtime/, …), or None when absent/unreadable.
+    Best-effort + stdlib-only: a missing value model no-ops the crown-jewel lens (byte-identical to before)."""
+    for p in [eng / "target_model.json"] + sorted(eng.glob("*/target_model.json")):
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return None
+    return None
+
+
+def _load_surface_ledger(eng: Path):
+    """Parse surface_ledger.json (root OR a subdir), or None when absent/unreadable. Best-effort."""
+    for p in [eng / "surface_ledger.json"] + sorted(eng.glob("*/surface_ledger.json")):
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return None
+    return None
+
+
+def _tier_rank(t) -> int:
+    """crown-jewel outranks sensitive outranks everything else (so a class reached by both keeps the higher)."""
+    return {_vr.CROWN_JEWEL: 2, _vr.SENSITIVE: 1}.get(str(t or "").strip().lower(), 0)
+
+
+def _agent_to_cat(map_categories) -> dict:
+    """{agent-or-category-id: owning category id} from the routing map — so a surface `consumed_by` a family
+    leg (e.g. 'jwt') resolves to its coverage-ledger category ('auth'). Unknown ids map to themselves."""
+    out = {}
+    for c in (map_categories or ()):
+        cid = str(c.get("id") or "").strip()
+        if not cid:
+            continue
+        out.setdefault(cid, cid)
+        for a in (c.get("agents") or []):
+            a = str(a).strip()
+            if a:
+                out[a] = cid
+    return out
+
+
+def _crown_jewel_classes(eng: Path, map_categories) -> dict:
+    """Best-effort {class_id: tier(crown-jewel|sensitive)} of coverage-ledger classes whose ROUTED surface
+    TOUCHES a crown-jewel/sensitive asset. Two sources, both read-only (value is a TAG, never a routing
+    signal):
+      1. a surface_ledger element tagged `asset_value.tier` ∈ {crown-jewel, sensitive} — its `consumed_by`
+         classes touch that asset.
+      2. a target_model.json crown jewel (value.tier ∈ {crown-jewel, sensitive}) whose `asset_ref` /
+         `surface_refs` resolve to a surface element — that element's `consumed_by` classes touch it.
+    Each consumed_by id is recorded under BOTH its raw id and its owning routing-map category, so the lens
+    matches whether the ledger keys classes by family or by leg. Missing target_model/surface_ledger ⇒ {}
+    (the lens then no-ops — byte-identical). Imports the tier constants from value_rank; never redefines them."""
+    tm = _load_target_model(eng)
+    surf = _load_surface_ledger(eng)
+    surfaces = (surf or {}).get("surfaces") if isinstance(surf, dict) else None
+    surfaces = surfaces if isinstance(surfaces, list) else []
+    a2c = _agent_to_cat(map_categories)
+    out = {}
+
+    def _touch(agents, tier):
+        tier = str(tier or "").strip().lower()
+        if tier not in (_vr.CROWN_JEWEL, _vr.SENSITIVE):
+            return
+        for a in (agents or []):
+            a = str(a).strip()
+            if not a:
+                continue
+            for key in {a, a2c.get(a, a)}:
+                if _tier_rank(tier) > _tier_rank(out.get(key, "")):
+                    out[key] = tier
+
+    by_id = {}
+    for s in surfaces:
+        if not isinstance(s, dict):
+            continue
+        sid = str(s.get("id") or "").strip()
+        if sid:
+            by_id[sid] = s
+        av = s.get("asset_value") if isinstance(s.get("asset_value"), dict) else {}
+        _touch(s.get("consumed_by"), av.get("tier"))
+
+    for cj in ((tm or {}).get("crown_jewels") or []):
+        if not isinstance(cj, dict):
+            continue
+        val = cj.get("value") if isinstance(cj.get("value"), dict) else {}
+        tier = str(val.get("tier") or "").strip().lower()
+        if tier not in (_vr.CROWN_JEWEL, _vr.SENSITIVE):
+            continue
+        refs = []
+        if str(cj.get("asset_ref") or "").strip():
+            refs.append(str(cj.get("asset_ref")).strip())
+        for r in (cj.get("surface_refs") or []):
+            if str(r).strip():
+                refs.append(str(r).strip())
+        for ref in refs:
+            el = by_id.get(ref)
+            if el is not None:
+                _touch(el.get("consumed_by"), tier)
+                continue
+            rl = ref.lower()
+            if len(rl) < 4:
+                continue
+            for s in surfaces:
+                if not isinstance(s, dict):
+                    continue
+                sid = str(s.get("id") or "").strip().lower()
+                sval = str(s.get("value") or "").strip().lower()
+                if rl == sid or rl == sval or rl in sid or rl in sval:
+                    _touch(s.get("consumed_by"), tier)
+    return out
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
@@ -875,6 +1086,26 @@ def load_and_audit(eng: Path) -> dict:
         res["summary"]["high"] += sum(1 for g in ogaps if g["severity"] == "high")
         from collections import Counter as _C2
         for _t, _n in _C2(g["type"] for g in ogaps).items():
+            res["summary"].setdefault("by_type", {})[_t] = _n
+    # fold in the CROWN-JEWEL depth lens (V9 — the recall altitude asks "were the crown jewels hunted the
+    # DEEPEST?"): a class whose routed surface TOUCHES a crown-jewel/sensitive asset (target_model.json
+    # crown_jewels surface_refs/asset_ref, or a surface element tagged asset_value crown-jewel/sensitive) but
+    # which cleared without full-depth hunting is a `crown-jewel-shallow` recall gap. Best-effort + ADDITIVE,
+    # exactly like the folds above: value is a TAG, never a routing signal — this ONLY adds a gap, never
+    # removes one, lowers the floor, or changes a verdict. Missing target_model/surface_ledger ⇒ no new gaps,
+    # byte-identical recall report.
+    try:
+        _cj_classes = _crown_jewel_classes(eng, mp.get("categories", []))
+        cjgaps = (crown_jewel_gaps(led.get("categories", []), _cj_classes, _load_signals(eng),
+                                   mp.get("categories", []), escalations) if _cj_classes else [])
+    except Exception:  # noqa: BLE001 — a value-model read must never take the recall audit down
+        cjgaps = []
+    if cjgaps:
+        res["gaps"] = cjgaps + res["gaps"]
+        res["summary"]["total"] += len(cjgaps)
+        res["summary"]["high"] += sum(1 for g in cjgaps if g["severity"] == "high")
+        from collections import Counter as _C3
+        for _t, _n in _C3(g["type"] for g in cjgaps).items():
             res["summary"].setdefault("by_type", {})[_t] = _n
     # fold in the MEASURED evidence-sufficiency numbers (the "no measured numbers" roadmap gap): aggregate
     # every finding's evidence_score so the recall dump emits how well the findings are actually proven, not
@@ -1225,6 +1456,58 @@ def selftest() -> None:
     assert objective_resolved_by_findings({"id": "O", "maps_to": ["CWE-639"]}, acc) is True
     # no objectives -> no gaps (byte-identical to before).
     assert objective_gaps([], set()) == []
+
+    # 12) CROWN-JEWEL depth lens (V9): a class reaching a crown-jewel/sensitive asset that cleared without
+    #     full-depth hunting is a `crown-jewel-shallow` HIGH gap. PURE (crown-jewel classes injected).
+    cj_led = [{"id": "sqli", "status": "attempted", "findings_count": 0,
+               "triggers_matched": ["param:injectable"]}]
+    # (a) empty + ladder unexhausted on a crown-jewel class -> one crown-jewel-shallow gap.
+    g = crown_jewel_gaps(cj_led, {"sqli": _vr.CROWN_JEWEL}, {"param:injectable"}, mapc)
+    assert len(g) == 1 and g[0]["type"] == "crown-jewel-shallow" and g[0]["severity"] == "high", g
+    assert g[0]["category"] == "sqli" and "crown-jewel" in g[0]["detail"], g
+    # a SENSITIVE-tier class fires the same empty+unexhausted branch.
+    gs = crown_jewel_gaps(cj_led, {"sqli": _vr.SENSITIVE}, {"param:injectable"}, mapc)
+    assert len(gs) == 1 and gs[0]["type"] == "crown-jewel-shallow" and "sensitive" in gs[0]["detail"], gs
+    # exhausted ladder on the crown-jewel class -> NOT a gap (deeply-hunted).
+    assert crown_jewel_gaps(cj_led, {"sqli": _vr.CROWN_JEWEL}, {"param:injectable"}, mapc,
+                            escalations={"sqli": _esc.ladder_for("sqli")}) == []
+    # a class NOT reaching a crown jewel -> no crown-jewel gap (the ordinary shallow-clear still fires in audit).
+    assert crown_jewel_gaps(cj_led, {}, {"param:injectable"}, mapc) == []
+    assert crown_jewel_gaps(cj_led, {"xss": _vr.CROWN_JEWEL}, {"param:injectable"}, mapc) == []
+    assert audit(cj_led, {"param:injectable"}, mapc)["gaps"][0]["type"] == "shallow-clear"  # unchanged
+    # (b) a crown-jewel class hunted at a recorded depth-budget BELOW `deep` is a gap (even with findings);
+    #     a `deep` budget, or an ABSENT budget (UNKNOWN = NEUTRAL), fires nothing on the depth branch.
+    depth_led = [{"id": "idor", "status": "attempted", "findings_count": 2,
+                  "triggers_matched": ["flow:auth"], "depth_budget": "standard"}]
+    gd = crown_jewel_gaps(depth_led, {"idor": _vr.CROWN_JEWEL}, {"flow:auth"}, mapc)
+    assert len(gd) == 1 and gd[0]["type"] == "crown-jewel-shallow" and "below 'deep'" in gd[0]["detail"], gd
+    assert crown_jewel_gaps([{"id": "idor", "status": "attempted", "findings_count": 2,
+                              "depth_budget": "deep"}], {"idor": _vr.CROWN_JEWEL}, set(), mapc) == []
+    assert crown_jewel_gaps([{"id": "idor", "status": "attempted", "findings_count": 2}],
+                            {"idor": _vr.CROWN_JEWEL}, set(), mapc) == []  # absent depth = neutral
+    # the depth branch is crown-jewel-only (a SENSITIVE class at a shallow budget with findings is not flagged).
+    assert crown_jewel_gaps(depth_led, {"idor": _vr.SENSITIVE}, set(), mapc) == []
+
+    # 13) crown-jewel fold in load_and_audit: a surface element tagged asset_value crown-jewel, consumed by a
+    #     ledger class that cleared shallow -> a folded crown-jewel-shallow gap; no target_model ⇒ byte-identical.
+    import tempfile as _tf2
+    with _tf2.TemporaryDirectory() as _cjd:
+        _eng = Path(_cjd)
+        (_eng / "coverage_ledger.json").write_text(json.dumps({"categories": [
+            {"id": "sqli", "status": "attempted", "findings_count": 0,
+             "triggers_matched": ["param:injectable"]}]}), encoding="utf-8")
+        base = load_and_audit(_eng)
+        assert not any(x["type"] == "crown-jewel-shallow" for x in base["gaps"]), base  # no value model yet
+        (_eng / "surface_ledger.json").write_text(json.dumps({"surfaces": [
+            {"id": "param:q", "kind": "param", "value": "id@/account", "status": "tested",
+             "consumed_by": ["sqli"], "asset_value": {"tier": "crown-jewel", "score": 90}}]}), encoding="utf-8")
+        folded = load_and_audit(_eng)
+        assert any(x["type"] == "crown-jewel-shallow" and x["category"] == "sqli" for x in folded["gaps"]), folded
+        assert folded["summary"]["by_type"].get("crown-jewel-shallow") == 1, folded["summary"]
+        # an honest accept routes through the SAME writer as every other gap (a named blocker, no ladder).
+        ok, _m = write_accept(_eng, "crown-jewel-shallow:sqli", blockers=["opaque-session"], ladder_run=[],
+                              reason="unseeded test data on the crown-jewel store; nothing to extract")
+        assert ok, _m
 
     print("recall_audit selftest: OK")
 

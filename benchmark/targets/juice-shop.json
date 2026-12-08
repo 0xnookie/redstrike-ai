@@ -31,5 +31,9 @@
     "Security through Obscurity": ["secrets"],
     "Miscellaneous": ["business-logic"]
   },
-  "notes": "Answer key is enumerable and machine-checkable via GET /api/Challenges (each challenge has a boolean `solved`). Recall = solved / total, computed overall and per native Juice Shop category. `category_map` ties each Juice Shop category to the Redstrike routing-map categories that should cover it (context, not used for scoring)."
+  "truth": [
+    {"id": "cj-sqli-login",   "name": "SQL-injection authentication bypass", "match": {"cwe": "CWE-89"}, "crown_jewel": true},
+    {"id": "cj-sensitive",    "name": "Sensitive data exposure",             "match": {"owasp": "A02"}, "value_tier": "crown-jewel"}
+  ],
+  "notes": "Answer key is enumerable and machine-checkable via GET /api/Challenges (each challenge has a boolean `solved`). Recall = solved / total, computed overall and per native Juice Shop category. `category_map` ties each Juice Shop category to the Redstrike routing-map categories that should cover it (context, not used for scoring). VALUE AXIS (optional, additive): the `truth[]` entries tagged `crown_jewel`/`value_tier` are crown jewels — the highest-value assets. When an engagement dir is scored (`--score --engagement`), a `value_axis` block reports crown-jewel recall, accepted High/Critical findings per $, and a leg-granularity time-to-first-crown-jewel proxy, answering whether value-first reached the high-impact finding earlier/cheaper. The tags are MEASUREMENT context only — they never change the live-API recall (which is unchanged, solved/total) or the recall floor; the shipped recall-only baseline is unaffected."
 }

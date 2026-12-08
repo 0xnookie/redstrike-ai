@@ -11,6 +11,7 @@
 - [ ] Per-finding writeups (CVSS, asset, evidence refs, reproduction, impact, remediation, CWE/WSTG/ATT&CK)
 - [ ] Reproduction/Evidence EMBED the real artifacts as FENCED code blocks (request_response/tool_output/log/poc_script read from disk + reproduction commands) → dark command window; NEVER fabricated; missing ref skipped; secrets redacted; long lines soft-wrapped + oversized blocks page-split (see SKILL §Reproduction & evidence rendering)
 - [ ] Executive summary (scope, dates, risk posture, headline findings)
+- [ ] (if `target_model.json` present) Value-as-impact CONTEXT annotated by `render_report.py` — "Affected asset value" note on matched findings + exec "Crown-jewel coverage" block; CONTEXT ONLY — it NEVER changed any finding's CVSS/VRT/severity or the risk ordering (absent model ⇒ byte-identical report)
 - [ ] Coverage & Limitations section rendered (skipped/blocked/pending categories + untested-surface gaps + blocked hosts; "absence ≠ assurance")
 - [ ] Disproved-candidates appendix rendered (rejected false-positive / open-proof-gap candidates, with the disproof)
 - [ ] Redacted secrets kept redacted

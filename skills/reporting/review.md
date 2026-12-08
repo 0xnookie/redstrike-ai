@@ -2,6 +2,10 @@
 # Inherits _contract/review-base.md. Run: python skills/_contract/verify_completion.py --skill skills/reporting --out <out_dir>
 # Terminal aggregator → liveness only, no verify.md (findings verified upstream).
 # An engagement with zero accepted findings is a valid PASS (empty consolidated array + a report saying so).
+# VALUE-as-impact CONTEXT (render_report.py, when target_model.json is present) is CONTEXT ONLY — it NEVER
+# changes a finding's CVSS score / VRT category / severity / VRT priority or the risk ordering's numeric
+# basis, and is purely additive (absent model ⇒ byte-identical report). It is NOT a gated artifact here;
+# severity remains governed solely by the deterministic cvss.py + vrt.py pipeline.
 
 - [ ] A — Consolidated findings
   - [ ] A.1 `findings_consolidated.json` valid JSON (empty array = no accepted findings → still PASS)

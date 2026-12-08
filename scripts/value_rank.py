@@ -32,7 +32,9 @@ COMPONENTS (each independent; the weights are NAMED constants, summing to 100):
   reachability         (20)  who can reach it. internet-unauth=20 · authed=12 · unknown=10 (recall-safe
                              mid) · internal-only=5. Absent = unknown = 10.
   exploitability_prior (15)  a coarse prior on how exercisable the surface is. high=15 · unknown=12
-                             (recall-safe mid-high) · low=5. Absent = unknown = 12.
+                             (recall-safe mid-high) · low=5. Absent = unknown = 12. `program_prior()`
+                             derives an ORDER-only default for this component from the neutral program_tier
+                             band (flagship->high, else neutral) — it adds NO weight; the sum stays 100.
 
   Total 0-100. Tier bands: crown-jewel >=70 · sensitive 45-69 · standard 20-44 · low <20.
 
@@ -112,6 +114,19 @@ _EXPLOITABILITY_POINTS = {
 }
 _EXPLOITABILITY_DEFAULT = 12  # absent/unrecognized -> unknown (recall-safe mid-high)
 
+# --- program-tier ordinal band (a NEUTRAL reward/maturity ordinal — NOT a weight component) ----------
+# program_tier is a coarse, SOURCE-AGNOSTIC ordinal reward/maturity band: a flagship program (mature,
+# high reward posture) warrants hunting its assets harder/sooner; standard/emerging/unknown are neutral.
+# It is derived WITHOUT any dollar figure or platform name (the bug-bounty skill derives it from the
+# program's own stated reward/maturity posture). It is ORDER-ONLY: it maps to a coarse exploitability_prior
+# DEFAULT that flows through the EXISTING 15-pt `exploitability_prior` component — it is NOT its own weight
+# and does NOT touch the weights-sum-to-100 invariant. UNKNOWN/absent/garbage => NEUTRAL (never auto-high).
+PROGRAM_FLAGSHIP = "flagship"
+PROGRAM_STANDARD = "standard"
+PROGRAM_EMERGING = "emerging"
+PROGRAM_UNKNOWN = "unknown"
+PROGRAM_TIERS = (PROGRAM_FLAGSHIP, PROGRAM_STANDARD, PROGRAM_EMERGING, PROGRAM_UNKNOWN)
+
 _PROVENANCE = ("derived", "operator-asserted")
 
 
@@ -167,6 +182,23 @@ def _exploitability(v) -> tuple:
     key = _norm(v)
     pts = _EXPLOITABILITY_POINTS.get(key, _EXPLOITABILITY_DEFAULT)
     return min(pts, W_EXPLOITABILITY_PRIOR), (key or "unknown")
+
+
+def program_prior(program_tier) -> str:
+    """Coarse ORDER-ONLY exploitability prior derived from the neutral `program_tier` ordinal band.
+
+    Returns an `exploitability_prior` token:
+        flagship                                   -> "high"     (the ONE band that RAISES order)
+        standard / emerging / unknown / absent /   -> "unknown"  (the NEUTRAL path, 12 pts — identical in
+          any unrecognized value                                  effect to an absent prior)
+
+    This is a PRIOR, not a weight: the returned token feeds the EXISTING `exploitability_prior` component
+    (15-pt cap) via score()/rank() — it adds NO new component and never changes the weights-sum-to-100
+    invariant. UNKNOWN = NEUTRAL, never auto-high: only a flagship band lifts the prior above the neutral
+    mid-high, so a missing/unknown program tier can never promote an asset on its own. Pure + deterministic
+    (no I/O); callers (scripts/target_model.py) thread the result into a crown-jewel candidate record only
+    when a program-tier hint is actually present, so an absent hint leaves scoring byte-identical."""
+    return "high" if _norm(program_tier) == PROGRAM_FLAGSHIP else "unknown"
 
 
 def tier_for(score) -> str:
@@ -408,8 +440,26 @@ def selftest() -> int:
     keys = set(score({"id": "k"}).keys())
     assert keys == {"id", "score", "tier", "components", "provenance", "rationale"}, keys
 
+    # 11) program-tier prior: ORDER-only, flows through the EXISTING exploitability_prior component.
+    #     flagship -> high; standard/emerging/unknown/absent/garbage -> neutral path. Weights untouched.
+    assert _WEIGHT_TOTAL == 100, "program prior must not disturb the weights-sum-to-100 invariant"
+    assert program_prior("flagship") == "high"
+    for t in (PROGRAM_STANDARD, PROGRAM_EMERGING, PROGRAM_UNKNOWN, "", None, "mystery-tier"):
+        assert program_prior(t) == "unknown", t  # everything non-flagship resolves to the NEUTRAL path
+    # an empty record is STILL 22/standard — the prior adds no component and changes nothing on its own.
+    assert score({"id": "e2"})["score"] == 22 and score({"id": "e2"})["tier"] == STANDARD
+    # a flagship prior lifts exploitability_prior from the neutral 12 to the high 15 (+3), nothing else.
+    base = score({"id": "pp"})
+    flag = score({"id": "pp", "exploitability_prior": program_prior("flagship")})
+    assert base["components"]["exploitability_prior"] == 12, base
+    assert flag["components"]["exploitability_prior"] == 15, flag
+    assert flag["score"] == base["score"] + 3, (flag, base)
+    # a NON-flagship prior is byte-identical to an absent prior (both land on the neutral 12).
+    neutral = score({"id": "pp", "exploitability_prior": program_prior("standard")})
+    assert neutral == base, (neutral, base)
+
     print("value_rank.py selftest: OK (weights->100; bands crown>=70/sensitive45-69/standard20-44/low<20; "
-          "unknown=neutral; orders-never-drops)")
+          "unknown=neutral; program-prior flagship->high/else neutral; orders-never-drops)")
     return 0
 
 

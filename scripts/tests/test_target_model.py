@@ -209,6 +209,105 @@ class Robustness(unittest.TestCase):
             self.assertEqual(doc["engagement"], "acme-2026-12")
 
 
+class ValuePriors(unittest.TestCase):
+    """V8c: the two OPTIONAL additive value priors — a program-tier exploitability default and OSINT
+    data-sensitivity hints. Both raise ORDER only; absent both, the model is byte-identical (backward-
+    compatible)."""
+
+    def _mk(self, base, name, scope=None, osint=None, program_intel=None):
+        e = pathlib.Path(base) / name
+        e.mkdir(parents=True)
+        # one data-bearing API asset (returns pii) -> a sensitive-tier crown-jewel candidate
+        _write(e, "api_context.json", {
+            "endpoints": [{"id": "ae-pii", "path": "/api/account/profile", "method": "GET",
+                           "required_role": "user", "returns_fields": ["email", "dob"]}]})
+        if scope is not None:
+            _write(e, "scope.json", scope)
+        if osint is not None:
+            _write(e, "osint.json", osint)
+        if program_intel is not None:
+            _write(e, "program_intel.json", program_intel)
+        return e
+
+    @staticmethod
+    def _pii_cj(model):
+        for cj in model.get("crown_jewels", []):
+            if "pii" in cj.get("value", {}).get("data_classes", []) or "profile" in cj["name"].lower():
+                return cj
+        return None
+
+    def test_program_tier_parsing(self):
+        self.assertEqual(tm._program_tier({"program_tier": "flagship"}, {}), "flagship")
+        self.assertEqual(tm._program_tier({"program": {"tier": "Emerging"}}, {}), "emerging")
+        self.assertEqual(tm._program_tier({}, {"program_tier": "standard"}), "standard")
+        self.assertIsNone(tm._program_tier({}, {}))
+
+    def test_flagship_and_osint_raise_matching_asset(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = tm.assemble(self._mk(td, "base", scope={"mission": "shop"}))
+            enh = tm.assemble(self._mk(td, "enh",
+                                       scope={"mission": "shop", "program_tier": "flagship"},
+                                       osint={"data_sensitivity": ["pci"]}))
+            bcj, ecj = self._pii_cj(base), self._pii_cj(enh)
+            self.assertIsNotNone(bcj)
+            self.assertIsNotNone(ecj)
+            # the combination RAISES the matching asset's score; its tier never DROPS.
+            self.assertGreater(ecj["value"]["score"], bcj["value"]["score"])
+            self.assertLessEqual(vr.TIERS.index(ecj["value"]["tier"]),
+                                 vr.TIERS.index(bcj["value"]["tier"]))
+            # OSINT pci folded into the crown-jewel data_classes + an osint:<cue> evidence tag.
+            self.assertIn("pci", ecj["value"].get("data_classes", []))
+            self.assertTrue(any(str(x).startswith("osint:") for x in ecj.get("evidence", [])))
+            # flagship lifted the exploitability_prior component to the high band (12 -> 15).
+            self.assertIn("exploitability_prior 15", ecj["value"].get("rationale", ""))
+            self.assertIn("exploitability_prior 12", bcj["value"].get("rationale", ""))
+            # audit trail records the OSINT contribution only in the enhanced model.
+            self.assertIn("osint", enh.get("inputs_seen", []))
+            self.assertNotIn("osint", base.get("inputs_seen", []))
+
+    def test_osint_never_promotes_an_unknown_asset(self):
+        # OSINT must NOT fabricate data-handling on a non-data-bearing asset. An engagement whose only
+        # asset is a bare privilege boundary (no data classes) gains no data class from OSINT.
+        with tempfile.TemporaryDirectory() as td:
+            e = pathlib.Path(td) / "boundary-only"
+            e.mkdir(parents=True)
+            _write(e, "authz_context.json", {
+                "endpoints": [{"path": "/admin/users", "method": "GET", "required_role": "admin"}]})
+            _write(e, "osint.json", {"data_sensitivity": ["pci"]})
+            model = tm.assemble(e)
+            for cj in model.get("crown_jewels", []):
+                self.assertNotIn("pci", cj.get("value", {}).get("data_classes", []),
+                                 "OSINT must not fabricate data-handling on a boundary-only asset")
+
+    def test_absent_hints_is_byte_identical(self):
+        # an osint.json WITHOUT a data-sensitivity hint + a scope/program_intel WITHOUT a tier change
+        # nothing (only engagement/generated_at differ).
+        def strip(m):
+            m = dict(m)
+            m.pop("generated_at", None)
+            m.pop("engagement", None)
+            return m
+        with tempfile.TemporaryDirectory() as td:
+            nohint = tm.assemble(self._mk(td, "noh", scope={"mission": "shop"}))
+            feeders_no_hint = tm.assemble(self._mk(td, "fnh", scope={"mission": "shop"},
+                                                   osint={"subdomains": ["x"]},
+                                                   program_intel={"notes": "n"}))
+            self.assertEqual(strip(nohint), strip(feeders_no_hint))
+
+    def test_non_flagship_tier_is_byte_identical(self):
+        # a non-flagship program tier resolves to the neutral path (byte-identical to no tier at all).
+        def strip(m):
+            m = dict(m)
+            m.pop("generated_at", None)
+            m.pop("engagement", None)
+            m.get("inputs_seen", []) and m["inputs_seen"].sort()
+            return m
+        with tempfile.TemporaryDirectory() as td:
+            notier = tm.assemble(self._mk(td, "nt", scope={"mission": "shop"}))
+            standard = tm.assemble(self._mk(td, "st", scope={"mission": "shop", "program_tier": "standard"}))
+            self.assertEqual(strip(notier), strip(standard))
+
+
 class SchemaValidation(unittest.TestCase):
     """The assembled model must validate against skills/_contract/target_model.schema.json.
 

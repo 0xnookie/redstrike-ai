@@ -8,6 +8,7 @@
 - [ ] Public leaks / secrets (GitHub dorks, pastes, breach refs) — RECORDED, not used
 - [ ] Cloud assets (buckets, apps)
 - [ ] Tech/stack + dork hits
+- [ ] Data-sensitivity classified from PUBLIC signals → neutral `data_sensitivity` tokens into osint.json (ORDER-only value hint for target_model.py; never skips a class or lowers the floor)
 - [ ] T0 public-posture snapshot recorded (cert issuer / exposed assets / tech) for `surface_diff` re-run diffing
 
 ## Build

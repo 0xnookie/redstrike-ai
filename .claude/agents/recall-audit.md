@@ -15,8 +15,18 @@ should have been found but wasn't?** You did NOT run the hunt — be adversarial
 
 1. Run the deterministic engine: `python scripts/recall_audit.py ENG` → a ranked list of recall gaps
    (`shallow-clear`, `skipped-but-signalled`, `weak-skip-reason`, `pending-at-close`, `untested-surface`,
-   `no-ledger`). It also folds in the escalation ladder (`scripts/escalation.py`): an empty high-prior
-   class whose ladder is unexhausted is a `shallow-clear`, not a clean result.
+   `crown-jewel-shallow`, `no-ledger`). It also folds in the escalation ladder (`scripts/escalation.py`): an
+   empty high-prior class whose ladder is unexhausted is a `shallow-clear`, not a clean result.
+
+   **Lens — were the CROWN JEWELS hunted the DEEPEST?** Beyond "did every class clear trustworthily?", ask
+   the value question: did the HIGHEST-value assets (the crown-jewel / sensitive targets in
+   `target_model.json`, or a surface element tagged `asset_value` crown-jewel/sensitive) get the DEEPEST
+   budget and the FULLEST escalation? The engine emits a deterministic `crown-jewel-shallow` gap for any
+   class that reaches a crown-jewel/sensitive asset but cleared without full-depth hunting (empty with the
+   ladder unexhausted, or a crown-jewel class run below a `deep` budget) — READ those and adjudicate each as
+   a REAL-MISS unless the crown jewel was genuinely exhausted. This is a RECALL (false-negative) lens: value
+   is a TAG that only ADDS this gap — it NEVER lets you skip a class, lower the recall floor, or down-rate a
+   finding; a low-value class still owes the full ladder.
 1b. Run the re-convergence check: `python scripts/reconverge.py --validate ENG` (`reconvergence.md`). An
    un-converged inbox means surface discovered DURING the hunt (an internal host, a new identity, a leaked
    API base-url / subdomain / params) was never routed back — treat each as a REAL-MISS: `--apply` and run
