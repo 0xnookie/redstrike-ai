@@ -26,6 +26,13 @@ Run the 7 base checks + the chain gauntlet on each chain in `findings.json`.
       must be ABSENT from `chains.json` + `findings.json` — present only as a `dropped` record in
       `probes.json` / the report (a `counterevidence.md` ruled-out / open-proof-gap, never a silently
       emitted chain). A chain reappearing with the unproven leg → reject.
+- [ ] **A `chain_candidates.json` candidate is an ADVISORY LEAD, never a finding.** If the engagement emitted
+      `chain_candidates.json`, confirm it is treated as a hunt lead ONLY: no candidate appears in
+      `findings.json` / `chains.json` unless it `promoted_to` a chain whose EVERY `steps[].finding_id`
+      resolves to a reviewer-accepted finding (re-read each leg's `finding_id` in the probe class's own
+      findings.json — a `confirmed` leg MUST carry a reviewer-accepted `finding_id`; a `candidate`/`refuted`
+      leg MUST carry none). The candidate artifact writes NO ledger and skips NO class. A candidate counted
+      as a finding, or a chain promoted from a candidate with an unconfirmed leg → reject.
 - [ ] **Feasibility rated honestly.** `demonstrated` requires end-to-end PoC evidence (`poc/<id>/`);
       otherwise `plausible` (each link realistic) or `theoretical`. Don't label a chain `demonstrated`
       without the evidence.

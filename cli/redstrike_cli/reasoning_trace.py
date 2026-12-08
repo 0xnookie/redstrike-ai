@@ -7,7 +7,8 @@ whose edges are the relations between them:
 
     goal     a top-level objective of the engagement (derived from scope).
     intent   a HYPOTHESIS formed under a goal — "is <class> present on <target>?" (one per routed
-             vulnerability category).
+             vulnerability category). OPTIONALLY carries a live BELIEF STATE (``prior``/``belief``/
+             ``status``) overlaid from the strategist's ``target_hypotheses.json`` thesis ledger.
     fact     EVIDENCE gathered while testing a hypothesis — a positive observation that produced a
              finding, or the negative/ruled-out observation that closed the hypothesis.
     finding  a produced finding, CROSS-REFERENCED by its stable finding id (``finding_id``) so a
@@ -18,8 +19,18 @@ Edges (``source`` → ``target``, upstream → downstream):
     spawns        goal → intent        (the goal spawned this line of inquiry)
     yields        intent → fact        (testing the hypothesis yielded this evidence)
     proves        fact → finding       (the evidence proves this finding)
-    derived_from  fact → intent        (a prior fact motivated a deeper hypothesis) — reserved for
-                  inline emission; not auto-derived from artifacts here.
+    derived_from  fact → intent        (a prior fact motivated a deeper hypothesis) — emitted INLINE
+                  when a target thesis cites a prior finding/fact as the evidence that motivated it.
+
+BELIEF OVERLAY (strictly additive, ORDER/overlay only — never a control plane)
+  When the strategist has authored ``<eng>/target_hypotheses.json`` (the belief-updated thesis
+  ledger), each thesis anchored to a class is overlaid onto that class's intent node as OPTIONAL
+  ``prior`` / ``belief`` (0..1 confidences) + ``status`` (open|supported|refuted). A thesis whose
+  ``evidence[]`` cites a prior finding id emits the reserved ``derived_from`` edge from that fact to
+  the intent it motivated. This is a pure reasoning OVERLAY: it never marks a class skipped, writes a
+  ledger, or lowers a recall floor — a refuted thesis only lowers the strategist's RANK. Absent that
+  artifact (every legacy engagement), no belief fields and no ``derived_from`` edges are emitted and
+  the trace is byte-identical to before — the close-time emit and the console graph work unchanged.
 
 DESIGN / HONESTY
   * STRICTLY ADDITIVE + CRASH-SAFE. The trace is an overlay: an absent, partial, or malformed trace
@@ -53,6 +64,15 @@ SPAWNS = "spawns"
 YIELDS = "yields"
 PROVES = "proves"
 DERIVED_FROM = "derived_from"
+
+# --- intent belief (hypothesis) statuses -------------------------------------
+# The belief overlay vocabulary, identical to target_hypotheses.schema.json's `status` enum. A thesis is
+# `open` until evidence moves it to `supported` or `refuted`; a `refuted` thesis only re-ranks its class
+# DOWN (strategist ORDER), it is NEVER a skip.
+HYP_OPEN = "open"
+HYP_SUPPORTED = "supported"
+HYP_REFUTED = "refuted"
+_HYP_STATUSES = frozenset({HYP_OPEN, HYP_SUPPORTED, HYP_REFUTED})
 
 # Finding statuses that count as a delivered finding (mirrors diagnostics.ACCEPTED_STATUSES).
 ACCEPTED_STATUSES = frozenset({"verified", "accepted", "remediated"})
@@ -141,13 +161,62 @@ def _is_accepted(finding: dict) -> bool:
     return status in ACCEPTED_STATUSES or verdict in ("accepted", "blocked")
 
 
+# --- belief-overlay extraction (pure) ----------------------------------------
+def _confidence(x):
+    """A belief/prior confidence coerced to a float in [0,1], else None (so a malformed value is simply
+    not overlaid rather than fatal)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    if v < 0.0 or v > 1.0:
+        return None
+    return v
+
+
+def hypotheses_list(obj):
+    """The thesis records from a parsed target_hypotheses.json — the ``hypotheses`` array of the ledger
+    wrapper, or a bare list. None/other shapes ⇒ empty list (never fatal)."""
+    if isinstance(obj, dict) and isinstance(obj.get("hypotheses"), list):
+        return [h for h in obj["hypotheses"] if isinstance(h, dict)]
+    if isinstance(obj, list):
+        return [h for h in obj if isinstance(h, dict)]
+    return []
+
+
+def _evidence_finding_ids(hyp: dict) -> list:
+    """The finding ids a thesis cites as the prior evidence that motivated it (used to emit the
+    ``derived_from`` fact→intent edge). Accepts the evidence[] entries that look like finding ids
+    (RS-YYYY-NNN...), tolerating either bare strings or {ref|id|finding_id} dicts. Pure."""
+    out: list = []
+    for e in (hyp.get("evidence") or []):
+        ref = None
+        if isinstance(e, str):
+            ref = e
+        elif isinstance(e, dict):
+            ref = e.get("finding_id") or e.get("ref") or e.get("id")
+        if isinstance(ref, str):
+            tok = ref.strip()
+            if tok.startswith("RS-"):
+                out.append(tok)
+    return out
+
+
 # --- the pure builder --------------------------------------------------------
 def build_trace(scope: dict | None, coverage_ledger: dict | None,
-                findings: list | None, chains: list | None = None) -> dict:
+                findings: list | None, chains: list | None = None,
+                hypotheses: list | None = None) -> dict:
     """Compose the full trace document (``version``/``nodes``/``edges``) from already-parsed inputs.
 
     Deterministic and pure. Every node carries a stable id; finding nodes cross-reference the
     EXISTING finding ids (``finding_id``). Shapes that can't be used are skipped, never fatal.
+
+    ``hypotheses`` (OPTIONAL) is the strategist's ``target_hypotheses.json`` thesis records: each
+    thesis anchored to a class overlays its live BELIEF (``prior``/``belief``/``status``) onto that
+    class's intent node and, when it cites a prior finding as evidence, emits the ``derived_from``
+    fact→intent edge. ``None`` (every legacy engagement) ⇒ no belief fields, no ``derived_from`` edges,
+    and a byte-identical trace. The overlay is ORDER/annotation only — it never adds, drops, or
+    reclassifies a finding/category.
     """
     scope = scope if isinstance(scope, dict) else {}
     findings = [f for f in (findings or []) if isinstance(f, dict) and f.get("id")]
@@ -248,6 +317,47 @@ def build_trace(scope: dict | None, coverage_ledger: dict | None,
                   "meta": {"verdict": (f.get("review") or {}).get("verdict") if isinstance(f.get("review"), dict) else None}})
         add_edge(fact_id, find_node_id, PROVES)
 
+    # --- BELIEF OVERLAY: fold the strategist's target_hypotheses.json onto the intent nodes ---
+    # Each thesis anchored to a class stamps its live prior/belief/status onto that class's intent
+    # (ensuring the intent exists — a thesis the strategist authored is itself a grounded reasoning
+    # step), and a thesis that cites a prior finding as the evidence that MOTIVATED it emits the
+    # reserved derived_from fact→intent edge. Overlay only: never a finding, never a skip, never a
+    # ledger. Absent hypotheses ⇒ this whole block is a no-op (legacy trace unchanged).
+    node_by_id = {n["id"]: n for n in nodes}
+    for hyp in (hypotheses or []):
+        if not isinstance(hyp, dict):
+            continue
+        anchor = hyp.get("anchor") if isinstance(hyp.get("anchor"), dict) else {}
+        cls = anchor.get("class") or hyp.get("class")
+        if not isinstance(cls, str) or not cls.strip():
+            continue
+        cls = cls.strip()
+        iid = ensure_intent(cls)                         # creates the intent if the class had none yet
+        node = node_by_id.get(iid)
+        if node is None:                                  # ensure_intent just added it → re-index
+            node = next((n for n in nodes if n["id"] == iid), None)
+            if node is not None:
+                node_by_id[iid] = node
+        if node is None:
+            continue
+        prior = _confidence(hyp.get("prior"))
+        belief = _confidence(hyp.get("belief"))
+        status = str(hyp.get("status") or "").strip().lower()
+        if prior is not None:
+            node["prior"] = prior
+        if belief is not None:
+            node["belief"] = belief
+        if status in _HYP_STATUSES:
+            node["status"] = status                       # intent-node hypothesis status (open|supported|refuted)
+        hid = hyp.get("id")
+        if isinstance(hid, str) and hid:
+            meta = node.get("meta") if isinstance(node.get("meta"), dict) else {}
+            meta = dict(meta); meta["hypothesis_id"] = hid
+            node["meta"] = meta
+        # derived_from: a prior fact (its finding's fact node) motivated this deeper hypothesis.
+        for fin_id in _evidence_finding_ids(hyp):
+            add_edge(f"fact:{fin_id}", iid, DERIVED_FROM)
+
     return {"version": TRACE_SCHEMA_VERSION, "nodes": nodes, "edges": edges}
 
 
@@ -307,7 +417,14 @@ def assemble(eng_dir) -> dict:
     coverage = _load_json(eng_dir / "coverage_ledger.json")
     findings = discover_findings(eng_dir)
     chains = _load_json(eng_dir / "attack_chains.json")
-    doc = build_trace(scope, coverage, findings, chains)
+    # OPTIONAL belief overlay — the strategist's target_hypotheses.json thesis ledger (root or runtime/).
+    # Absent (every legacy engagement) ⇒ hypotheses=[] ⇒ no belief fields / no derived_from edges.
+    hyps = None
+    for rel in ("target_hypotheses.json", "runtime/target_hypotheses.json"):
+        hyps = _load_json(eng_dir / rel)
+        if hyps is not None:
+            break
+    doc = build_trace(scope, coverage, findings, chains, hypotheses_list(hyps))
     doc["engagement"] = (scope.get("engagement") if isinstance(scope, dict) else None) or eng_dir.name
     doc["generated_at"] = _now_iso()
     return doc

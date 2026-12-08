@@ -53,6 +53,7 @@ from pathlib import Path
 
 from . import diagnostics
 from . import gate as gatemod
+from . import reasoning_trace
 from . import scope as scopemod
 from . import ui
 from .engines import RunResult
@@ -1054,6 +1055,121 @@ def _strategist_clause(eng_dir: Path) -> str:
             "only — it never changes WHICH classes run or lowers any floor.")
 
 
+# --- target-hypothesis loop (belief-updated thesis ORDER — ORDER + CONTEXT only) ---------------------
+def read_target_hypotheses(eng_dir: Path) -> dict | None:
+    """The strategist's target_hypotheses.json thesis ledger (engagement root, else runtime/). None when
+    absent/malformed (every legacy engagement) — the hypothesis loop then does NOTHING (recall-safe)."""
+    for rel in ("target_hypotheses.json", "runtime/target_hypotheses.json"):
+        doc = _read_json(Path(eng_dir) / rel)
+        if doc is not None:
+            return doc
+    return None
+
+
+def _exhaustion_gap_classes(eng_dir: Path) -> set:
+    """The coverage categories the cross-model exhaustion-adversary flagged as gaps
+    (runtime/exhaustion_review.json gaps[].category). Used READ-ONLY to surface the matching open theses
+    FIRST (belief feedback: a gap-flagged thesis is 'needs-work', re-confirm it next). Pure/tolerant —
+    an absent/malformed review ⇒ empty set."""
+    doc = _read_json(Path(eng_dir) / "runtime" / "exhaustion_review.json")
+    out: set = set()
+    if isinstance(doc, dict):
+        for g in doc.get("gaps") or []:
+            if isinstance(g, dict) and isinstance(g.get("category"), str) and g["category"].strip():
+                out.add(g["category"].strip())
+    return out
+
+
+# Value bands worth testing soonest (crown-jewel first). Absent/unknown tier sorts last within a band.
+_THESIS_TIER_RANK = {"crown-jewel": 0, "sensitive": 1, "standard": 2, "low": 3}
+
+
+def open_theses(hyps_doc: dict | None, *, gap_classes=frozenset(), max_list: int = 12) -> list:
+    """The top theses to TEST/CONFIRM next, from target_hypotheses.json — PURE ordering over the ledger.
+
+    Surfaces only `open` theses (test them) and `supported` theses not yet driven to a finding (confirm /
+    promote / chain). A `refuted` thesis is NEVER surfaced here — it only re-ranks its class DOWN in the
+    strategist plan, it is not work to do. Ordering (belief-feedback aware):
+      1. open theses whose anchor.class is an exhaustion/recall GAP (`gap_flagged`) — re-confirm first;
+      2. remaining open theses by (value_tier band, descending prior);
+      3. supported-but-unpromoted theses (drive them to a reviewer-accepted finding / chain).
+    Each item is normalized to {id, claim, class, host, path, prior, belief, status, value_tier, test,
+    gap_flagged}. Deterministic + tolerant (a malformed record is skipped). This REORDERS which thesis to
+    probe next — it never adds/skips a class and never lowers a floor."""
+    out: list = []
+    for h in reasoning_trace.hypotheses_list(hyps_doc):
+        status = str(h.get("status") or "").strip().lower()
+        if status not in ("open", "supported"):
+            continue
+        if status == "supported" and h.get("resulted_in"):
+            continue                                       # already promoted → not pending work
+        anchor = h.get("anchor") if isinstance(h.get("anchor"), dict) else {}
+        cls = str(anchor.get("class") or h.get("class") or "").strip()
+        try:
+            prior = float(h.get("prior")) if h.get("prior") is not None else 0.0
+        except (TypeError, ValueError):
+            prior = 0.0
+        out.append({
+            "id": h.get("id") or "?", "claim": str(h.get("claim") or "").strip(),
+            "class": cls, "host": anchor.get("host"), "path": anchor.get("path"),
+            "prior": prior, "belief": h.get("belief"), "status": status,
+            "value_tier": h.get("value_tier"), "test": str(h.get("test") or "").strip(),
+            "gap_flagged": bool(cls and cls in gap_classes and status == "open"),
+        })
+    out.sort(key=lambda t: (
+        0 if t["gap_flagged"] else 1,
+        0 if t["status"] == "open" else 1,
+        _THESIS_TIER_RANK.get(str(t.get("value_tier") or "").strip(), 4),
+        -t["prior"],
+        str(t["id"]),
+    ))
+    return out[:max_list]
+
+
+def _hypothesis_clause(eng_dir: Path, *, max_list: int = 12) -> str:
+    """Render the strategist's open/high-prior target theses into a THESIS-ORDERING + CONTEXT resume
+    directive — a sibling of `_estate_focus_clause` / `_strategist_clause`. It names the crown-jewel /
+    attack theses to TEST or CONFIRM next (gap-flagged theses first, then by value band × prior) and the
+    benign test each needs, so the wave probes the highest-belief, highest-value hypotheses first and
+    feeds each outcome back to the strategist re-rank (which belief-updates the ledger). ORDER + CONTEXT
+    ONLY (restated in the directive so the engine can't read it as license): a thesis is a LEAD, never a
+    finding and never a control plane — confirming one still runs the owning class's executor + its
+    '*-verify' reviewer + the approval gate; a refuted/low-belief thesis only re-ranks its class DOWN and
+    NEVER skips it or lowers its recall floor (every class stays routed + owed the FULL escalation
+    ladder). '' when there is no target_hypotheses.json (every legacy engagement), so the healthy path is
+    byte-for-byte unchanged."""
+    theses = open_theses(read_target_hypotheses(eng_dir),
+                         gap_classes=_exhaustion_gap_classes(eng_dir), max_list=max_list)
+    if not theses:
+        return ""
+    bullets = []
+    for t in theses:
+        where = f" [{t['class']}]" if t.get("class") else ""
+        if t.get("host"):
+            where += f" on {t['host']}"
+        if t.get("path"):
+            where += f" {t['path']}"
+        flag = " (GAP-flagged — re-confirm)" if t.get("gap_flagged") else (
+            " (supported — drive to a finding/chain)" if t["status"] == "supported" else "")
+        tier = f" · value={t['value_tier']}" if t.get("value_tier") else ""
+        prior = f" · prior={t['prior']:.2f}" if isinstance(t.get("prior"), (int, float)) else ""
+        test = f" — test: {t['test']}" if t.get("test") else ""
+        bullets.append(f"  - {t['id']}{where}{flag}{tier}{prior}: {t['claim']}{test}")
+    return (
+        " TARGET THESES (belief-ranked hunt ORDER — the strategist's target_hypotheses.json): the crown-"
+        "jewel / attack theses with the highest belief × value to TEST or CONFIRM next (GAP-flagged theses "
+        "first — those an exhaustion/recall gap re-opened). Probe these FIRST, run each one's benign test, "
+        "and feed every outcome back to the `strategist` re-rank so it belief-updates the ledger (a "
+        "supported thesis raises its class, a refuted one lowers it). This is ORDER + CONTEXT ONLY: a "
+        "thesis is a LEAD, never a finding and never a control plane — confirming one still goes through "
+        "the owning class's executor + its '*-verify' reviewer + the approval gate (the sole paths to a "
+        "finding / a gated action), and a refuted or low-belief thesis only re-ranks its class DOWN, it "
+        "NEVER skips a class or lowers the recall floor (every class stays routed and owed its FULL "
+        "escalation ladder):\n"
+        + "\n".join(bullets)
+    )
+
+
 # --- operator steering inbox (mid-run steering seam) -------------------------
 # A bounded operator channel that reshapes the NEXT leg without a stop/relaunch. `redstrike steer` appends a
 # timestamped {ts, kind, text, consumed:false} record to runtime/steering_inbox.jsonl. At the LEG BOUNDARY
@@ -1411,6 +1527,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
             "whole run at a gate."
             + chain_clause
             + _strategist_clause(eng_dir)
+            + _hypothesis_clause(eng_dir)
             + _estate_focus_clause(eng_dir)
             + _steering_clause(eng_dir)
         )
@@ -1480,6 +1597,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         "then write the report."
         + chain_clause
         + _strategist_clause(eng_dir)
+        + _hypothesis_clause(eng_dir)
         + _estate_focus_clause(eng_dir)
         + _steering_clause(eng_dir)
         + volatile
@@ -1945,6 +2063,19 @@ def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
                          f"exploit approval)"))
     except Exception:
         pass
+    # 7. REASONING-PROVENANCE TRACE at the LEG BOUNDARY (V7): re-derive + persist runtime/reasoning_trace.json
+    #    NOW (not only at close in __main__) so the belief store is LIVE across legs — the strategist's
+    #    target_hypotheses.json beliefs overlay onto the intent nodes (prior/belief/status) and a thesis that
+    #    cites a prior finding emits its derived_from edge, each refreshed as findings land. Strictly additive
+    #    + overlay-only (writes no ledger, skips no class, lowers no floor) and best-effort — a write error is
+    #    surfaced as one warning, never raised, never alters the loop outcome. Absent target_hypotheses.json ⇒
+    #    the trace is byte-identical to the close-time one (no belief fields).
+    try:
+        tpath = reasoning_trace.write(eng, reasoning_trace.assemble(eng))
+        emit(ui.info(f"reasoning trace refreshed at leg boundary: {tpath}"))
+    except Exception as exc:  # noqa: BLE001 — surface, never abort the leg
+        emit(ui.warn(f"reasoning trace: could not refresh runtime/reasoning_trace.json ({exc}) — "
+                     f"the belief overlay will lag until the close-time emit"))
 
 
 def annotate_record(record: dict, loop: "LoopResult") -> dict:

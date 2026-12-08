@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/chain_candidates.schema.json",
+  "title": "Redstrike Attack-Chain Candidates",
+  "description": "VALUE-TARGETED CANDIDATE kill chains emitted by the attack-chain-discovery capability agent in its chain-FIRST phase: ordered HYPOTHESES toward high-value END-STATES (anon -> auth-bypass -> money-movement action; userA -> idor -> PII store), generated from flow_context.json (states/transitions/invariants, value_tier) + target_model.json (crown_jewels/sensitive_flows/trust_boundaries) BEFORE any leg is proven. This is the PROACTIVE complement to chains.json (attack_chain.schema.json), which composes ALREADY-ACCEPTED findings. A candidate is a LEAD, never a finding and never a control plane: it drives WHICH legs the hunt probes next, ranked by (end-state value_tier x feasibility). Each leg names a routed class + an anchor + the precondition it needs; a leg is CONFIRMED only when its own already-approval-gated probe -> <class>-verify reviewer ACCEPTS it (then it carries a finding_id). A candidate PROMOTES into chains.json ONLY when EVERY leg is confirmed, and that promotion is RE-VERIFIED independently by the UNCHANGED scripts/chain_validate.py gate (every steps[].finding_id must resolve to an accepted/blocked finding) -- this artifact is never the authority. A refuted leg DROPS the candidate (status dropped); it never ships. ABSOLUTE INVARIANT -- ORDER + LEAD only: it never marks a class/host skipped, writes NO ledger (coverage.py is the SOLE ledger owner), can never lower the deterministic recall floor, and never authorizes an exploit (Approvals + the per-class *-verify reviewers stay the sole gates). CONFIRMED-vs-CANDIDATE leg rule (mirrors estate_plan.schema.json): a `confirmed` leg MUST cite a reviewer-accepted finding_id; a `candidate`/`refuted` leg cites none. There is deliberately NO 'assumed'/'hypothesized' leg status -- an unproven leg is a candidate, full stop, so it can never be laundered into a confirmed one. Additive + backward-compatible: an engagement with no candidate phase simply emits no chain_candidates.json (legacy behavior byte-identical).",
+  "type": "object",
+  "required": ["target", "generated_at", "candidates"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this candidate document (current = 1). Optional and backward-compatible (mirrors coverage_ledger.map_version / attack_chain.version)." },
+    "target": { "type": "string" },
+    "engagement": { "type": "string" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "scope_ref": { "type": "string" },
+    "inputs_seen": {
+      "type": "array", "items": { "type": "string" },
+      "description": "which inputs this generation pass actually read (e.g. flow_context.json, target_model.json, surface_ledger.json) -- an audit trail of what the candidates were derived from."
+    },
+    "ledger_owner": {
+      "type": "string",
+      "const": "coverage.py",
+      "description": "MUST remain 'coverage.py' -- a constant assertion that this candidate artifact is NOT the ledger owner and wrote no ledger. Informational; the generator never touches a ledger regardless of this field."
+    },
+    "candidates": {
+      "type": "array",
+      "description": "the ranked candidate chains. ORDER + LEAD only: a candidate names already-routed classes to probe sooner; it never skips a class and never authorizes exploitation.",
+      "items": { "$ref": "#/$defs/candidate" }
+    },
+    "notes": { "type": "string", "description": "free-form rationale for this candidate-generation pass as a whole." }
+  },
+  "$defs": {
+    "confidence": {
+      "enum": ["high", "medium", "low"],
+      "description": "lead quality / provability band: high = every leg looks reachable/near-confirmable; low = an inferred/assumed link. A RANKING input only."
+    },
+    "data_class": {
+      "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"],
+      "description": "a sensitive data class (neutral, source-agnostic vocabulary)."
+    },
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The reusable per-asset VALUE object (identical in shape to target_model / surface_ledger $defs/value): an ordinal value band (+ optional 0-100 score from scripts/value_rank.py), the data classes touched, and the WHY. A RANKING input only -- never a routing signal, never a ledger, never a recall-floor input. All fields OPTIONAL; an empty object is neutral (treated as `standard`).",
+      "properties": {
+        "tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "ordinal value band; absent = neutral (standard)." },
+        "score": { "type": "integer", "minimum": 0, "maximum": 100, "description": "deterministic 0-100 value score from scripts/value_rank.py." },
+        "data_classes": { "type": "array", "items": { "$ref": "#/$defs/data_class" }, "description": "the sensitive data classes the end-state asset handles/returns." },
+        "signals": { "type": "array", "items": { "type": "string" }, "description": "WHY, as neutral path/param/scope cues (e.g. 'scope:payment', 'returns_fields:email,dob'). Value-rationale cues, NOT the closed routing-signal vocabulary." },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "rationale": { "type": "string", "description": "one-line human rationale for the tier/score." }
+      }
+    },
+    "end_state": {
+      "type": "object",
+      "required": ["label"],
+      "additionalProperties": false,
+      "description": "the high-value END-STATE the candidate reaches for -- the point of the chain. Its value_tier x the candidate feasibility drives the rank.",
+      "properties": {
+        "kind": {
+          "enum": ["account-takeover", "money-movement", "account-change", "data-exfiltration", "privilege-escalation", "tenant-crossing", "auth-bypass", "full-compromise", "other"],
+          "description": "the end-state family (shapes severity and which flows rate highest)."
+        },
+        "label": { "type": "string", "description": "human-readable end-state, e.g. 'move funds from victim account', 'read another tenant's PII store'." },
+        "node_ref": { "type": "string", "description": "a stable reference to the end-state asset/state when known: a flow_context state id (st-NNN), or a target_model crown_jewel / sensitive_flow id. Provenance, not proof." },
+        "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "the value band of the end-state (the primary ranking axis); absent = neutral (standard)." }
+      }
+    },
+    "leg": {
+      "type": "object",
+      "required": ["order", "class", "status"],
+      "additionalProperties": false,
+      "description": "one hypothesized leg of the candidate chain: a routed class to PROBE + the anchor it probes + the precondition it needs and the capability it provides for the next leg. A leg is proven ONLY through its own approval-gated probe -> <class>-verify reviewer; nothing here is a finding.",
+      "properties": {
+        "order": { "type": "integer", "minimum": 1, "description": "1-based position of this leg in the chain (ascending)." },
+        "class": { "type": "string", "description": "the routed Tier-2 category id this leg is probed through (redstrike-<class> + its <class>-verify reviewer), e.g. 'auth-bypass', 'idor', 'business-logic'. It must already be a routed class -- naming it here is ORDER, never a new route." },
+        "role": { "enum": ["entry", "precondition", "pivot", "escalation", "exfil"], "description": "the leg's role in the chain (mirrors attack_chain steps[].role + source_context chain_candidates roles)." },
+        "anchor": { "type": "string", "description": "the surface element / endpoint / flow_context state|transition|action id (st-/tr-/ac-) this leg probes." },
+        "precondition": { "type": "string", "description": "the state this leg needs to already hold -- satisfied by the previous leg's `provides` (entry legs need none)." },
+        "provides": { "type": "string", "description": "the capability/state this leg yields that satisfies the NEXT leg's precondition (output->precondition linkage)." },
+        "status": {
+          "enum": ["candidate", "confirmed", "refuted"],
+          "description": "THE confirmed-vs-candidate leg rule. `candidate` = a HYPOTHESIS not yet probe-confirmed (carries no finding_id). `confirmed` = this leg's own <class>-verify reviewer returned review.verdict==accepted (MUST carry `finding_id`). `refuted` = probed but NOT reviewer-accepted -> this DROPS the parent candidate (status dropped); it carries no finding_id. There is deliberately NO 'assumed'/'hypothesized' status: an unproven leg is a candidate, full stop -- it can never be laundered into a confirmed leg."
+        },
+        "finding_id": {
+          "type": "string",
+          "pattern": "^RS-[0-9]{4}-[0-9]{3,}$",
+          "description": "set ONLY on a `confirmed` leg: the reviewer-ACCEPTED finding id (RS-YYYY-NNN) from the probe class's own findings.json. When the candidate promotes into chains.json this SAME id becomes a steps[].finding_id, where scripts/chain_validate.py (UNCHANGED) RE-VERIFIES independently that it resolves to an accepted/blocked finding."
+        },
+        "feasibility": { "$ref": "#/$defs/confidence", "description": "how provable this leg looks (a ranking input)." },
+        "rationale": { "type": "string", "description": "why this leg is hypothesized / what evidence suggests it may hold." }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "required": ["id", "title", "target_end_state", "legs", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^cand-[0-9]{3,}$", "description": "candidate-chain id (distinct from chains.json's chain-NNN and source_context's scc-NNN)." },
+        "title": { "type": "string" },
+        "target_end_state": { "$ref": "#/$defs/end_state" },
+        "legs": {
+          "type": "array",
+          "minItems": 2,
+          "description": "the ordered hypothesized legs (>=2: a promoted chain needs >=2 steps, mirroring chain_validate / attack_chain). A single high-value probe is NOT a chain candidate -- it is ordinary strategist-ranked work.",
+          "items": { "$ref": "#/$defs/leg" }
+        },
+        "value": { "$ref": "#/$defs/value", "description": "the end-state value object, typically populated from scripts/value_rank.py.score() over the end-state's cues." },
+        "feasibility": { "$ref": "#/$defs/confidence", "description": "aggregate provability of the whole chain (a ranking input; typically the weakest leg's feasibility)." },
+        "rank": { "type": "integer", "minimum": 1, "description": "1 = the top candidate to hunt (highest end-state value_tier x feasibility). ORDER only -- the orchestrator works candidates in ascending rank; it never lets a low rank skip a class." },
+        "score": { "type": "number", "description": "optional composite ordering score (value_tier x feasibility); informational -- `rank` is authoritative." },
+        "status": {
+          "enum": ["candidate", "confirmed", "dropped"],
+          "description": "the candidate lifecycle, never stronger than its weakest leg. `candidate` = >=1 leg is still `candidate` (a hypothesis to hunt). `confirmed` = EVERY leg is `confirmed` (ready to PROMOTE into chains.json via the UNCHANGED chain_validate gate). `dropped` = >=1 leg is `refuted` (it NEVER ships -- recorded as a ruled-out lead, like a counterevidence open-proof-gap). There is NO 'skipped' state: a candidate is a lead the hunt works, never a skip."
+        },
+        "promoted_to": {
+          "type": "string",
+          "pattern": "^chain-[0-9]{3,}$",
+          "description": "set ONLY on a `confirmed` candidate: the chains.json chain-NNN id this candidate was promoted into. The promotion is RE-VERIFIED by scripts/chain_validate.py; this field is a provenance back-reference, not proof. Absent = not yet promoted / still a lead."
+        },
+        "source_refs": {
+          "type": "array", "items": { "type": "string" },
+          "description": "the flow_context (st-/tr-/ac-/inv-/fl- ids) + target_model (crown_jewel / sensitive_flow / trust_boundary ids) this candidate was derived from -- provenance, not proof."
+        },
+        "rationale": { "type": "string", "description": "why this candidate ranks here, naming the high-value end-state and the weak legs it hypothesizes." }
+      }
+    }
+  }
+}

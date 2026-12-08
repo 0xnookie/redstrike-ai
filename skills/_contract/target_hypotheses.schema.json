@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/target_hypotheses.schema.json",
+  "title": "Redstrike Target-Hypothesis Ledger",
+  "description": "The strategist's belief-updated TARGET-HYPOTHESIS ledger (<engagement>/target_hypotheses.json): the explicit crown-jewel / attack THESES the hunt is testing, each with a prior, the evidence seen, an updated belief, and a status (open|supported|refuted). Authored by the `strategist` skill from target_model.json + the recon feeders, and RE-RANKED (belief-updated) on each strategist pass — a supported high-value thesis ranks its class SOONER and justifies a deeper depth-budget; a refuted thesis re-ranks its class DOWN. It GENERALIZES the per-hunter, class-local hunter-base `hypotheses.jsonl` (hypothesis -> test -> outcome) to the whole engagement. It is a RANKING artifact + a reasoning OVERLAY, ORDER-ONLY and ORTHOGONAL to the router: a thesis is a LEAD, never a finding and never a control plane. It writes NO ledger (coverage.py is the sole ledger owner), is NEVER a routing signal, and can NEVER skip a class or lower the deterministic recall floor — a refuted/low-belief thesis only lowers the strategist's ORDER, never the class's full escalation obligation. A bad/empty thesis ledger only wastes ordering budget. The reasoning_trace overlay mirrors each thesis's belief onto its intent node (and emits a derived_from edge from a cited prior finding). Every field but engagement/generated_at/hypotheses is OPTIONAL; a sparse ledger is valid, and an absent ledger = neutral (rank on structure alone).",
+  "type": "object",
+  "required": ["engagement", "generated_at", "hypotheses"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this thesis ledger (drift guard; backward-compatible). Current: 1." },
+    "engagement": { "type": "string" },
+    "generated_at": { "type": "string", "description": "ISO-8601 timestamp this thesis ledger was authored / last re-ranked." },
+    "iteration": { "type": "integer", "minimum": 0, "description": "the strategist re-rank iteration this ledger was last updated on (mirrors hunt_plan.json's iteration)." },
+    "hypotheses": {
+      "type": "array",
+      "description": "the engagement's target theses. REQUIRED (may be an empty array): the strategist always emits this key so the reasoning_trace overlay + the runloop `_hypothesis_clause` can read it, even when recon surfaced no thesis yet.",
+      "items": { "$ref": "#/$defs/hypothesis" }
+    },
+    "inputs_seen": { "type": "array", "items": { "type": "string" }, "description": "which inputs this authoring/re-rank actually read (target_model.json, the *_context feeders, notebook, findings, exhaustion_review, the reconverge-reopened classes) — an audit trail of what the beliefs were updated from." },
+    "ledger_owner": { "type": "string", "const": "coverage.py", "description": "MUST remain 'coverage.py' — a constant assertion that this thesis ledger is NOT a ledger and wrote none. Informational; the strategist never touches a ledger regardless of this field." },
+    "notes": { "type": "string", "description": "free-form notes on the thesis set for this pass." }
+  },
+  "$defs": {
+    "status": {
+      "enum": ["open", "supported", "refuted"],
+      "description": "open = not yet decided (test it next); supported = evidence raised belief (rank its class SOONER); refuted = evidence lowered belief (re-rank its class DOWN — NEVER a skip; the class stays routed and owed the full escalation floor)."
+    },
+    "hypothesis": {
+      "type": "object",
+      "required": ["id", "claim", "status"],
+      "additionalProperties": false,
+      "description": "one falsifiable thesis: WHAT might break (claim), WHERE (anchor), the prior/updated belief it holds, the evidence seen, and its status. A LEAD/ORDER — never a finding (a confirmed thesis's proof is a reviewer-accepted finding, cross-linked via resulted_in), never a control plane, never an authority to skip a class or approve an exploit.",
+      "properties": {
+        "id": { "type": "string", "description": "stable thesis id, e.g. TH-1." },
+        "claim": { "type": "string", "description": "the concrete, falsifiable claim about how THIS target might break (generalizes hunter-base hypotheses.jsonl `hypothesis`), e.g. 'the /api/transfer money-movement flow lacks a server-side idempotency guard, enabling a double-spend'." },
+        "anchor": { "$ref": "#/$defs/anchor" },
+        "prior": { "type": "number", "minimum": 0, "maximum": 1, "description": "the PRIOR belief (0..1) the claim holds, before testing — seeded from the asset value / feeder richness / recon prior." },
+        "belief": { "type": "number", "minimum": 0, "maximum": 1, "description": "the UPDATED posterior belief (0..1) after the evidence so far. A ranking signal only — it never lowers the recall floor; a low belief only re-ranks the class DOWN." },
+        "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "the value band of the end-state this thesis targets (from target_model.json) — a crown-jewel thesis is worth testing SOONER / DEEPER. Ordering input only." },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "the observations / artifact refs / finding ids (RS-YYYY-NNN) seen for or against the thesis — the belief's audit trail. A finding id here is the prior fact that MOTIVATED the thesis (the reasoning_trace overlay emits a derived_from edge for it) or the proof that supports it; it is a cross-link, never a claim that the thesis is itself a finding."
+        },
+        "test": { "type": "string", "description": "the benign test that would resolve the thesis (generalizes hunter-base hypotheses.jsonl `test`) — what the next hunt leg should run to confirm/refute it." },
+        "status": { "$ref": "#/$defs/status" },
+        "resulted_in": { "type": "string", "pattern": "^RS-[0-9]{4}-[0-9]{3,}$", "description": "-> finding.id, when a supported thesis was driven to a reviewer-ACCEPTED finding (the sole promotion path stays the executor + its *-verify reviewer). A thesis is never itself a finding." },
+        "updated_at": { "type": "string", "description": "ISO-8601 timestamp this thesis's belief/status was last updated." },
+        "rationale": { "type": "string", "description": "one-line human rationale for the current prior/belief/status (reviewable)." }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "WHERE the thesis is anchored — any subset. `class` ties the thesis to a coverage category (the reasoning_trace overlay stamps that class's intent node; the strategist ranks that class). All OPTIONAL.",
+      "properties": {
+        "host": { "type": "string", "description": "the host/subdomain the thesis is about." },
+        "path": { "type": "string", "description": "the path/endpoint the thesis is about." },
+        "class": { "type": "string", "description": "the coverage category id the thesis maps to (e.g. idor, race-condition) — matches coverage_ledger category ids so the belief overlays its intent node and the strategist ranks that class. Ordering only; value is NEVER a routing signal." },
+        "surface_ref": { "type": "string", "description": "-> surface_ledger.surfaces[].id, when the thesis is anchored to a specific surface element." }
+      }
+    }
+  }
+}

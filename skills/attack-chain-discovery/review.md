@@ -4,6 +4,7 @@
 
 - [ ] A — Primitives
   - [ ] A.1 `primitives.json` valid JSON
+  - [ ] A.2 `chain_candidates.json` valid JSON (optional; value-targeted leads — absent → PASS)
 - [ ] B — Chains
   - [ ] B.1 `chains.json` valid JSON (empty array → PASS)
 - [ ] C — Findings
@@ -23,6 +24,7 @@
   "skill": "attack-chain-discovery",
   "artifacts": [
     { "id": "A.1", "path": "primitives.json", "type": "json", "allow_empty_array": true },
+    { "id": "A.2", "path": "chain_candidates.json", "type": "json", "required": false, "allow_empty_array": true, "schema": "skills/_contract/chain_candidates.schema.json" },
     { "id": "B.1", "path": "chains.json", "type": "json", "allow_empty_array": true, "schema": "skills/_contract/attack_chain.schema.json" },
     { "id": "C.1", "path": "findings.json", "type": "json", "allow_empty_array": true, "schema": "skills/_contract/finding.schema.json" },
     { "id": "D.1", "path": "poc", "type": "dir", "required": false },

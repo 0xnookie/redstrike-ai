@@ -1846,8 +1846,75 @@ def _confirmed_by_host(findings) -> dict:
     return out
 
 
+# --- VALUE-WEIGHTED host ordering (the target-value / HVT axis on the HOST dimension) ------------ #
+# A per-host VALUE prior folded into the host sort so a high-VALUE host (payment / admin / PII — a value
+# CHOKE-POINT) out-ranks a higher-SURFACE low-value host (a CDN): "position over severity". ORDER + DEPTH
+# ONLY — identical invariant to the strategist + finding-weighting: value can REORDER a host sooner and
+# DEEPEN its tier (standard -> deep), it NEVER drops a host, never lifts a blocked/zero-surface `sample`
+# host off its floor, writes no ledger, and can never lower the recall floor. With no target_model /
+# no asset_value the term is 0 and the order is BYTE-IDENTICAL to the surface-only ranking.
+HOST_VALUE_WEIGHT = 20          # max value-prior (score=100) contribution to a host's sort priority — on the
+#                                 scale of ~2 accepted findings (finding_weight=10); a prior, never an override.
+HOST_VALUE_DEEP_THRESHOLD = 45  # host_value >= this (the `sensitive` band floor) bumps a standard host -> deep.
+_VALUE_TIER_BANDS = (("crown-jewel", 70), ("sensitive", 45), ("standard", 20), ("low", 0))
+
+
+def _value_tier_for(score) -> str:
+    """Map a 0-100 host value score to its ordinal band (crown-jewel>=70 / sensitive45-69 / standard20-44 /
+    low<20) — mirrors scripts/value_rank.tier_for without a hard import. Pure."""
+    try:
+        s = float(score)
+    except (TypeError, ValueError):
+        return "low"
+    for tier, floor in _VALUE_TIER_BANDS:
+        if s >= floor:
+            return tier
+    return "low"
+
+
+def _host_value_map(surface_ledger, target_model, hosts) -> dict:
+    """{host: MAX asset_value.score routed to it} — the per-host VALUE prior.
+
+    Primary source: each surface element's OPTIONAL `asset_value.score` (populated by surface.py --plan when
+    a target_model exists). Fallback: target_model crown_jewels whose surface_ref / asset_ref / name resolves
+    (via `_host_of`) to a KNOWN host — so value still lands even if the ledger wasn't re-stamped. {} (every
+    host 0) when neither is present, making the value term a strict no-op (byte-identical order). Pure."""
+    out: dict = {}
+    known = set(hosts or [])
+
+    def _bump(raw, score, *, require_known=False):
+        if not isinstance(score, (int, float)):
+            return
+        h = _host_of(raw)
+        if not h or (require_known and h not in known):
+            return
+        s = int(score)
+        if s > out.get(h, 0):
+            out[h] = s
+
+    for s in (surface_ledger or {}).get("surfaces", []) or []:
+        if not isinstance(s, dict):
+            continue
+        av = s.get("asset_value")
+        if isinstance(av, dict) and av.get("score") is not None:
+            _bump(s.get("value") or s.get("host") or "", av.get("score"))
+    for cj in (target_model or {}).get("crown_jewels", []) or []:
+        if not isinstance(cj, dict):
+            continue
+        vobj = cj.get("value") if isinstance(cj.get("value"), dict) else {}
+        score = vobj.get("score")
+        if score is None:
+            continue
+        # a crown-jewel ref may be a bare id (no host) — require_known filters those out, so a bogus
+        # pseudo-host never enters the map.
+        for ref in list(cj.get("surface_refs") or []) + [cj.get("asset_ref"), cj.get("name")]:
+            _bump(ref, score, require_known=True)
+    return out
+
+
 def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_fraction=0.3,
-                 findings=None, finding_weight=10) -> list:
+                 findings=None, finding_weight=10, target_model=None,
+                 value_weight=HOST_VALUE_WEIGHT, value_deep_threshold=HOST_VALUE_DEEP_THRESHOLD) -> list:
     """Rank in-scope hosts by how much attack SURFACE routes to them AND by confirmed PRODUCTIVITY — a host
     that already yielded an ACCEPTED finding is the best place to spend the next wave (chaining, adjacent
     endpoints/objects) — demoting transport-BLOCKED hosts to the `sample` tier so a wave doesn't pour depth
@@ -1860,8 +1927,17 @@ def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_
     never-productive one), and a `standard` host carrying an accepted finding is bumped ONE tier to `deep`.
     It NEVER lifts a `sample` host (a blocked / zero-surface host stays floor-covered) and NEVER drops a host
     — a mis-weight can only RE-ORDER, never lower the recall floor. With no `findings` it is a strict no-op
-    and the ranking is byte-identical to the surface-only order. ORDER + DEPTH-BUDGET only — every host is
-    still listed and still owes full class coverage. Pure (no I/O)."""
+    and the ranking is byte-identical to the surface-only order.
+
+    VALUE-WEIGHTING (`target_model`) is the same ORDER + DEPTH-TIER prior on the VALUE axis: each host's
+    `host_value` (= MAX `asset_value.score` over its surface elements, falling back to a target_model
+    crown-jewel resolving to the host) adds up to `value_weight` to its sort priority, so a high-VALUE host
+    (a payment/admin/PII choke-point) out-ranks a higher-SURFACE low-value host — "position over severity".
+    A `standard` host whose `host_value >= value_deep_threshold` is bumped ONE tier to `deep` (the
+    choke-point -> deep rule). Each valued host also carries an OPTIONAL informational `value` {score,tier}.
+    With no `target_model` / no asset_value the value term is 0, no `value` field is added, and the ranking
+    is BYTE-IDENTICAL to today. Like finding-weighting it NEVER lifts a `sample` host and NEVER drops one.
+    ORDER + DEPTH-BUDGET only — every host is still listed and still owes full class coverage. Pure (no I/O)."""
     hd = host_discovery or {}
     hosts: dict = {}
     for h in (hd.get("live_hosts") or []) + (hd.get("hosts") or []):
@@ -1887,10 +1963,18 @@ def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_
             if bh:
                 blocked_hosts.add(bh)
     confirmed = _confirmed_by_host(findings)   # {host: accepted-finding count}; {} when no findings
-    # finding priority adds `finding_weight` per accepted finding, so a productive host outranks an
-    # equal-surface never-productive one. With no findings every term is 0 -> key == (-surface, host) == today.
+    host_val = _host_value_map(surface_ledger, target_model, hosts)  # {host: max asset value}; {} when none
+
+    def _value_term(h):
+        hv = host_val.get(h, 0)
+        # 0 (int) when no value, so with no target_model the key == (-surface - finding, host) == today.
+        return (value_weight * hv / 100.0) if hv else 0
+    # finding priority adds `finding_weight` per accepted finding + the value prior, so a productive OR a
+    # high-VALUE host outranks an equal-surface never-productive low-value one. With neither, every added
+    # term is 0 -> key == (-surface, host) == the surface-only order (byte-identical).
     ranked = sorted(hosts.items(),
-                    key=lambda kv: (-(kv[1]) - finding_weight * confirmed.get(kv[0], 0), kv[0]))
+                    key=lambda kv: (-(kv[1]) - finding_weight * confirmed.get(kv[0], 0) - _value_term(kv[0]),
+                                    kv[0]))
     n = len(ranked)
     deep_cut = max(1, int(round(n * deep_fraction))) if n else 0
     out = []
@@ -1904,30 +1988,41 @@ def host_ranking(host_discovery, surface_ledger, transport_health=None, *, deep_
             tier = "standard"
         else:
             tier = "sample"              # zero-surface host: floor coverage only, not depth
-        # FINDING BUMP: a productive `standard` host earns `deep` for the next wave (chaining / adjacent
-        # objects). STRICTLY standard->deep — it never lifts a `sample` host (a blocked host stays sampled so
-        # a wave doesn't pour depth into a WAF wall; a zero-surface host stays on its floor tier), so the
-        # recall floor and the WAF-wall demotion are untouched.
-        if fc > 0 and tier == "standard":
+        # FINDING + CHOKE-POINT BUMP: a productive OR high-VALUE `standard` host earns `deep` for the next
+        # wave (chaining / adjacent objects on a payment/admin/PII choke-point). STRICTLY standard->deep — it
+        # never lifts a `sample` host (a blocked host stays sampled so a wave doesn't pour depth into a WAF
+        # wall; a zero-surface host stays on its floor tier), so the recall floor and the WAF-wall demotion
+        # are untouched.
+        hv = host_val.get(host, 0)
+        if tier == "standard" and (fc > 0 or hv >= value_deep_threshold):
             tier = "deep"
-        out.append({"host": host, "rank": i + 1, "surface_count": cnt, "confirmed_findings": fc,
-                    "blocked": host in blocked_hosts, "tier": tier})
+        rec = {"host": host, "rank": i + 1, "surface_count": cnt, "confirmed_findings": fc,
+               "blocked": host in blocked_hosts, "tier": tier}
+        # OPTIONAL informational value tag — added ONLY for a valued host, so with no target_model the host
+        # dict is byte-identical to today (no `value` key at all).
+        if hv > 0:
+            rec["value"] = {"score": hv, "tier": _value_tier_for(hv)}
+        out.append(rec)
     return out
 
 
 def build_host_plan(eng, host_discovery=None, surface_ledger=None, transport_health=None,
-                    findings=None) -> dict:
+                    findings=None, target_model=None) -> dict:
     """The host-plan artifact (ranked hosts + per-host tier) — ORDER + DEPTH-BUDGET only, NEVER a skip.
     `findings` (the engagement's accepted findings) weight a productive host UP the order and may bump it one
-    tier (standard->deep); absent, the ranking is the surface-only order (byte-identical to before)."""
+    tier (standard->deep). `target_model` (the post-recon VALUE model) adds the per-host VALUE prior so a
+    high-value choke-point out-ranks a higher-surface low-value host and may bump standard->deep, and tags
+    each valued host with an OPTIONAL `value` {score,tier}. Both absent => the surface-only order,
+    byte-identical to before."""
     return {
         "engagement": Path(eng).name if eng else "",
         "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "note": ("ORDER + DEPTH-BUDGET only — every in-scope host still owes its FULL class coverage; "
-                 "'sample' is a floor-coverage budget tier, never a skip. A confirmed finding only re-orders "
-                 "/ bumps a host's depth tier, never drops one. coverage.py owns the ledger; this writes "
-                 "none."),
-        "hosts": host_ranking(host_discovery, surface_ledger, transport_health, findings=findings),
+                 "'sample' is a floor-coverage budget tier, never a skip. A confirmed finding or a high "
+                 "asset value only re-orders / bumps a host's depth tier, never drops one. coverage.py owns "
+                 "the ledger; this writes none."),
+        "hosts": host_ranking(host_discovery, surface_ledger, transport_health, findings=findings,
+                              target_model=target_model),
     }
 
 
@@ -1957,7 +2052,8 @@ def host_plan_cmd(eng: Path, as_json: bool = False) -> int:
     surf = _rj(eng / SURFACE_LEDGER_NAME) or {}
     th = _latest_transport_health(eng)
     findings = _discover_findings(eng)   # accepted findings weight a productive host up/into deep (ORDER+tier)
-    doc = build_host_plan(eng, hd, surf, th, findings)
+    tm = _rj(eng / "target_model.json") or {}   # VALUE prior: a high-value choke-point ranks sooner/deeper
+    doc = build_host_plan(eng, hd, surf, th, findings, target_model=tm)
     out = eng / HOST_PLAN_NAME
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(out, json.dumps(doc, indent=2) + "\n")
@@ -1972,7 +2068,8 @@ def host_plan_cmd(eng: Path, as_json: bool = False) -> int:
         for h in doc["hosts"][:20]:
             flag = " [BLOCKED]" if h["blocked"] else ""
             fflag = f" findings={h['confirmed_findings']}" if h.get("confirmed_findings") else ""
-            print(f"- [{h['tier']:^8}] {h['host']:<32} surface={h['surface_count']}{fflag}{flag}")
+            vflag = f" value={h['value']['score']}({h['value']['tier']})" if h.get("value") else ""
+            print(f"- [{h['tier']:^8}] {h['host']:<32} surface={h['surface_count']}{fflag}{vflag}{flag}")
         print(f"\nwrote {out}  (ORDER + depth only — every host still owes full class coverage)")
     return 0
 

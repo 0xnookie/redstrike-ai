@@ -1438,6 +1438,105 @@ def check_target_model():
 check_target_model()
 
 
+def check_chain_candidates():
+    # scripts/chain_candidates.py / attack-chain-discovery writes <eng>/chain_candidates.json: the ADVISORY
+    # value-targeted candidate chains. A drift guard on the invariant-bearing shape (the no-laundering leg
+    # status enum, the closed records, ledger_owner pinned to coverage.py) — a candidate is a LEAD, not a
+    # finding, and an unproven leg can never be laundered into a confirmed one.
+    checked["chain_candidates_schema"] = 1
+    scm = skills_dir / "_contract" / "chain_candidates.schema.json"
+    if not scm.is_file():
+        err("skills/_contract/chain_candidates.schema.json missing (the value-targeted candidate-chain schema)")
+        return
+    try:
+        cc = json.loads(scm.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"chain_candidates.schema.json: invalid JSON: {e}")
+        return
+    if cc.get("additionalProperties") is not False:
+        err("chain_candidates.schema.json: root must be additionalProperties:false (closed advisory artifact)")
+    cprops = cc.get("properties") or {}
+    creq = cc.get("required") or []
+    for req in ("target", "generated_at", "candidates"):
+        if req not in cprops:
+            err(f"chain_candidates.schema.json: root must declare a '{req}' property")
+        if req not in creq:
+            err(f"chain_candidates.schema.json: root must require '{req}'")
+    lo = cprops.get("ledger_owner")
+    if isinstance(lo, dict) and lo.get("const") not in (None, "coverage.py"):
+        err("chain_candidates.schema.json: properties.ledger_owner, if present, must be const 'coverage.py' "
+            "(a candidate is a lead, not a ledger)")
+    cdefs = cc.get("$defs") or {}
+    leg = cdefs.get("leg") or {}
+    if leg.get("additionalProperties") is not False:
+        err("chain_candidates.schema.json: $defs/leg must be additionalProperties:false (closed leg record)")
+    leg_status = ((leg.get("properties") or {}).get("status") or {}).get("enum") or []
+    if leg_status != ["candidate", "confirmed", "refuted"]:
+        err("chain_candidates.schema.json: $defs/leg/status enum must be exactly "
+            f"['candidate','confirmed','refuted'] (the no-laundering rule) — got {leg_status}")
+    fid = (leg.get("properties") or {}).get("finding_id") or {}
+    if not fid.get("pattern"):
+        err("chain_candidates.schema.json: $defs/leg/finding_id must carry an RS-id pattern (a fabricated id is schema-caught)")
+    cand = cdefs.get("candidate") or {}
+    if cand.get("additionalProperties") is not False:
+        err("chain_candidates.schema.json: $defs/candidate must be additionalProperties:false (closed record)")
+    cand_status = ((cand.get("properties") or {}).get("status") or {}).get("enum") or []
+    if cand_status != ["candidate", "confirmed", "dropped"]:
+        err("chain_candidates.schema.json: $defs/candidate/status enum must be exactly "
+            f"['candidate','confirmed','dropped'] — got {cand_status}")
+    if ((cand.get("properties") or {}).get("legs") or {}).get("minItems") != 2:
+        err("chain_candidates.schema.json: $defs/candidate/legs minItems must be 2 (a promoted chain needs >=2 steps)")
+
+
+check_chain_candidates()
+
+
+def check_target_hypotheses():
+    # The strategist writes <eng>/target_hypotheses.json: the belief-updated thesis ledger. A drift guard on
+    # the ranking-only shape — the status vocab is the belief invariant (open|supported|refuted; no skip),
+    # ledger_owner stays pinned to coverage.py (a thesis is a LEAD + an ORDER, never a ledger).
+    checked["target_hypotheses_schema"] = 1
+    scm = skills_dir / "_contract" / "target_hypotheses.schema.json"
+    if not scm.is_file():
+        err("skills/_contract/target_hypotheses.schema.json missing (the strategist thesis-ledger schema)")
+        return
+    try:
+        th = json.loads(scm.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"target_hypotheses.schema.json: invalid JSON: {e}")
+        return
+    if th.get("additionalProperties") is not False:
+        err("target_hypotheses.schema.json: root must be additionalProperties:false (closed ranking artifact)")
+    tprops = th.get("properties") or {}
+    treq = th.get("required") or []
+    for req in ("engagement", "generated_at", "hypotheses"):
+        if req not in tprops:
+            err(f"target_hypotheses.schema.json: root must declare a '{req}' property")
+        if req not in treq:
+            err(f"target_hypotheses.schema.json: root must require '{req}'")
+    if "version" not in tprops:
+        err("target_hypotheses.schema.json: root must declare a 'version' property (drift guard)")
+    lo = tprops.get("ledger_owner")
+    if isinstance(lo, dict) and lo.get("const") not in (None, "coverage.py"):
+        err("target_hypotheses.schema.json: properties.ledger_owner, if present, must be const 'coverage.py' "
+            "(a thesis is a lead, not a ledger)")
+    tdefs = th.get("$defs") or {}
+    status_enum = (tdefs.get("status") or {}).get("enum") or []
+    if status_enum != ["open", "supported", "refuted"]:
+        err("target_hypotheses.schema.json: $defs/status enum must be exactly "
+            f"['open','supported','refuted'] — got {status_enum}")
+    hyp = tdefs.get("hypothesis") or {}
+    if hyp.get("additionalProperties") is not False:
+        err("target_hypotheses.schema.json: $defs/hypothesis must be additionalProperties:false (closed record)")
+    hreq = hyp.get("required") or []
+    for req in ("id", "claim", "status"):
+        if req not in hreq:
+            err(f"target_hypotheses.schema.json: $defs/hypothesis must require '{req}'")
+
+
+check_target_hypotheses()
+
+
 # 22d — execution-PROVENANCE binding (T1.1): the receipt contract that closes the fabrication hole. A
 # dynamic evidence artifact (request_response/oob_callback/dom_capture) must be bound to a REAL wire execution
 # by a receipt, or a fork/subagent that merely Writes a plausible file passes every mechanical gate. This
