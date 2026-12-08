@@ -52,9 +52,11 @@ recall-safe floor, never a replacement for it.
 - **OUTPUT:** `hunt_plan.json` (schema `skills/_contract/hunt_plan.schema.json`), `summary.md`, `logs/`.
 - **DATA / RAG:** inputs = `coverage_ledger.json`, `surface_ledger.json`, the `*_context.json` feeders,
   `notebook.json`, `cve_intel.json`, `scope.yaml`, `routing-map.json` (`session_dependence`), the
-  OPTIONAL `runtime/session_status.json` session-liveness signal, and (on re-rank) the engagement
-  findings. Chains FROM the recon feeders + coverage/surface ledgers + the session-liveness signal;
-  chains TO the orchestrator (ordering) and, via the depth-budget, to the executors + `parameter-optimization`.
+  OPTIONAL `runtime/session_status.json` session-liveness signal, the OPTIONAL read-only
+  `target_model.json` value model (ranking input #9 / "Target-value ordering"), and (on re-rank) the
+  engagement findings. Chains FROM the recon feeders + coverage/surface ledgers + the session-liveness
+  signal + the value model; chains TO the orchestrator (ordering) and, via the depth-budget, to the
+  executors + `parameter-optimization`.
 - **DECOMPOSITION:** n/a (capability service).
 
 ## Goal
@@ -117,6 +119,17 @@ Combine, per `pending` class (none of these may ever *remove* a class or lower i
    becomes a **dominant ordering key** (see "Session-dependence-aware ordering"): session-independent
    classes rank first, session-dependent ones fall to the back of the queue with a `needs: fresh-session`
    annotation. When the session is live/unknown/absent it has NO effect (rank on value alone).
+9. **Asset value (HVT)** — `asset_value(class)` = the MAX over the class's routed surface elements of their
+   `value.score` (from `target_model.json`'s `crown_jewels` / `sensitive_flows` `surface_refs` intersected
+   with the class's routed surface, falling back to each `surface_ledger.json` element's own `asset_value.score`
+   tag, when present — `asset_value` is the surface element's additive value-object, since `value` on a
+   surface element is already the element string).
+   A high `asset_value` raises rank (the crown-jewel-touching class is hunted SOONER) and justifies
+   `depth_budget=deep` + `diversity_pass` — the **IDENTICAL mechanic to the CVE-intel→deep rule (#3)**: a
+   strong value signal, like a reachable version-matched CVE, is a reason to rank earlier and spend more
+   breadth, never a reason to skip anything. It is **ORDER + DEPTH only** (see "Target-value ordering"): a
+   low `asset_value` NEVER removes a class, routes it, or lowers its floor. Absent/empty/unknown value ⇒
+   NEUTRAL (ranks on inputs 1–8 — recall-safe, value-blind not value-suppressed).
 
 ## Steps  (action · tool · output)
 1. Load the post-recon state (coverage + surface ledgers, `*_context.json`, notebook, cve_intel, scope) · read/JSON · (in memory); record what was read in `inputs_seen`
@@ -278,6 +291,55 @@ means *floor* coverage (the deterministic recall floor is untouched), never a sk
 still routed and still caught by the coverage + recall gates if it is left under-hunted. A bad host plan can
 only waste budget on ordering, never cause a silent miss.
 
+## Target-value ordering (HVT ranking — ORDER + DEPTH-BUDGET only)
+The class ranking answers "which class first", and the host dimension answers "which host first"; the
+**value dimension** answers the orthogonal "which class is worth the most if it lands" — so a multi-class
+engagement spends its earliest, deepest budget on the classes that touch the crown jewels (the flows that
+move money, return regulated/PII data, or guard the privilege boundary), instead of burning its first
+passes on a low-value class whose worst outcome is cosmetic while the admin/payment surface waits. It is the
+VALUE axis of the same optimization the class and host rankings perform — it never changes WHICH class runs.
+
+**The input (read-only).** `scripts/target_model.py` writes `<engagement>/target_model.json`: a thin
+post-recon value model — `crown_jewels[]` (each with a full `value {score,tier,data_classes,signals,
+confidence}`), `sensitive_flows[]`, and `trust_boundaries[]`, each carrying `surface_refs[]` into the
+surface ledger. Read it exactly like the ledgers: a read-only ranking input. It writes **no ledger**
+(`coverage.py` stays the sole ledger owner). Absent/empty ⇒ every class is value-NEUTRAL (treated as
+`standard`) and this dimension does nothing — a recall-safe default, exactly like an absent `host_plan.json`.
+
+**The ordering rule — `asset_value(class)`.** For each `pending` class compute `asset_value(class)` = the
+MAX over the class's routed surface elements of their `value.score` — the elements the class is routed over
+(`coverage_ledger.json` / `surface_ledger.json`) intersected with the `surface_refs` of `target_model.json`'s
+`crown_jewels` / `sensitive_flows`, falling back to each surface element's own `asset_value.score` tag, when
+present (`asset_value` is the element's additive value-object; a surface element's `value` key is the element
+string). A high
+`asset_value` raises rank (the crown-jewel-touching classes are hunted SOONER) and justifies
+`depth_budget.tier = deep` + `diversity_pass = true` — the **IDENTICAL mechanic to the CVE-intel→deep rule
+(ranking input #3)**: a strong value signal, like a reachable version-matched CVE, is a reason to rank a
+class earlier and spend more breadth on it. The OPTIONAL informational `asset_value {score,tier,hvt_refs}`
+the hunt_plan entry carries (alongside `severity_ceiling`) records WHY — it is a rationale annotation, never
+a cap and never an engine control key.
+
+**This is ORDER + DEPTH-BUDGET ONLY — it honors the ABSOLUTE INVARIANT exactly like the class and host
+ranking.** Value may ONLY reorder a class sooner and deepen its depth-budget. A **low-value class keeps its
+rank and stays ROUTED** — it still owes the FULL escalation ladder; `low` value is a sample-for-order hint,
+**never a skip** (exactly like `host_plan.json`'s `sample` tier means *floor* coverage, not omission). Value
+writes **no ledger**, and it can **never lower the recall floor**: a class that ranks low on value is still
+routed in `coverage_ledger.json` and still caught by the §2c coverage gate + §2d recall audit if left
+under-hunted. **Value is NOT a routing signal** — it never decides WHICH class runs, only the order and
+depth; the router (`routing-map.json` / `signals`) is untouched (value lives as an additive field on
+surface/context elements + the `target_model.json` artifact, orthogonal to the router). So a bad or empty
+value model can only waste budget on ordering — it can never cause a silent miss. Recall-safety comes from
+the FLOOR, not from the value score.
+
+**The degenerate case (a crown jewel whose class ranks low) is still caught by the per-element surface
+breadth gate.** If a crown-jewel element belongs to a class that nonetheless ranks low — a thin-surface or
+low-prior class that happens to own one high-value element — the element is NOT lost: it is a **routed
+surface element**, and the per-element surface-breadth gate requires **every routed element to be consumed
+before the class reads "covered"**. So the crown jewel is hunted regardless of the class's value rank; value
+ordering only changes WHEN it is reached, never WHETHER. Value ordering is an optimization for reaching the
+crown jewels sooner — the breadth gate + the recall floor, not the value score, are what guarantee they are
+reached at all.
+
 ## Tools
 - File I/O + JSON only (no network, no target traffic).
 - `scripts/escalation.py` — READ-ONLY, to read each class's ladder floor so a depth budget can't fall below it.
@@ -292,6 +354,10 @@ only waste budget on ordering, never cause a silent miss.
 - `routing-map.json` per-class `session_dependence` (independent/dependent/mixed) + the session-liveness
   signal `<engagement>/runtime/session_status.json` (OPTIONAL — or the `redstrike session status` result);
   both read-only. Absent ⇒ `mixed`/live default (no reorder). Drives the dead-session front-load above.
+- `target_model.json` (OPTIONAL, read-only) — the thin post-recon value model (`crown_jewels` /
+  `sensitive_flows` / `trust_boundaries` with `surface_refs` + per-element `value`), from
+  `scripts/target_model.py`. Drives ranking input #9 + the "Target-value ordering" section. Absent/empty ⇒
+  value-NEUTRAL (ranks on structure alone — recall-safe). Writes NO ledger.
 
 ## Outputs
 `hunt_plan.json` (schema `skills/_contract/hunt_plan.schema.json`) · `summary.md` · `logs/`

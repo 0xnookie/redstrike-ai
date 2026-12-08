@@ -1376,6 +1376,68 @@ def check_coverage_mark():
 check_coverage_mark()
 
 
+# 22e — target-value model schema (VALUE keystone): the thin post-recon value aggregator
+# scripts/target_model.py writes at <engagement>/target_model.json. A closed, ADDITIVE value-RANKING
+# artifact the strategist reads (ORDER + DEPTH only — never a router signal, never a ledger, never a
+# recall-floor input). Registered here so a drift (an opened-up root/object, a dropped required id field,
+# a drifted data-class/tier vocabulary, or a `ledger_owner` no longer pinned to coverage.py) fails the
+# suite — mirrors the diagnostics / model_ledger / coverage_mark schema guards. Value is NOT a routing
+# signal, so this check deliberately does NOT touch signals.schema.json / routing-map.json.
+_VALUE_DATA_CLASSES = {"pii", "pci", "phi", "credential", "secret", "financial",
+                       "health", "gov-id", "proprietary"}
+_VALUE_TIERS = ["crown-jewel", "sensitive", "standard", "low"]
+
+
+def check_target_model():
+    checked["target_model_schema"] = 1
+    scm = skills_dir / "_contract" / "target_model.schema.json"
+    if not scm.is_file():
+        err("skills/_contract/target_model.schema.json missing (the target-value model schema)")
+        return
+    try:
+        tm = json.loads(scm.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"target_model.schema.json: invalid JSON: {e}")
+        return
+    if tm.get("additionalProperties") is not False:
+        err("target_model.schema.json: root must be additionalProperties:false (closed value artifact)")
+    tprops = tm.get("properties") or {}
+    treq = tm.get("required") or []
+    for req in ("engagement", "generated_at", "crown_jewels"):
+        if req not in tprops:
+            err(f"target_model.schema.json: root must declare a '{req}' property")
+        if req not in treq:
+            err(f"target_model.schema.json: root must require '{req}'")
+    # ledger_owner, if declared, is pinned to coverage.py (the value model owns no ledger).
+    lo = tprops.get("ledger_owner")
+    if isinstance(lo, dict) and lo.get("const") not in (None, "coverage.py"):
+        err("target_model.schema.json: properties.ledger_owner, if present, must be const 'coverage.py' "
+            "(the value model is not a ledger)")
+    tdefs = tm.get("$defs") or {}
+    # the reusable value object: closed, with the tier/score bands + the 9-token data-class vocabulary.
+    val = tdefs.get("value") or {}
+    if val.get("additionalProperties") is not False:
+        err("target_model.schema.json: $defs/value must be additionalProperties:false (closed value object)")
+    vprops = val.get("properties") or {}
+    tier_enum = (vprops.get("tier") or {}).get("enum") or []
+    if tier_enum != _VALUE_TIERS:
+        err(f"target_model.schema.json: $defs/value/tier enum must be {_VALUE_TIERS} (got {tier_enum})")
+    score = vprops.get("score") or {}
+    if score.get("minimum") != 0 or score.get("maximum") != 100:
+        err("target_model.schema.json: $defs/value/score must be bounded 0..100")
+    dc_enum = set((tdefs.get("data_class") or {}).get("enum") or [])
+    if dc_enum != _VALUE_DATA_CLASSES:
+        err("target_model.schema.json: $defs/data_class enum must be the 9-token data-class vocabulary "
+            f"{sorted(_VALUE_DATA_CLASSES)} (got {sorted(dc_enum)})")
+    # crown_jewels items are a closed object that reuses the value object.
+    cj_items = ((tprops.get("crown_jewels") or {}).get("items") or {})
+    if cj_items.get("additionalProperties") is not False:
+        err("target_model.schema.json: crown_jewels items must be additionalProperties:false (closed record)")
+
+
+check_target_model()
+
+
 # 22d — execution-PROVENANCE binding (T1.1): the receipt contract that closes the fabrication hole. A
 # dynamic evidence artifact (request_response/oob_callback/dom_capture) must be bound to a REAL wire execution
 # by a receipt, or a fork/subagent that merely Writes a plausible file passes every mechanical gate. This

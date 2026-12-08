@@ -29,7 +29,9 @@
           "object_param": { "type": "string", "description": "object id in the path/body (BOLA surface)" },
           "required_role": { "type": "string" },
           "returns_fields": { "type": "array", "items": { "type": "string" }, "description": "for excessive-data-exposure analysis" },
-          "variant_hint": { "type": "array", "items": { "enum": ["bola-bfla", "graphql"] } }
+          "variant_hint": { "type": "array", "items": { "enum": ["bola-bfla", "graphql"] } },
+          "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "OPTIONAL, ADDITIVE value band for the data/function this endpoint exposes. A strategist ORDER + DEPTH ranking input only — never routes, never a ledger, never lowers the recall floor; absent = neutral (standard)." },
+          "data_classes": { "type": "array", "items": { "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"] }, "description": "OPTIONAL sensitive data classes this endpoint returns (pairs with returns_fields)." }
         }
       }
     },

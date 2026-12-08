@@ -34,7 +34,9 @@
           "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
           "id_param": { "type": "string" },
           "id_type": { "type": "string", "description": "sequential | uuid | hashid | email | …" },
-          "owner_scoped": { "type": "boolean", "description": "server supposed to enforce ownership" }
+          "owner_scoped": { "type": "boolean", "description": "server supposed to enforce ownership" },
+          "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "OPTIONAL, ADDITIVE value band for the object this id selects. A strategist ORDER + DEPTH ranking input only — never routes, never a ledger, never lowers the recall floor; absent = neutral (standard)." },
+          "data_classes": { "type": "array", "items": { "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"] }, "description": "OPTIONAL sensitive data classes this object exposes." }
         }
       }
     },
@@ -49,7 +51,9 @@
           "path": { "type": "string" },
           "method": { "type": "string" },
           "required_role": { "type": "string" },
-          "reachable_by": { "type": "array", "items": { "type": "string" }, "description": "identity labels observed to reach it" }
+          "reachable_by": { "type": "array", "items": { "type": "string" }, "description": "identity labels observed to reach it" },
+          "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "OPTIONAL, ADDITIVE value band for the function this endpoint exposes. A strategist ORDER + DEPTH ranking input only — never routes, never a ledger, never lowers the recall floor; absent = neutral (standard)." },
+          "data_classes": { "type": "array", "items": { "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"] }, "description": "OPTIONAL sensitive data classes this endpoint returns or governs." }
         }
       }
     },

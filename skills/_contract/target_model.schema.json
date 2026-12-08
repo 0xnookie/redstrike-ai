@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/target_model.schema.json",
+  "title": "Redstrike Target-Value Model",
+  "description": "A thin, post-recon VALUE aggregator produced by scripts/target_model.py from the recon feeders present in an engagement (flow/api/authz context, js-analysis secrets, surface_ledger value tags, scope objectives, and, when source access is granted, app_model.json). It names the engagement's HIGH-VALUE TARGETS — the data classes it handles, the role matrix, the sensitive flows, the trust boundaries, and the crown-jewel assets (each scored by scripts/value_rank.py) — so the strategist can rank a crown-jewel-touching class SOONER / DEEPER. It is a RANKING input, ORTHOGONAL to the router: value is NEVER a routing signal, this artifact writes NO ledger (coverage.py is the sole ledger owner), and it can NEVER skip a class or lower the deterministic recall floor. A bad/empty model only wastes ordering budget. Every field but engagement/generated_at/crown_jewels is OPTIONAL; a sparse model (few feeders present) is valid, and absent value = neutral (standard).",
+  "type": "object",
+  "required": ["engagement", "generated_at", "crown_jewels"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this value model (optional, backward-compatible — mirrors the *_context map_version pattern)." },
+    "engagement": { "type": "string" },
+    "generated_at": { "type": "string", "description": "ISO-8601 timestamp this value model was assembled." },
+    "app_purpose": { "type": "string", "description": "one-line neutral summary of what the application is for (shapes which flows/assets rate as high-value)." },
+    "data_classes": {
+      "type": "array",
+      "description": "the sensitive data classes the application handles, with the evidence each was inferred from.",
+      "items": {
+        "type": "object",
+        "required": ["class"],
+        "additionalProperties": false,
+        "properties": {
+          "class": { "$ref": "#/$defs/data_class" },
+          "evidence": { "type": "array", "items": { "type": "string" }, "description": "neutral cues the class was inferred from (param names, returns_fields, path/scope)." },
+          "confidence": { "$ref": "#/$defs/confidence" }
+        }
+      }
+    },
+    "role_matrix": {
+      "type": "array",
+      "description": "the roles/identities modeled and what each can do (vertical-value context; mirrors authz/flow context identities).",
+      "items": {
+        "type": "object",
+        "required": ["role"],
+        "additionalProperties": false,
+        "properties": {
+          "role": { "type": "string" },
+          "identity_label": { "type": "string", "description": "the auth.env identity label this role maps to, when known." },
+          "capabilities": { "type": "array", "items": { "type": "string" }, "description": "what this role can do (neutral action descriptions)." }
+        }
+      }
+    },
+    "sensitive_flows": {
+      "type": "array",
+      "description": "the high-value workflows (money movement, account change, data export, auth, privilege change) worth hunting first.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "kind": { "enum": ["money-movement", "account-change", "data-export", "auth", "privilege-change", "other"], "description": "the flow family." },
+          "surface_refs": { "type": "array", "items": { "type": "string" }, "description": "surface_ledger element ids / endpoints this flow is realized by (the strategist intersects these with a class's routed surface)." },
+          "break_impact": { "type": "string", "description": "the concrete impact if the flow's invariant breaks (money, access, data)." },
+          "value_tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "ordinal value band for the flow." },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "confidence": { "$ref": "#/$defs/confidence" }
+        }
+      }
+    },
+    "trust_boundaries": {
+      "type": "array",
+      "description": "the boundaries the application crosses (tenant/privilege/network/payment/auth) — where a break is most valuable.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "crosses": { "enum": ["tenant", "privilege", "network", "payment", "auth"], "description": "the kind of boundary crossed." },
+          "surface_refs": { "type": "array", "items": { "type": "string" } },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "confidence": { "$ref": "#/$defs/confidence" }
+        }
+      }
+    },
+    "crown_jewels": {
+      "type": "array",
+      "description": "the engagement's highest-value assets, each scored by scripts/value_rank.py. REQUIRED (may be an empty array): the aggregator always emits this key so the strategist can read it, even when recon surfaced no crown jewel.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "asset_ref": { "type": "string", "description": "a stable reference to the asset (data store / endpoint / symbol), when known." },
+          "surface_refs": { "type": "array", "items": { "type": "string" }, "description": "surface_ledger element ids this crown jewel is reached through." },
+          "value": { "$ref": "#/$defs/value", "description": "the deterministic value object (tier/score/data_classes/...) populated from scripts/value_rank.py.score()." },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "confidence": { "$ref": "#/$defs/confidence" },
+          "rationale": { "type": "string" }
+        }
+      }
+    },
+    "inputs_seen": { "type": "array", "items": { "type": "string" }, "description": "which recon feeders this aggregation actually read (audit trail of what the value model was built from)." },
+    "ledger_owner": { "type": "string", "const": "coverage.py", "description": "MUST remain 'coverage.py' — a constant assertion that this value model is NOT a ledger and wrote none. Informational; the aggregator never touches a ledger regardless of this field." },
+    "notes": { "type": "string", "description": "free-form notes on the value assessment for this pass." }
+  },
+  "$defs": {
+    "data_class": {
+      "enum": ["pii", "pci", "phi", "credential", "secret", "financial", "health", "gov-id", "proprietary"],
+      "description": "a sensitive data class (neutral, source-agnostic vocabulary)."
+    },
+    "confidence": {
+      "enum": ["high", "medium", "low"],
+      "description": "confidence in an inferred value assertion (derived cues are typically medium/low; operator-asserted is high)."
+    },
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The reusable per-asset VALUE object (identical in shape to surface_ledger's $defs/value): an ordinal value band (+ optional 0-100 score from scripts/value_rank.py), the data classes touched, and the WHY. A RANKING input only — never a routing signal, never a ledger, never a recall-floor input. All fields OPTIONAL; an empty object is neutral (treated as `standard`).",
+      "properties": {
+        "tier": { "enum": ["crown-jewel", "sensitive", "standard", "low"], "description": "ordinal value band; absent = neutral (standard)." },
+        "score": { "type": "integer", "minimum": 0, "maximum": 100, "description": "deterministic 0-100 value score from scripts/value_rank.py." },
+        "data_classes": { "type": "array", "items": { "$ref": "#/$defs/data_class" }, "description": "the sensitive data classes this asset handles/returns." },
+        "signals": { "type": "array", "items": { "type": "string" }, "description": "WHY, as neutral path/param/scope cues (e.g. 'path:/admin', 'param:ssn', 'returns_fields:email,dob', 'scope:payment'). Value-rationale cues, NOT the closed routing-signal vocabulary." },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "rationale": { "type": "string", "description": "one-line human rationale for the tier/score." }
+      }
+    }
+  }
+}
