@@ -553,9 +553,38 @@ def base_url_shape_ok(url: str) -> tuple[bool, str]:
     return True, "ok (ROOT url; /v1/messages will be appended)"
 
 
+def _current_sha() -> str:
+    """The repo's git SHORT sha ('' on any failure). A passing attestation grants live ONLY while it was
+    measured at THIS sha (a stale-sha pass is re-attestation-due — P4 re-attests on drift). An unverifiable
+    sha fails CLOSED: no third-party gets live. Mirrors scripts/attest.current_sha (same git invocation, so
+    an attestation written by attest.py matches here)."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(_repo_root()), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        if out.returncode == 0:
+            return (out.stdout or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _sha_match(a_sha, cur_sha) -> bool:
+    """Short/long git shas compare by prefix either way; both must be non-empty."""
+    a = (a_sha or "").strip().lower()
+    c = (cur_sha or "").strip().lower()
+    if not a or not c:
+        return False
+    return a == c or a.startswith(c) or c.startswith(a)
+
+
 def _attestation_passes(res: ResolveResult, attestations: list | None) -> bool:
-    """P1 always returns False (no attestations exist yet). Future-proof matcher: a pass-status
-    entry whose provider/model (when named) match this resolution."""
+    """A pass-status attestation grants live eligibility to this resolution ONLY when it also matches the
+    CURRENT redstrike sha (loop-close §2.5): match provider + model (when named) + a pass status + the
+    current sha, and the role when the resolution carries one (P1 resolutions are whole-profile, so role is
+    usually absent → not matched). A stale-sha 'pass' does NOT grant live (re-attestation-due)."""
+    cur = _current_sha()
+    role = getattr(res, "role", None)
     for a in attestations or []:
         if not isinstance(a, dict):
             continue
@@ -567,6 +596,10 @@ def _attestation_passes(res: ResolveResult, attestations: list | None) -> bool:
             continue
         if mdl and mdl != res.model:
             continue
+        if role and a.get("role") and str(a.get("role")) != str(role):
+            continue
+        if not _sha_match(a.get("redstrike_sha") or a.get("sha"), cur):
+            continue
         return True
     return False
 
@@ -575,13 +608,23 @@ def live_eligible(res: ResolveResult, *, allow_unproven: bool = False, is_lab: b
                   attestations: list | None = None) -> tuple[bool, str]:
     """Is this resolution allowed to run against a LIVE (non-lab) target?
 
-    Native Anthropic is the trust anchor (always ok). A third-party model is UNPROVEN in P1 (no
-    attestations) ⇒ NOT live-eligible unless a passing attestation exists, the operator passed the
-    explicit `allow_unproven` opt-in, or the target is a lab."""
+    Native Anthropic is the trust anchor (always ok). A third-party model is UNPROVEN until it EARNS a
+    passing attestation at the CURRENT sha ⇒ NOT live-eligible unless such an attestation exists, the
+    operator passed the explicit `allow_unproven` opt-in, or the target is a lab.
+
+    Loop-close §2.5: when `attestations is None` (the __main__ / console call site passes nothing), the
+    attestation ledger is AUTO-LOADED via load_attestations(). With no model_profiles.json (the normal case
+    today — none can be produced without live keys) this is [], so every third-party stays gated EXACTLY as
+    at end of P1. The native default never reaches the ledger at all."""
     if res.native:
         return True, "native Anthropic — trust anchor (live-safe)"
+    if attestations is None:
+        try:
+            attestations = load_attestations()
+        except Exception:
+            attestations = []
     if _attestation_passes(res, attestations):
-        return True, f"{res.provider}/{res.model} has a passing attestation (live-eligible)"
+        return True, f"{res.provider}/{res.model} has a passing current-sha attestation (live-eligible)"
     if allow_unproven:
         return (True, f"UNPROVEN third-party model {res.provider}/{res.model} — allowed by explicit "
                       f"opt-in; the full engagement context egresses to {res.provider}")

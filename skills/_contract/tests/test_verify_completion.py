@@ -12,6 +12,7 @@ Stdlib only, runnable as `python test_verify_completion.py` (the CI convention �
 see cli/tests/). It imports the real module and uses the REAL finding.schema.json,
 so a finding that passes here passes the gate the orchestrator actually runs.
 """
+import contextlib
 import io
 import json
 import pathlib
@@ -3133,6 +3134,295 @@ class TestGatesArmingB3b(unittest.TestCase):
                 json.dumps({"runs": [{"outcome": "produced-findings", "findings_count": 1}]}), encoding="utf-8")
             self.assertTrue(vc._gates_armed(eng, findings))                 # existing terminal-run trigger
             self.assertEqual(vc._close_readiness_warnings(eng, findings), [])  # armed -> no readiness nudge
+
+
+# --------------------------------------------------------------------------- #
+# B1v: NON-ANCHOR vendor cross-VENDOR verification BLOCK (multi-provider P3).
+# ADDITIVE sibling of the family-based reviewer-diversity block. It fires ONLY when
+# a NON-ANCHOR executor vendor (e.g. a third-party deepseek/openrouter leg) produced
+# a High/Critical/composite finding: then the second reviewer/adversary must be a
+# DIFFERENT vendor (ideally the anchor). THE INVARIANT: an anthropic-executor (the
+# all-Claude DEFAULT) engagement is a PURE NO-OP — the whole point of these tests.
+#
+# The core unit tests monkeypatch verify_completion._try_import_model_ledger with a
+# fake module returning a CANNED vendor_diversity_assessment, so the GATE logic is
+# tested deterministically regardless of P3-LEDGER's ledger-build timing. The
+# real-ledger integration (reading an actual runtime/model_ledger.json through the
+# real model_ledger.py) is covered separately and SKIPS until P3-LEDGER lands
+# vendor_diversity_assessment — while the anthropic real-ledger NO-OP is asserted in
+# BOTH states (it must never fire for the default).
+# --------------------------------------------------------------------------- #
+class _FakeVendorML:
+    """Stand-in for scripts/model_ledger.py returning a CANNED vendor_diversity_assessment, so the vendor
+    cross-check (B1v) is unit-testable on a known assessment independently of P3-LEDGER's implementation."""
+    ANCHOR_VENDOR = "anthropic"
+
+    def __init__(self, assessment):
+        self._a = dict(assessment)
+
+    def vendor_diversity_assessment(self, eng):   # noqa: ARG002 — canned, engagement-independent
+        return dict(self._a)
+
+    def vendor_of(self, model):
+        s = str(model or "").strip().lower()
+        if not s:
+            return ""
+        if "claude" in s or s in ("opus", "sonnet", "haiku"):
+            return "anthropic"
+        if "deepseek" in s:
+            return "deepseek"
+        return s.split("/")[0] if "/" in s else s
+
+
+def _assessment(execs, revs, adv, *, cross=None):
+    """Build a vendor_diversity_assessment dict in the LOCKED §2.3/§3 shape."""
+    ev, rv = set(execs), set(revs)
+    verif = set(rv) | ({adv} if adv else set())
+    return {
+        "executor_vendors": sorted(ev),
+        "reviewer_vendors": sorted(rv),
+        "adversary_vendor": adv,
+        "cross_vendor_available": bool(verif - ev) if cross is None else cross,
+        "reason": "test-fixture",
+    }
+
+
+class TestVendorCrossCheckB1v(unittest.TestCase):
+    def _arm(self, eng):
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme", "findings": []}), encoding="utf-8")
+
+    def _high(self, **over):
+        f = {"id": "RS-2026-090", "severity": "high",
+             "review": {"verdict": "accepted", "reviewer": "bola-bfla-verify"}}
+        f.update(over)
+        return f
+
+    @contextlib.contextmanager
+    def _ml(self, module):
+        """Monkeypatch verify_completion's path-import of model_ledger with `module` (a fake or None)."""
+        orig = vc._try_import_model_ledger
+        vc._try_import_model_ledger = (lambda: module)
+        try:
+            yield
+        finally:
+            vc._try_import_model_ledger = orig
+
+    # (c) THE INVARIANT — an anthropic (default) executor adds NOTHING, even armed and same-"vendor". -------
+    def test_c_anthropic_default_is_pure_noop(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            fake = _FakeVendorML(_assessment(["anthropic"], ["anthropic"], "anthropic"))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual(hard, [], "anthropic executor must produce NO vendor hard error (the invariant)")
+            self.assertEqual(warns, [], "anthropic executor must produce NO vendor warning (the invariant)")
+
+    # (a) a NON-ANCHOR executor verified by the SAME vendor => HARD once armed. ----------------------------
+    def test_a_nonanchor_same_vendor_hard_at_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            fake = _FakeVendorML(_assessment(["deepseek"], ["deepseek"], "deepseek"))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertTrue(hard, "a non-anchor executor verified same-vendor must HARD-fail at close")
+            joined = " ".join(hard)
+            self.assertIn("RS-2026-090", joined)
+            self.assertIn("cross-vendor", joined.lower())
+            self.assertIn("same-vendor", joined.lower())
+            self.assertIn("needs-evidence", joined.lower())  # recall-safe routing, never a drop
+
+    # (b) a NON-ANCHOR executor verified by the ANCHOR (a DIFFERENT vendor) => OK. -------------------------
+    def test_b_nonanchor_anchor_review_is_green(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            fake = _FakeVendorML(_assessment(["deepseek"], ["anthropic"], "anthropic"))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual(hard, [], "a different-vendor (anchor) reviewer satisfies cross-vendor verification")
+            self.assertEqual(warns, [])
+
+    # a different-vendor ADVERSARY (reviewer same vendor) also satisfies the block. ------------------------
+    def test_adversary_different_vendor_is_green(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            fake = _FakeVendorML(_assessment(["deepseek"], ["deepseek"], "anthropic"))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual(hard, [], "an anchor adversary is a different vendor -> cross-vendor satisfied")
+            self.assertEqual(warns, [])
+
+    # a NON-ANCHOR executor with NO recorded verification vendor => WARN only (un-measurable, never hard). -
+    def test_nonanchor_unmeasured_verification_is_warn_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)                                      # armed, yet still only a warning
+            fake = _FakeVendorML(_assessment(["deepseek"], [], None))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual(hard, [], "un-measurable verification vendor must NEVER hard-fail")
+            self.assertTrue(warns)
+            self.assertIn("could NOT be measured", " ".join(warns))
+
+    # pre-close: a same-vendor non-anchor verification is a WARNING only (legacy-safe escalation). ---------
+    def test_pre_close_same_vendor_is_warning_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)                               # NOT armed
+            fake = _FakeVendorML(_assessment(["deepseek"], ["deepseek"], "deepseek"))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual(hard, [])
+            self.assertTrue(warns)
+
+    # Medium/Low accepts are OUT of scope (bounded to the high-cost set), even with a same-vendor collapse.-
+    def test_medium_accept_out_of_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            fake = _FakeVendorML(_assessment(["deepseek"], ["deepseek"], "deepseek"))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high(severity="medium")])
+            self.assertEqual(hard, [])
+            self.assertEqual(warns, [])
+
+    # a composite/chain finding is in scope regardless of severity. ---------------------------------------
+    def test_composite_in_scope_blocks_on_same_vendor(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            chain = {"id": "RS-2026-091", "severity": "low", "composite": True,
+                     "review": {"verdict": "accepted", "reviewer": "attack-chain-discovery-verify"}}
+            fake = _FakeVendorML(_assessment(["deepseek"], ["deepseek"], "deepseek"))
+            with self._ml(fake):
+                hard, _ = vc._vendor_cross_check(eng, [chain])
+            self.assertTrue(hard, "a composite finding is in scope regardless of severity")
+
+    # an EMPTY executor-vendor set (absent/unmeasured ledger) => NO-OP (never fire for a default). ---------
+    def test_empty_executor_vendors_is_noop(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            fake = _FakeVendorML(_assessment([], [], None))
+            with self._ml(fake):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual((hard, warns), ([], []))
+
+    # a model_ledger WITHOUT vendor_diversity_assessment => degrade to NO-OP (never crash). ----------------
+    def test_missing_assessment_symbol_is_noop(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            with self._ml(object()):                            # object() has no vendor_diversity_assessment
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual((hard, warns), ([], []))
+
+    # model_ledger un-importable => NO-OP. ----------------------------------------------------------------
+    def test_ml_unimportable_is_noop(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            with self._ml(None):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual((hard, warns), ([], []))
+
+    # an assessment that RAISES => NO-OP (a vendor read must never crash the completion gate). ------------
+    def test_assessment_raises_is_noop(self):
+        class _BoomML:
+            ANCHOR_VENDOR = "anthropic"
+
+            def vendor_diversity_assessment(self, eng):   # noqa: ARG002
+                raise RuntimeError("boom")
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            with self._ml(_BoomML()):
+                hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual((hard, warns), ([], []))
+
+    # THE INVARIANT on the REAL ledger: a default opus/sonnet (all-anthropic) engagement is a NO-OP here,
+    # whether or not P3-LEDGER's vendor_diversity_assessment has landed yet (hasattr-guard OR anchor-only).
+    def test_anthropic_real_ledger_is_noop(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            write_model_ledger(eng)                 # opus executor, sonnet reviewer — both vendor "anthropic"
+            hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual(hard, [], "an all-anthropic real ledger must add NO vendor hard error")
+            self.assertEqual(warns, [], "an all-anthropic real ledger must add NO vendor warning")
+
+    # REAL-LEDGER integration: a recorded NON-ANCHOR executor + same-vendor reviewer HARD-fails at close.
+    # SKIPS until P3-LEDGER lands model_ledger.vendor_diversity_assessment (then the parent gate re-runs it).
+    def test_real_ledger_nonanchor_same_vendor_hard(self):
+        if not hasattr(ml, "vendor_diversity_assessment"):
+            self.skipTest("model_ledger.vendor_diversity_assessment not yet available (P3-LEDGER)")
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            ml.record(eng, "executor", "bola-bfla", "deepseek/deepseek-chat", agent_id="exec-api")
+            ml.record(eng, "reviewer", "bola-bfla", "deepseek/deepseek-chat", agent_id="bola-bfla-verify")
+            hard, _ = vc._vendor_cross_check(eng, [self._high()])
+            self.assertTrue(hard, "a real non-anchor executor verified same-vendor must HARD-fail at close")
+            self.assertIn("cross-vendor", " ".join(hard).lower())
+
+    # REAL-LEDGER integration: a recorded NON-ANCHOR executor + an ANCHOR reviewer is GREEN.
+    def test_real_ledger_nonanchor_anchor_review_green(self):
+        if not hasattr(ml, "vendor_diversity_assessment"):
+            self.skipTest("model_ledger.vendor_diversity_assessment not yet available (P3-LEDGER)")
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            self._arm(eng)
+            ml.record(eng, "executor", "bola-bfla", "deepseek/deepseek-chat", agent_id="exec-api")
+            ml.record(eng, "reviewer", "bola-bfla", "sonnet", agent_id="bola-bfla-verify")  # anchor reviewer
+            hard, warns = vc._vendor_cross_check(eng, [self._high()])
+            self.assertEqual(hard, [], "an anchor reviewer of a non-anchor executor is cross-vendor -> green")
+            self.assertEqual(warns, [])
+
+    # END-TO-END: a full DEFAULT (all-Claude) engagement passes and the new vendor gate adds NOTHING —
+    # the JSON carries vendor_cross_errors == [] and pass stays True (proves the wiring + the no-op).
+    def _complete_default_eng(self, d):
+        eng = pathlib.Path(d)
+        f = valid_finding()  # accepted High, carries evidence_score + secondary_review
+        for item in f["evidence"]:
+            p = eng / item["ref"]
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("req\n\nHTTP/1.1 200\n<svg/onload=alert(1)>\n", encoding="utf-8")
+        (eng / "report").mkdir(parents=True, exist_ok=True)
+        (eng / "report" / "findings_consolidated.json").write_text(
+            json.dumps({"engagement": "acme-2026", "findings": [f]}), encoding="utf-8")
+        (eng / "scope.yaml").write_text(SCOPE_YAML, encoding="utf-8")
+        cov = vc._try_import_coverage()
+        led = cov.plan(cov.load_map(), None, {"web"})
+        for c in led["categories"]:
+            if c["status"] == "pending":
+                c["status"], c["findings_count"] = "attempted", 0
+        substantiate_attempted(led)
+        (eng / "coverage_ledger.json").write_text(json.dumps(led), encoding="utf-8")
+        sf = vc._try_import_surface()
+        sled = sf.plan_from_items("acme-2026", [{"kind": "endpoint", "value": "/s", "discovered_by": "recon"}])
+        for s in sled["surfaces"]:
+            if s["status"] == "discovered":
+                s["status"] = "tested"
+                s["consumed_by"] = list(s.get("routed_to") or [])
+        (eng / "surface_ledger.json").write_text(json.dumps(sled), encoding="utf-8")
+        write_verdicts(eng)
+        write_exhaustion_review(eng, model="sonnet")   # stages the all-anthropic model ledger too (Wave A)
+        return eng
+
+    def test_e2e_default_engagement_vendor_gate_adds_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = self._complete_default_eng(d)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                vc.validate_engagement(eng, as_json=True)
+            payload = json.loads(buf.getvalue())
+            self.assertIn("vendor_cross_errors", payload)          # wired into the JSON output
+            self.assertEqual(payload["vendor_cross_errors"], [], payload)
+            self.assertTrue(payload["pass"], payload)              # the default still PASSES unchanged
 
 
 if __name__ == "__main__":

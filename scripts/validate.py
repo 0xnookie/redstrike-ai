@@ -1614,6 +1614,66 @@ def check_stack_priors():
 check_stack_priors()
 
 
+# 21c — model_profiles (the multi-provider ATTESTATION ledger) schema + optional-pack validation.
+# benchmark/model_profiles.json is the OPTIONAL instrument providers.live_eligible / scripts/attest.py read:
+# a (model,provider,role) is live-eligible only while a status=='pass' record at the CURRENT sha exists. The
+# schema is CLOSED (additionalProperties:false) with enum roles + enum status. This check asserts that schema
+# SHAPE, and — IF the data file is present — structvalidates it against the schema. A MISSING data file is the
+# normal case (no real attestation can be produced without live keys) and is a clean PASS/no-op, so the
+# all-Claude default + every lab-only third-party are unaffected. Mirrors check_stack_priors.
+def check_model_profiles():
+    checked["model_profiles"] = 1
+    scm = ROOT / "benchmark" / "model_profiles.schema.json"
+    data_path = ROOT / "benchmark" / "model_profiles.json"
+    if not scm.is_file():
+        # the schema ships with the instrument; without it there is nothing to validate against.
+        if data_path.is_file():
+            err("benchmark/model_profiles.schema.json missing but model_profiles.json present "
+                "(the attestation ledger cannot be validated)")
+        return
+    try:
+        sp = json.loads(scm.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"model_profiles.schema.json: invalid JSON: {e}")
+        return
+    # --- schema SHAPE: closed root + closed record + enum roles + enum status -------------------------
+    if sp.get("additionalProperties") is not False:
+        err("model_profiles.schema.json: root must be additionalProperties:false (closed attestation ledger)")
+    sdefs = sp.get("$defs") or {}
+    att = sdefs.get("attestation") or {}
+    if att.get("additionalProperties") is not False:
+        err("model_profiles.schema.json: $defs/attestation must be additionalProperties:false (closed record)")
+    role_enum = (sdefs.get("role") or {}).get("enum")
+    if not (isinstance(role_enum, list) and set(role_enum) == {"executor", "reviewer", "adversary", "recon"}):
+        err("model_profiles.schema.json: $defs/role must be a CLOSED enum "
+            "[executor, reviewer, adversary, recon]")
+    status_enum = (sdefs.get("status") or {}).get("enum")
+    if not (isinstance(status_enum, list) and set(status_enum) == {"pass", "fail"}):
+        err("model_profiles.schema.json: $defs/status must be a CLOSED enum [pass, fail]")
+    # --- the OPTIONAL data pack must VALIDATE against the schema when present (else clean no-op) --------
+    if not data_path.is_file():
+        return
+    try:
+        pack = json.loads(data_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"model_profiles.json: invalid JSON: {e}")
+        return
+    try:
+        import importlib.util
+        _svp = ROOT / "scripts" / "structvalidate.py"
+        _spec = importlib.util.spec_from_file_location("rs_model_profiles_sv", _svp)
+        _sv = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_sv)
+        violations = _sv.validate(pack, sp)
+        if violations:
+            err(f"model_profiles.json violates its schema: {violations[:5]}")
+    except BaseException as e:  # noqa: BLE001
+        err(f"model_profiles.json schema validation failed: {e}")
+
+
+check_model_profiles()
+
+
 # 22d — execution-PROVENANCE binding (T1.1): the receipt contract that closes the fabrication hole. A
 # dynamic evidence artifact (request_response/oob_callback/dom_capture) must be bound to a REAL wire execution
 # by a receipt, or a fork/subagent that merely Writes a plausible file passes every mechanical gate. This

@@ -209,10 +209,76 @@ def test_live_eligible_third_party_gated():
     assert P.live_eligible(res, is_lab=True)[0] is True
 
 
-def test_live_eligible_attestation_pass():
+def test_live_eligible_current_sha_attestation_pass():
+    # §2.5 loop-close: a passing attestation grants live ONLY at the CURRENT sha.
     res = P.resolve_env(provider="deepseek", config={}, process_env={})
-    atts = [{"provider": "deepseek", "model": res.model, "status": "pass"}]
-    assert P.live_eligible(res, attestations=atts)[0] is True
+    sha = P._current_sha()
+    cur = [{"provider": "deepseek", "model": res.model, "status": "pass", "redstrike_sha": sha}]
+    if sha:  # repo is a git checkout → current-sha pass is live-eligible
+        assert P.live_eligible(res, attestations=cur)[0] is True
+    # a STALE-sha pass must NOT grant live (re-attestation-due), regardless of git availability
+    stale = [{"provider": "deepseek", "model": res.model, "status": "pass",
+              "redstrike_sha": "0000000deadbeefstale"}]
+    assert P.live_eligible(res, attestations=stale)[0] is False
+    # a passing attestation WITHOUT a sha is not enough anymore (sha is required)
+    nosha = [{"provider": "deepseek", "model": res.model, "status": "pass"}]
+    assert P.live_eligible(res, attestations=nosha)[0] is False
+
+
+def test_current_sha_is_str():
+    assert isinstance(P._current_sha(), str)
+
+
+def test_sha_match_prefix_and_empty():
+    assert P._sha_match("abcdef1", "abcdef1234") is True     # short is a prefix of long
+    assert P._sha_match("abcdef1234", "abcdef1") is True     # and vice-versa
+    assert P._sha_match("abcdef1", "deadbee1") is False
+    assert P._sha_match("", "abcdef1") is False              # unverifiable sha fails closed
+    assert P._sha_match("abcdef1", "") is False
+
+
+def test_live_eligible_auto_loads_when_none(monkeypatch):
+    # §2.5: live_eligible(attestations=None) AUTO-LOADS the ledger. A current-sha pass there → live-eligible.
+    res = P.resolve_env(provider="deepseek", config={}, process_env={})
+    sha = P._current_sha() or "abc1234"
+    monkeypatch.setattr(P, "_current_sha", lambda: sha)
+    monkeypatch.setattr(P, "load_attestations",
+                        lambda *a, **k: [{"provider": "deepseek", "model": res.model,
+                                          "status": "pass", "redstrike_sha": sha}])
+    assert P.live_eligible(res)[0] is True                   # attestations=None → auto-load consulted
+
+
+def test_live_eligible_absent_file_gated_as_before(monkeypatch):
+    # The CRITICAL invariant: with NO attestations (absent model_profiles.json → load returns []), a
+    # third-party stays gated EXACTLY as at end of P1 — balanced/cheap remain lab-only.
+    res = P.resolve_env(provider="deepseek", config={}, process_env={})
+    monkeypatch.setattr(P, "load_attestations", lambda *a, **k: [])
+    ok, why = P.live_eligible(res)                           # attestations=None → auto-load → []
+    assert ok is False and "UNPROVEN" in why
+    # the explicit opt-in / lab escape hatches still work unchanged
+    assert P.live_eligible(res, allow_unproven=True)[0] is True
+    assert P.live_eligible(res, is_lab=True)[0] is True
+
+
+def test_live_eligible_auto_loads_stale_not_live(monkeypatch):
+    # A STALE-sha pass in the auto-loaded ledger must NOT grant live.
+    res = P.resolve_env(provider="deepseek", config={}, process_env={})
+    monkeypatch.setattr(P, "_current_sha", lambda: "current9")
+    monkeypatch.setattr(P, "load_attestations",
+                        lambda *a, **k: [{"provider": "deepseek", "model": res.model,
+                                          "status": "pass", "redstrike_sha": "staleaaa"}])
+    assert P.live_eligible(res)[0] is False
+
+
+def test_live_eligible_native_never_consults_ledger(monkeypatch):
+    # The all-Claude default is the trust anchor: it returns live WITHOUT ever touching the ledger.
+    def _boom(*a, **k):
+        raise AssertionError("native path must not load attestations")
+    monkeypatch.setattr(P, "load_attestations", _boom)
+    res = P.resolve_env(config={}, process_env={})
+    assert res.native is True
+    ok, why = P.live_eligible(res)
+    assert ok is True and "trust anchor" in why
 
 
 # --------------------------------------------------------------------------- routing_collapse_check

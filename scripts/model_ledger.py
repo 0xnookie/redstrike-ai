@@ -71,6 +71,13 @@ ROLES = ("executor", "reviewer", "exhaustion-adversary", "secondary-review", "ot
 #   subagent-stop          — observed from a SubagentStop event (only when the event reliably carries the model)
 SOURCES = ("dispatch-explicit", "executor-convention-pin", "agent-frontmatter-pin", "subagent-stop")
 _FAMILY_TOKENS = ("opus", "sonnet", "haiku")
+# The ANCHOR vendor: the native-Anthropic default. The all-Claude default engagement runs the executor
+# (opus), the primary reviewer (sonnet) and the adversary (opus/sonnet) all on THIS vendor — different
+# FAMILIES, the SAME vendor. The vendor-diversity axis (below) is NARROWER than the family axis on purpose:
+# family-diversity (opus vs sonnet) is the DEFAULT cross-model guarantee; vendor-diversity (anthropic vs
+# deepseek) is the NEW axis that only matters when a NON-ANCHOR vendor is in play. So every vendor rule
+# NO-OPS on the default (all legs map to ANCHOR_VENDOR).
+ANCHOR_VENDOR = "anthropic"
 
 
 # --- concurrent-writer safety (same advisory lock pattern as coverage.py) ------------------------- #
@@ -143,6 +150,37 @@ def model_family(model) -> str:
     return cleaned or s
 
 
+def vendor_of(model) -> str:
+    """Normalize a model string to its VENDOR token (the LOCKED taxonomy, spec §2.1). This is NARROWER
+    than ``model_family``: two Anthropic FAMILIES (opus, sonnet) are the SAME vendor 'anthropic'. That is
+    the whole point — family-diversity (opus-executor vs sonnet-reviewer) is the DEFAULT cross-model
+    guarantee (see ``model_family`` / ``diversity_assessment``); vendor-diversity (anthropic vs deepseek)
+    is the NEW axis used ONLY for non-anchor runs. Rules, applied in order:
+      * ANCHOR_VENDOR ('anthropic') if the string contains 'claude' OR an Anthropic family token
+        (opus/sonnet/haiku) — so the DEFAULT executor(opus)/reviewer(sonnet)/adversary(opus) ALL map to
+        the anchor and every new vendor rule NO-OPS on the all-Claude default;
+      * 'deepseek' if it contains 'deepseek';
+      * else the slug prefix before '/' if present (e.g. 'anthropic/claude..' -> 'anthropic',
+        'deepseek/deepseek-chat' -> 'deepseek', 'openai/gpt-4o' -> 'openai');
+      * else 'unknown'.
+    '' for an empty/None model. Pure, None-safe; never raises."""
+    if not model:
+        return ""
+    s = str(model).strip().lower()
+    if not s:
+        return ""
+    if "claude" in s:
+        return ANCHOR_VENDOR
+    for tok in _FAMILY_TOKENS:
+        if tok in s:
+            return ANCHOR_VENDOR
+    if "deepseek" in s:
+        return "deepseek"
+    if "/" in s:
+        return s.split("/", 1)[0].strip() or "unknown"
+    return "unknown"
+
+
 def _ledger_path(engagement) -> Path:
     return Path(engagement) / RUNTIME_DIR / LEDGER_NAME
 
@@ -177,8 +215,11 @@ def record(engagement, role, category, model, agent_id=None, ts=None, source=Non
                `agent-frontmatter-pin` (inferred at close from the producing agent's `model:` pin), or
                `subagent-stop` (observed from a SubagentStop event). Absent on older records (back-compatible).
 
-    Records the raw `model` AND its derived `model_family` so the console + the diversity check never
-    recompute. Returns the written entry. Raises ValueError on an unknown role / an empty model."""
+    Records the raw `model` AND its derived `model_family` AND its derived `vendor` (vendor_of(model),
+    spec §2.1 — NARROWER than the family: opus and sonnet are the same vendor 'anthropic') so the
+    console + the family- and vendor-diversity checks never recompute. The `vendor` field is additive +
+    back-compatible: older records that predate it derive it on read. Returns the written entry. Raises
+    ValueError on an unknown role / an empty model."""
     role = str(role or "").strip()
     if role not in ROLES:
         raise ValueError(f"invalid role {role!r}; choose one of {list(ROLES)}")
@@ -189,6 +230,7 @@ def record(engagement, role, category, model, agent_id=None, ts=None, source=Non
         "category": (str(category).strip() if category not in (None, "") else None),
         "model": str(model).strip(),
         "model_family": model_family(model),
+        "vendor": vendor_of(model),
         "ts": ts or _utcnow(),
     }
     if agent_id:
@@ -260,6 +302,36 @@ def _families_by_role(entries) -> dict:
     return {"exec": exec_f, "reviewer": rev_f, "adversary": adv_f, "latest_adversary": latest_adv}
 
 
+def _vendors_by_role(entries) -> dict:
+    """Collect the distinct model VENDORS recorded per role-group, plus the latest adversary vendor — the
+    VENDOR-granularity parallel of ``_families_by_role`` (which groups by FAMILY). Reviewer groups the
+    `reviewer` and `secondary-review` roles (both are verification diversity), exactly like the family
+    helper. Each record's vendor is taken from its stored `vendor` field, falling back to
+    ``vendor_of(model)`` for older records that predate the field (additive / back-compatible). Pure.
+
+    NOTE (spec §2.1): this is NARROWER than ``_families_by_role`` — the default opus executor and sonnet
+    reviewer are DIFFERENT families but the SAME vendor 'anthropic', so an all-Claude ledger yields a
+    single {'anthropic'} across every role-group. Vendor-diversity therefore reports unavailable on the
+    default BY DESIGN, while family-diversity (the existing guarantee) stays unchanged."""
+    exec_v, rev_v, adv_v = set(), set(), set()
+    latest_adv = None
+    for e in entries or []:
+        if not isinstance(e, dict):
+            continue
+        role = str(e.get("role") or "")
+        ven = e.get("vendor") or vendor_of(e.get("model"))
+        if not ven:
+            continue
+        if role == "executor":
+            exec_v.add(ven)
+        elif role in ("reviewer", "secondary-review"):
+            rev_v.add(ven)
+        elif role == "exhaustion-adversary":
+            adv_v.add(ven)
+            latest_adv = ven
+    return {"exec": exec_v, "reviewer": rev_v, "adversary": adv_v, "latest_adversary": latest_adv}
+
+
 def diversity_assessment(engagement) -> dict:
     """Did the verification roles run on a DIFFERENT model family than the executors?
 
@@ -304,6 +376,64 @@ def diversity_assessment(engagement) -> dict:
         "reviewers_models": sorted(rev_f),
         "adversary_model": adversary_model,
         "cross_model_available": cross,
+        "reason": reason,
+    }
+
+
+def vendor_diversity_assessment(engagement) -> dict:
+    """Did a verification role run on a different VENDOR than the executors? (spec §2.1/§3)
+
+    This is the VENDOR axis — ADDITIVE and NARROWER than ``diversity_assessment``'s FAMILY axis. Two
+    Anthropic FAMILIES (opus executor vs sonnet reviewer) are the SAME vendor 'anthropic', so the all-
+    Claude default reports ``cross_vendor_available=False`` BY DESIGN (same vendor — a documented
+    property, not a defect). Cross-VENDOR diversity (e.g. an anthropic executor verified by a deepseek
+    reviewer, or vice-versa) is the NEW axis consulted ONLY when a non-anchor vendor is in play; the
+    family-based guarantee (``diversity_assessment`` / ``reviewer_cross_model``) is untouched.
+
+    Returns {executor_vendors, reviewer_vendors, adversary_vendor, cross_vendor_available, reason}
+    (shape mirrors ``diversity_assessment``):
+      * executor_vendors / reviewer_vendors — the distinct vendors each role-group ran on (sorted);
+        reviewer groups `reviewer` + `secondary-review`.
+      * adversary_vendor — the exhaustion-adversary's vendor (the latest recorded), or None.
+      * cross_vendor_available — True iff the exhaustion-adversary OR a `*-verify` reviewer ran on a
+        vendor NOT used by any executor (genuine cross-vendor diversity). False when every role shares
+        the executors' vendor (incl. the all-anchor default) OR no executor vendor was recorded.
+      * reason — one honest sentence (goes into the deliverable + the gate warning).
+
+    Pure read; never raises (a missing/unreadable ledger yields cross_vendor_available=False + a reason)."""
+    vens = _vendors_by_role(read(engagement).get("entries"))
+    exec_v, rev_v, adv_v = vens["exec"], vens["reviewer"], vens["adversary"]
+    adversary_vendor = vens["latest_adversary"]
+    if not exec_v:
+        reason = ("no executor vendor recorded in runtime/model_ledger.json - cross-vendor diversity "
+                  "cannot be measured (the model ledger is empty or missing executor records)")
+        cross = False
+    else:
+        adversary_diverse = bool(adv_v - exec_v)
+        reviewer_diverse = bool(rev_v - exec_v)
+        cross = adversary_diverse or reviewer_diverse
+        if cross:
+            parts = []
+            if adversary_diverse:
+                parts.append(f"exhaustion-adversary ran on vendor {sorted(adv_v - exec_v)}")
+            if reviewer_diverse:
+                parts.append(f"a *-verify reviewer ran on vendor {sorted(rev_v - exec_v)}")
+            reason = ("cross-vendor diversity achieved: " + "; ".join(parts)
+                      + f" - a different vendor than the executors {sorted(exec_v)}")
+        elif (exec_v | rev_v | adv_v) <= {ANCHOR_VENDOR}:
+            reason = (f"every leg ran on the anchor vendor '{ANCHOR_VENDOR}' (the all-Claude/native "
+                      f"default - the opus executor and sonnet reviewer are different FAMILIES but the "
+                      f"SAME vendor) - cross-vendor diversity is unavailable BY DESIGN, not a defect; the "
+                      f"family-based cross-model guarantee (diversity_assessment) still applies unchanged")
+        else:
+            reason = (f"every verification role ran on the SAME vendor as the executors {sorted(exec_v)} "
+                      f"(reviewers {sorted(rev_v)}, adversary {sorted(adv_v)}) - cross-vendor diversity "
+                      f"was NOT achieved for this non-anchor run")
+    return {
+        "executor_vendors": sorted(exec_v),
+        "reviewer_vendors": sorted(rev_v),
+        "adversary_vendor": adversary_vendor,
+        "cross_vendor_available": cross,
         "reason": reason,
     }
 
@@ -549,6 +679,17 @@ def selftest() -> int:
     assert model_family("Sonnet 5.5") == "sonnet"
     assert model_family("claude-3-5-haiku-20241022") == "haiku"
     assert model_family("") == "" and model_family(None) == ""
+    # vendor_of (spec §2.1) — NARROWER than model_family: opus/sonnet/claude all map to the ANCHOR vendor
+    assert vendor_of("claude-opus-5-5") == "anthropic", vendor_of("claude-opus-5-5")
+    assert vendor_of("opus") == "anthropic" and vendor_of("sonnet") == "anthropic"
+    assert vendor_of("Opus 4.8") == "anthropic" and vendor_of("claude-3-5-haiku") == "anthropic"
+    assert vendor_of("anthropic/claude-sonnet-5-5") == "anthropic"
+    assert vendor_of("deepseek/deepseek-chat") == "deepseek", vendor_of("deepseek/deepseek-chat")
+    assert vendor_of("deepseek-reasoner") == "deepseek"
+    assert vendor_of("openai/gpt-4o") == "openai"       # slug prefix before '/'
+    assert vendor_of("mistral-large") == "unknown"      # no claude/family/deepseek, no slug
+    assert vendor_of("") == "" and vendor_of(None) == ""
+    assert ANCHOR_VENDOR == "anthropic"
     # record / read round-trip + diversity True/False
     with tempfile.TemporaryDirectory() as d:
         eng = Path(d)
@@ -558,8 +699,14 @@ def selftest() -> int:
         led = read(eng)
         assert len(led["entries"]) == 3, led
         assert led["entries"][0]["model_family"] == "opus", led["entries"][0]
+        assert led["entries"][0]["vendor"] == "anthropic", led["entries"][0]   # additive vendor field
         a = diversity_assessment(eng)
         assert a["cross_model_available"] is False, a          # all opus so far
+        # vendor axis: opus executor + opus reviewer are the SAME vendor 'anthropic' -> no cross-vendor
+        va0 = vendor_diversity_assessment(eng)
+        assert va0["cross_vendor_available"] is False, va0
+        assert va0["executor_vendors"] == ["anthropic"], va0
+        assert "by design" in va0["reason"].lower(), va0
         assert a["executors_models"] == ["opus"], a
         assert a["adversary_model"] is None, a
         # reviewer_cross_model (B1): the only reviewer-axis record so far is the opus `reviewer` above (same
@@ -571,6 +718,11 @@ def selftest() -> int:
         a2 = diversity_assessment(eng)
         assert a2["cross_model_available"] is True, a2          # adversary on a different family
         assert a2["adversary_model"] == "sonnet", a2
+        # THE INVARIANT: a sonnet adversary over opus executors is FAMILY-diverse (above) yet still the
+        # SAME vendor 'anthropic' -> cross-vendor stays False (the all-Claude default, by design).
+        va1 = vendor_diversity_assessment(eng)
+        assert va1["cross_vendor_available"] is False, va1
+        assert va1["adversary_vendor"] == "anthropic", va1
         # reviewer_cross_model STILL not diverse: the sole reviewer-axis record is the opus `reviewer` above
         # (same family as the executors) — a diverse ADVERSARY does NOT make the REVIEWER axis cross-model.
         rc1 = reviewer_cross_model(eng)
@@ -585,6 +737,26 @@ def selftest() -> int:
         assert a3["cross_model_available"] is False and a3["executors_models"] == [], a3
         rc3 = reviewer_cross_model(Path(d))  # B1: empty ledger -> unmeasurable, never diverse (block fires)
         assert rc3["measurable"] is False and rc3["reviewer_diverse"] is False, rc3
+        # vendor axis on an empty ledger -> unavailable + a "cannot be measured" reason, never raises
+        va3 = vendor_diversity_assessment(Path(d))
+        assert va3["cross_vendor_available"] is False and va3["executor_vendors"] == [], va3
+        assert "cannot be measured" in va3["reason"], va3
+    # cross-VENDOR available: a non-anchor (deepseek) executor verified by the anchor (anthropic) reviewer
+    with tempfile.TemporaryDirectory() as d:
+        eng = Path(d)
+        record(eng, "executor", "xss", "deepseek/deepseek-chat")   # a NON-anchor executor
+        record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify")  # anthropic reviewer
+        va4 = vendor_diversity_assessment(eng)
+        assert va4["cross_vendor_available"] is True, va4
+        assert va4["executor_vendors"] == ["deepseek"] and va4["reviewer_vendors"] == ["anthropic"], va4
+        # back-compat: an old record WITHOUT a stored `vendor` derives it from `model` on read
+        led = read(eng)
+        for e in led["entries"]:
+            e.pop("vendor", None)
+        atomic_write(_ledger_path(eng), json.dumps(led, indent=2) + "\n")
+        va5 = vendor_diversity_assessment(eng)
+        assert va5["cross_vendor_available"] is True, va5      # still derived, same verdict
+        assert va5["executor_vendors"] == ["deepseek"], va5
     # record_safe: non-raising, skips a falsy model, swallows a bad role
     with tempfile.TemporaryDirectory() as d:
         eng = Path(d)
@@ -650,9 +822,10 @@ def selftest() -> int:
         # reviewer split now shows the sonnet-pinned reviewer + the opus secondary reviewer
         sp = reviewer_split(eng)
         assert sp["measured"] and sp["by_family"].get("sonnet", 0) >= 1, sp
-    print("model_ledger.py selftest: OK (family-normalize, record/read round-trip, diversity True/False, "
-          "reviewer_cross_model True/False/unmeasurable, empty-ledger safe, record_safe, reviewer_split, "
-          "source-provenance, frontmatter-pin inference)")
+    print("model_ledger.py selftest: OK (family-normalize, vendor_of + vendor-diversity (anchor no-op / "
+          "cross-vendor / back-compat), record/read round-trip, diversity True/False, reviewer_cross_model "
+          "True/False/unmeasurable, empty-ledger safe, record_safe, reviewer_split, source-provenance, "
+          "frontmatter-pin inference)")
     return 0
 
 

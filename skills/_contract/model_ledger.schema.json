@@ -40,6 +40,10 @@
           "type": "string",
           "description": "the derived family token (opus/sonnet/haiku/...) the diversity check compares — recorded so the console + gate never recompute it."
         },
+        "vendor": {
+          "type": "string",
+          "description": "OPTIONAL derived VENDOR token (model_ledger.vendor_of(model)): 'anthropic' for claude/opus/sonnet/haiku, 'deepseek' for deepseek, else the slug prefix before '/' else 'unknown'. NARROWER than model_family — two Anthropic FAMILIES (opus, sonnet) are the SAME vendor 'anthropic'. Recorded so the vendor-diversity check (vendor_diversity_assessment) never recomputes it; the all-Claude default collapses to a single 'anthropic' vendor BY DESIGN (family-diversity, not vendor-diversity, is the default cross-model guarantee). Absent on older records (derived on read; backward-compatible)."
+        },
         "agent_id": {
           "type": ["string", "null"],
           "description": "the dispatched agent/subagent id when known."
