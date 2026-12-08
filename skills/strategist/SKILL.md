@@ -130,6 +130,12 @@ Combine, per `pending` class (none of these may ever *remove* a class or lower i
    breadth, never a reason to skip anything. It is **ORDER + DEPTH only** (see "Target-value ordering"): a
    low `asset_value` NEVER removes a class, routes it, or lowers its floor. Absent/empty/unknown value ⇒
    NEUTRAL (ranks on inputs 1–8 — recall-safe, value-blind not value-suppressed).
+10. **Target-hypothesis belief** — the belief-updated theses in `target_hypotheses.json` (which YOU author;
+    see "Target-hypothesis loop" below). A `supported` high-value thesis anchored to a class raises that
+    class's rank (same mechanic as #3/#9 — a reason to hunt it SOONER + `deep` + `diversity_pass`); a
+    `refuted` thesis re-ranks its class DOWN. An `open` thesis an exhaustion/recall gap re-opened is
+    raised to re-confirm it. Belief is ORDER + DEPTH only: a low/refuted thesis NEVER skips its class or
+    lowers its floor. Absent/empty ledger ⇒ NEUTRAL (ranks on 1–9).
 
 ## Steps  (action · tool · output)
 1. Load the post-recon state (coverage + surface ledgers, `*_context.json`, notebook, cve_intel, scope) · read/JSON · (in memory); record what was read in `inputs_seen`
@@ -340,6 +346,68 @@ ordering only changes WHEN it is reached, never WHETHER. Value ordering is an op
 crown jewels sooner — the breadth gate + the recall floor, not the value score, are what guarantee they are
 reached at all.
 
+## Target-hypothesis loop (belief-updated theses — ORDER-only; writes NO ledger)
+Value ordering (above) asks "which class is worth the most if it lands". The **target-hypothesis loop** asks
+the sharper, testable question: **"what, concretely, might break on THIS target — and how strongly do I
+believe it right now?"** It is the engagement-level generalization of the per-hunter, class-local
+`hypotheses.jsonl` (`hunter-base.md`'s hypothesis → test → outcome): instead of a class executor forming a
+hypothesis about one surface, the strategist states the crown-jewel / attack theses for the WHOLE engagement,
+assigns each a prior, and **belief-updates** them on every re-rank so the hunt keeps probing its
+highest-belief, highest-value hypotheses first.
+
+**You AUTHOR `<engagement>/target_hypotheses.json`** (schema `skills/_contract/target_hypotheses.schema.json`)
+on the first plan and re-rank it on every later pass. Source the theses from `target_model.json`
+(crown_jewels / sensitive_flows / trust_boundaries → the end-states worth attacking) + the `*_context.json`
+feeders + `notebook.json` leads. Each thesis is:
+
+```json
+{"id":"TH-1","claim":"the /api/transfer money-movement flow lacks a server-side idempotency guard → double-spend",
+ "anchor":{"host":"api.acme.com","path":"/api/transfer","class":"race-condition"},
+ "prior":0.55,"belief":0.55,"value_tier":"crown-jewel","evidence":[],
+ "test":"benign: fire 5 concurrent identical transfers, read the balance before/after",
+ "status":"open","updated_at":"…"}
+```
+
+- **`prior`** — your starting belief (0..1), seeded from the asset value / feeder richness / recon prior.
+- **`belief`** — the updated posterior after the evidence seen so far.
+- **`status`** — `open` (test it) · `supported` (evidence raised belief) · `refuted` (evidence lowered it).
+- **`anchor.class`** ties the thesis to a coverage category so the belief folds into THAT class's rank.
+- **`evidence[]`** — observations / artifact refs / finding ids; a cited finding id is the prior fact that
+  motivated the thesis (the reasoning_trace overlay emits a `derived_from` edge for it).
+
+**Folding belief into the rank (ORDER + DEPTH only).** On each (re-)rank, after scoring inputs 1–9, adjust by
+the belief of any thesis anchored to a class — the **IDENTICAL mechanic to the CVE-intel→deep rule (#3) and
+the value→deep rule (#9)**:
+- a **`supported`** high-value thesis raises its class toward the FRONT and justifies `depth_budget=deep` +
+  `diversity_pass=true` (the hunt should confirm the thing you now believe breaks, soonest);
+- a **`refuted`** thesis re-ranks its class DOWN — **never a skip**: the class stays routed in
+  `coverage_ledger.json` and still owes its FULL escalation ladder (a refuted crown-jewel thesis just means
+  "not via THIS claim" — the class is still hunted to the floor and caught by the §2c/§2d gates if under-hunt);
+- an **`open`** thesis stays queued to be tested; a high-prior/high-value open thesis ranks its class sooner.
+
+**Belief feedback (the update step — read-only inputs, re-rank only).** On a re-invocation, update each
+thesis from what the hunt learned, then re-rank:
+- a reviewer-**accepted finding** that proves a thesis → `status:supported`, raise `belief`, set
+  `resulted_in` to the finding id (the finding is the proof — a thesis is NEVER itself a finding);
+- a **`refuted`** test (ruled-out-with-evidence) → `status:refuted`, lower `belief`, re-rank its class down;
+- when **`reconverge`** re-opens a class (new/newly-reachable surface) **or** the cross-model
+  **`exhaustion-adversary`** / **recall-audit** names a gap on a class, flip the matching thesis back to
+  `open` (**"needs-work"**) and RAISE it in the next rank so the re-drive re-confirms it first — exactly the
+  "re-ranking after the exhaustion adversary / after a mid-engagement state change" rules above, applied to
+  the thesis ledger. The runloop surfaces these gap-flagged theses first in its `_hypothesis_clause` resume
+  directive; you consume the gap report (`runtime/exhaustion_review.json`) the same read-only way you consume
+  the ledgers.
+
+**This honors the ABSOLUTE INVARIANT in full — ORDER + DEPTH + SURFACING only.** The thesis ledger is a
+RANKING artifact + a reasoning overlay, **never a control plane**. A thesis is a LEAD, never a finding (its
+proof is a reviewer-accepted finding) and never an authority to skip a class or approve an exploit — the
+executor + its `*-verify` reviewer + the approvals queue stay the sole paths to a finding and to any gated
+action. `target_hypotheses.json` writes **NO ledger** (`coverage.py` stays the sole owner), is **NEVER a
+routing signal** (orthogonal to `routing-map.json` / `signals`, exactly like value), and can **NEVER lower
+the recall floor** — a refuted or low-belief thesis only re-orders its class, which is still routed and still
+caught by the §2c coverage gate + §2d recall audit if left under-hunted. A bad/empty thesis ledger can only
+waste ordering budget — never cause a silent miss.
+
 ## Tools
 - File I/O + JSON only (no network, no target traffic).
 - `scripts/escalation.py` — READ-ONLY, to read each class's ladder floor so a depth budget can't fall below it.
@@ -358,9 +426,14 @@ reached at all.
   `sensitive_flows` / `trust_boundaries` with `surface_refs` + per-element `value`), from
   `scripts/target_model.py`. Drives ranking input #9 + the "Target-value ordering" section. Absent/empty ⇒
   value-NEUTRAL (ranks on structure alone — recall-safe). Writes NO ledger.
+- `target_hypotheses.json` (read-only INPUT on re-rank; you AUTHOR it — see "Target-hypothesis loop") +,
+  for the belief-feedback update, `runtime/exhaustion_review.json` (the cross-model adversary's gaps) and
+  the reconverge-reopened classes. Drives ranking input #10. Absent ⇒ belief-NEUTRAL. Writes NO ledger.
 
 ## Outputs
-`hunt_plan.json` (schema `skills/_contract/hunt_plan.schema.json`) · `summary.md` · `logs/`
+`hunt_plan.json` (schema `skills/_contract/hunt_plan.schema.json`) · `target_hypotheses.json` (schema
+`skills/_contract/target_hypotheses.schema.json` — the belief-updated thesis ledger, ORDER-only, writes no
+ledger) · `summary.md` · `logs/`
 
 ## Phases
 - **Phase 1 (generic):** load state + score each pending class from the ranking inputs.

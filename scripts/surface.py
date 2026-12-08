@@ -107,6 +107,7 @@ class _FileLock:
 
 
 LEDGER_NAME = "surface_ledger.json"
+TARGET_MODEL_NAME = "target_model.json"  # the post-recon VALUE model that lights up the asset_value tag
 _OPEN_STATUS = "discovered"            # enumerated but never tested == a gap at close
 _NEED_REASON = {"skipped", "n/a"}
 _MARK_STATUSES = {"discovered", "tested", "skipped", "n/a"}
@@ -1373,6 +1374,216 @@ def update_ledger(eng: Path, mutate):
         return out
 
 
+# ------------------------------- per-element VALUE tag (asset_value) ------------------------------- #
+# ADDITIVE, ORDER + DEPTH-BUDGET ONLY. When the engagement has a post-recon VALUE model
+# (<eng>/target_model.json), `--plan` stamps each surface element's OPTIONAL `asset_value` object
+# ({tier,score,signals,confidence,rationale[,data_classes]}) so the strategist + host-ranking can hunt a
+# high-value element's class SOONER / DEEPER. It is derived two ways: (1) copy the value object of a
+# target_model crown-jewel / sensitive-flow whose surface_ref the element matches; else (2) derive it from
+# the element string's NEUTRAL-LEXICON cues via value_rank.score(). IRON INVARIANT: this NEVER changes an
+# element's status / routed_to / consumed_by, never marks anything tested/skipped, writes no ledger
+# (coverage.py is the sole ledger owner), and can never lower the recall floor — a bad/empty value model
+# only wastes ordering budget. Absent target_model => NO asset_value is written and the ledger is
+# byte-identical to the legacy (value-less) one.
+_ASSET_VALUE_KEYS = ("tier", "score", "data_classes", "signals", "confidence", "rationale")
+_TIER_BAND_SCORE = {"crown-jewel": 70, "sensitive": 45, "standard": 20, "low": 0}
+_VALUE_TOOLS = None
+
+
+def _value_tools():
+    """Best-effort lazy import of value_rank (the scorer) + target_model (its neutral lexicon), for the
+    asset_value tag only. Returns (value_rank_or_None, target_model_or_None); cached. Import-only (no I/O).
+    When value_rank can't be imported, asset_value stamping degrades to copy-only / skip — it NEVER crashes
+    --plan (the legacy, value-less ledger is produced instead)."""
+    global _VALUE_TOOLS
+    if _VALUE_TOOLS is not None:
+        return _VALUE_TOOLS
+    here = Path(__file__).resolve().parent
+
+    def _imp(name):
+        try:
+            return __import__(name)
+        except Exception:  # noqa: BLE001 - fall through to a path-load
+            try:
+                import importlib.util as _ilu
+                p = here / f"{name}.py"
+                if not p.is_file():
+                    return None
+                spec = _ilu.spec_from_file_location(f"rs_{name}", str(p))
+                mod = _ilu.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+            except Exception:  # noqa: BLE001
+                return None
+
+    _VALUE_TOOLS = (_imp("value_rank"), _imp("target_model"))
+    return _VALUE_TOOLS
+
+
+def _norm_ref(s) -> str:
+    return str(s or "").strip().lower()
+
+
+def _band_score(tier) -> int:
+    """A representative 0-100 score for an ordinal value tier (the band floor), so a tier-only match (a
+    sensitive-flow's value_tier) still gives host-ranking a number to weigh. Pure."""
+    return _TIER_BAND_SCORE.get(_norm_ref(tier), 0)
+
+
+def _vscore(vobj) -> int:
+    """The comparable score of a value object: its explicit `score`, else the band floor of its `tier`."""
+    if not isinstance(vobj, dict):
+        return 0
+    s = vobj.get("score")
+    if isinstance(s, (int, float)):
+        return int(s)
+    return _band_score(vobj.get("tier"))
+
+
+def _shape_value(vobj) -> dict | None:
+    """Filter a value object down to the schema-allowed asset_value keys. None when nothing usable."""
+    if not isinstance(vobj, dict):
+        return None
+    out = {k: vobj[k] for k in _ASSET_VALUE_KEYS if k in vobj and vobj[k] not in (None, "", [])}
+    return out or None
+
+
+def _match_keys(value) -> list:
+    """Normalized strings an element value (or a target_model surface_ref) can be matched by: the raw
+    string, its path-after-@ (an attributed param `name@/path`), and its URL/endpoint path. De-duped,
+    lower-cased. Pure (no I/O). Used for BOTH the ledger element and the ref, so the index intersects."""
+    out, seen = [], set()
+
+    def _push(x):
+        x = _norm_ref(x)
+        if x and x not in seen:
+            seen.add(x)
+            out.append(x)
+
+    v = str(value or "").strip()
+    _push(v)
+    if "@" in v:
+        _push(v.rsplit("@", 1)[-1])
+    path, _ = _path_and_params(v)
+    if path:
+        _push(path)
+    return out
+
+
+def _flow_value(sf: dict) -> dict | None:
+    """Synthesize an asset_value from a sensitive_flow (which carries only an ordinal value_tier): tier +
+    the band-floor score (so host-ranking has a number) + a flow-kind signal. None for a flow with no tier."""
+    tier = sf.get("value_tier")
+    if not tier:
+        return None
+    vobj = {"tier": tier, "score": _band_score(tier), "confidence": "medium",
+            "rationale": f"matched sensitive flow {sf.get('id','')}: {str(sf.get('name',''))[:120]}".strip()}
+    kind = sf.get("kind")
+    if kind:
+        vobj["signals"] = [f"flow:{kind}"]
+    return vobj
+
+
+def build_value_index(target_model) -> dict:
+    """{normalized surface_ref/asset_ref/path -> asset_value object} from a target_model's crown_jewels
+    (their full value object) and sensitive_flows (synthesized from value_tier). On a ref collision the
+    HIGHER-scored value wins (a crown jewel's real score beats a flow's banded one). Pure (no I/O)."""
+    idx: dict = {}
+
+    def _put(ref, vobj):
+        if not vobj:
+            return
+        for k in _match_keys(ref):
+            prev = idx.get(k)
+            if prev is None or _vscore(vobj) > _vscore(prev):
+                idx[k] = vobj
+
+    tm = target_model if isinstance(target_model, dict) else {}
+    for cj in (tm.get("crown_jewels") or []):
+        if not isinstance(cj, dict):
+            continue
+        vobj = _shape_value(cj.get("value"))
+        if not vobj:
+            continue
+        for ref in list(cj.get("surface_refs") or []) + [cj.get("asset_ref"), cj.get("name")]:
+            _put(ref, vobj)
+    for sf in (tm.get("sensitive_flows") or []):
+        if not isinstance(sf, dict):
+            continue
+        vobj = _flow_value(sf)
+        if not vobj:
+            continue
+        for ref in list(sf.get("surface_refs") or []) + [sf.get("name")]:
+            _put(ref, vobj)
+    return idx
+
+
+def _derive_value(value, vr, tm) -> dict | None:
+    """Derive an asset_value for an element the target_model named no ref for, from its NEUTRAL-LEXICON cues
+    (data classes + trust boundary) scored by value_rank.score(). None when value_rank is unavailable."""
+    if vr is None:
+        return None
+    classes = tm._classes_in(value) if tm is not None else []
+    boundary = tm._boundary_in(value) if tm is not None else None
+    rec = {"id": str(value or ""), "data_classes": classes, "trust_boundary": boundary}
+    s = vr.score(rec)
+    vobj = {"tier": s["tier"], "score": s["score"], "confidence": "low", "rationale": s["rationale"]}
+    dcl = sorted({c for c in classes})
+    if dcl:
+        vobj["data_classes"] = dcl
+    sig = [f"data:{c}" for c in dcl]
+    if boundary:
+        sig.append(f"boundary:{boundary}")
+    if sig:
+        vobj["signals"] = sig[:8]
+    return vobj
+
+
+def stamp_asset_values(led: dict, target_model, *, vr=None, tm=None) -> int:
+    """Stamp every surface element's OPTIONAL `asset_value` (ADDITIVE, ORDER + DEPTH only). For each element:
+    (1) if its value matches a target_model crown-jewel / sensitive-flow surface_ref, copy that value object
+    (highest-scored wins); else (2) derive it from the element string's neutral-lexicon cues via
+    value_rank.score(). NEVER touches status / routed_to / consumed_by, never a skip, idempotent (recomputed
+    each run). Mutates `led` in place; returns the count of elements stamped. Pure (no I/O)."""
+    if vr is None or tm is None:
+        _vr, _tm = _value_tools()
+        vr = vr if vr is not None else _vr
+        tm = tm if tm is not None else _tm
+    idx = build_value_index(target_model)
+    stamped = 0
+    for s in (led.get("surfaces") or []):
+        if not isinstance(s, dict):
+            continue
+        vobj = None
+        for k in _match_keys(s.get("value")):
+            cand = idx.get(k)
+            if cand is not None and (vobj is None or _vscore(cand) > _vscore(vobj)):
+                vobj = cand
+        if vobj is None:
+            vobj = _derive_value(s.get("value"), vr, tm)
+        if vobj:
+            # purely additive: set ONLY the asset_value tag, nothing else on the element changes.
+            s["asset_value"] = dict(vobj)
+            stamped += 1
+    return stamped
+
+
+def stamp_from_engagement(eng, led: dict) -> int:
+    """Best-effort: if <eng>/target_model.json exists, stamp the ledger's asset_value tags (ADDITIVE).
+    Absent target_model => stamps NOTHING (the ledger stays byte-identical to the legacy value-less one).
+    Never raises — a value-model problem must never take --plan down."""
+    try:
+        tm_path = Path(eng) / TARGET_MODEL_NAME
+        if not tm_path.is_file():
+            return 0
+        model = _read_json(tm_path)
+        if not isinstance(model, dict):
+            return 0
+        return stamp_asset_values(led, model)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def selftest() -> None:
     # routing
     assert "sqli" in route_surface("param") and route_surface("param")
@@ -1607,6 +1818,59 @@ def selftest() -> None:
     _l4, ch4 = restale(_tl, "tech", "nextjs@14.2")
     assert ch4 == [_tl["surfaces"][0]["id"]] and _tl["surfaces"][0]["status"] == "discovered"
 
+    # --- per-element VALUE tag (asset_value) — ADDITIVE, ORDER+DEPTH only ---
+    # pure index/match helpers never need value_rank.
+    assert _match_keys("amount@/checkout/pay") == ["amount@/checkout/pay", "/checkout/pay"]
+    assert _match_keys("https://h/api/pay?x=1")[-1] == "/api/pay"
+    _tm_model = {"crown_jewels": [{"id": "cj-001", "name": "API /api/payment/charge",
+                                   "surface_refs": ["ae-001", "/api/payment/charge"],
+                                   "value": {"tier": "crown-jewel", "score": 90, "confidence": "medium",
+                                             "rationale": "pci+payment", "status": "junk-extra-key"}}],
+                 "sensitive_flows": [{"id": "sf-001", "name": "Export report", "kind": "data-export",
+                                      "surface_refs": ["/export"], "value_tier": "sensitive"}]}
+    _vidx = build_value_index(_tm_model)
+    assert "/api/payment/charge" in _vidx and _vidx["/api/payment/charge"]["score"] == 90
+    assert "status" not in _vidx["/api/payment/charge"], "value object must be shaped to the schema keys"
+    assert _vidx["/export"]["tier"] == "sensitive" and _vidx["/export"]["score"] == _band_score("sensitive")
+    # stamp a ledger: one element matches a crown jewel, one a flow, one derives, one neutral.
+    _led = plan_from_items("demo", [{"kind": "endpoint", "value": "https://h/api/payment/charge"},
+                                    {"kind": "endpoint", "value": "/export"},
+                                    {"kind": "param", "value": "ssn@/api/profile"},
+                                    {"kind": "endpoint", "value": "/about"}])
+    _before = [dict(s) for s in _led["surfaces"]]
+    n = stamp_asset_values(_led, _tm_model)
+    byv2 = {s["value"]: s for s in _led["surfaces"]}
+    # purely additive: status/routed_to/consumed_by untouched on every element.
+    for b, a in zip(_before, _led["surfaces"]):
+        assert a["status"] == b["status"] and a["routed_to"] == b["routed_to"]
+        assert a.get("consumed_by") == b.get("consumed_by")
+    vr, _tmmod = _value_tools()
+    if vr is not None:
+        assert n == 4, n
+        assert byv2["https://h/api/payment/charge"]["asset_value"]["score"] == 90   # copied crown-jewel value
+        assert byv2["/export"]["asset_value"]["tier"] == "sensitive"                # copied flow value
+        av_ssn = byv2["ssn@/api/profile"]["asset_value"]                            # derived via lexicon
+        assert av_ssn["tier"] in ("crown-jewel", "sensitive") and av_ssn["confidence"] == "low"
+        assert "gov-id" in (av_ssn.get("data_classes") or [])
+        # idempotent: a second stamp yields identical asset_values.
+        snap = {s["value"]: dict(s["asset_value"]) for s in _led["surfaces"]}
+        stamp_asset_values(_led, _tm_model)
+        assert {s["value"]: s["asset_value"] for s in _led["surfaces"]} == snap
+    # ABSENT target_model.json => NOTHING stamped (ledger byte-identical to the legacy value-less one).
+    # The trigger is the FILE existing; stamp_from_engagement is the gate the --plan path uses.
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _td:
+        _eng = Path(_td)
+        _led0 = plan_from_items("demo", [{"kind": "endpoint", "value": "https://h/api/payment/charge"}])
+        _snap0 = json.dumps(_led0, sort_keys=True)
+        assert stamp_from_engagement(_eng, _led0) == 0          # no target_model.json present
+        assert "asset_value" not in _led0["surfaces"][0]
+        assert json.dumps(_led0, sort_keys=True) == _snap0, "absent target_model must leave the ledger untouched"
+        # once the file exists, the SAME element gets a derived/matched value (the tag lights up).
+        (_eng / TARGET_MODEL_NAME).write_text(json.dumps(_tm_model), encoding="utf-8")
+        if vr is not None:
+            assert stamp_from_engagement(_eng, _led0) == 1 and "asset_value" in _led0["surfaces"][0]
+
     print("surface selftest: OK")
 
 
@@ -1660,13 +1924,17 @@ def main() -> int:
                 # preserving any tested/skipped progress. --fresh forces a clean rebuild.
                 led = merge_plan(json.loads(p.read_text(encoding="utf-8")), items)
                 added = led.pop("_last_merge_added", 0)
+                tagged = stamp_from_engagement(eng, led)   # ADDITIVE asset_value tag (0 when no target_model)
                 atomic_write(p, json.dumps(led, indent=2))
                 print(f"merged {eng / LEDGER_NAME}: +{added} new element(s), "
-                      f"{len(led['surfaces'])} total (progress preserved)")
+                      f"{len(led['surfaces'])} total (progress preserved)"
+                      + (f"; asset_value tagged {tagged}" if tagged else ""))
             else:
                 led = plan_from_items(eng.name, items)
+                tagged = stamp_from_engagement(eng, led)   # ADDITIVE asset_value tag (0 when no target_model)
                 atomic_write(p, json.dumps(led, indent=2))
-                print(f"wrote {eng / LEDGER_NAME}: {len(led['surfaces'])} surface element(s)")
+                print(f"wrote {eng / LEDGER_NAME}: {len(led['surfaces'])} surface element(s)"
+                      + (f"; asset_value tagged {tagged}" if tagged else ""))
         return 0
 
     if args.mark:
