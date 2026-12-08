@@ -23,6 +23,16 @@ CLASSIFICATION METHODOLOGY:
   provider — it is source-agnostic vocabulary. An unknown asset is left NEUTRAL (value_rank treats unknown
   as `standard`, never auto-crown-jewel): value recall-safety is the floor's job, not this model's.
 
+OPTIONAL VALUE PRIORS (both additive + best-effort; absent => model byte-identical):
+  * program-tier -> exploitability default. A neutral `program_tier` ordinal (flagship/standard/emerging/
+    unknown), read from the scope projection (`program_tier` or `program:{tier}`) or an optional
+    program_intel feeder, maps via value_rank.program_prior() to a coarse exploitability_prior DEFAULT
+    threaded into crown-jewel candidates. Only a flagship program raises order; everything else is neutral.
+  * OSINT data-sensitivity. Neutral data-class hints (`data_sensitivity` / `data_classes`) from the OSINT
+    feeder fold into the data_classes scan + data-bearing crown-jewel candidates, tagged `osint:<cue>`.
+    Only the neutral tokens are accepted; it never fabricates data-handling on an unknown asset.
+  Both are ORDER + DEPTH value context only — never a routing/recall signal, and this model writes no ledger.
+
 ROBUSTNESS:
   Every feeder is OPTIONAL. Each is read best-effort; a missing or malformed file is skipped, never fatal.
   An engagement with only a couple of feeders yields a smaller model; an engagement with none still writes
@@ -167,6 +177,57 @@ def _confidence_for(n_evidence: int) -> str:
     return "low"
 
 
+def _program_tier(scope_rt, program_intel):
+    """The OPTIONAL neutral program-tier ordinal hint (flagship/standard/emerging/unknown), best-effort.
+    Tolerates `program_tier` at the top level OR a nested `program:{tier}`, read from the scope projection
+    first, then an optional program_intel feeder. Returns a lowercased token, or None when absent. This is
+    an ORDER-only value prior; absent => no effect (value_rank.program_prior maps unknown => neutral)."""
+    for src in (scope_rt, program_intel):
+        if not isinstance(src, dict):
+            continue
+        t = src.get("program_tier")
+        if not t and isinstance(src.get("program"), dict):
+            t = src["program"].get("tier")
+        if t and str(t).strip():
+            return str(t).strip().lower()
+    return None
+
+
+def _osint_data_classes(eng: Path) -> list:
+    """Neutral data-sensitivity tokens the OSINT feeder hints, best-effort. Reads osint.json (at any depth)
+    plus any *.json directly under an osint/ dir, and tolerates either a `data_sensitivity` or a
+    `data_classes` value that is a token or a list of tokens. ONLY the neutral tokens from
+    value_rank._DATA_CLASS_TOKENS are accepted (anything else is dropped). Order-stable + de-duped; a
+    missing/garbled feeder yields []. These are ORDER-only VALUE hints, never a routing/recall signal."""
+    files: list = []
+    f = _first(eng, "osint.json")
+    if f:
+        files.append(f)
+    osint_dir = eng / "osint"
+    try:
+        if osint_dir.is_dir():
+            for jf in sorted(osint_dir.glob("*.json")):
+                if jf.is_file() and jf not in files:
+                    files.append(jf)
+    except Exception:
+        pass
+    tokens: list = []
+    for jf in files:
+        obj = _read_json(jf)
+        if not isinstance(obj, dict):
+            continue
+        for key in ("data_sensitivity", "data_classes"):
+            v = obj.get(key)
+            if isinstance(v, str):
+                v = [v]
+            if isinstance(v, (list, tuple, set)):
+                for t in v:
+                    tok = str(t).strip().lower()
+                    if tok in value_rank._DATA_CLASS_TOKENS and tok not in tokens:
+                        tokens.append(tok)
+    return tokens
+
+
 # --------------------------------------------------------------------------- assemble
 def assemble(eng: Path) -> dict:
     """Read every feeder present under `eng` and assemble the target_model dict. Pure-ish: only reads the
@@ -177,12 +238,21 @@ def assemble(eng: Path) -> dict:
     surface = _read_json(_first(eng, "surface_ledger.json"))
     app = _read_json(_first(eng, "app_model.json"))
     scope_rt = _read_json(_first(eng, "scope.json"))  # runtime/scope.json projection, if any
+    program_intel = _read_json(_first(eng, "program_intel.json"))  # optional program-tier feeder, if any
     flow = flow if isinstance(flow, dict) else {}
     api = api if isinstance(api, dict) else {}
     authz = authz if isinstance(authz, dict) else {}
     surface = surface if isinstance(surface, dict) else {}
     app = app if isinstance(app, dict) else {}
     scope_rt = scope_rt if isinstance(scope_rt, dict) else {}
+    program_intel = program_intel if isinstance(program_intel, dict) else {}
+
+    # ---- OPTIONAL value priors (both best-effort; absent => model byte-identical) ----
+    # program-tier -> a coarse ORDER-only exploitability_prior default (flagship RAISES; else NEUTRAL).
+    program_tier = _program_tier(scope_rt, program_intel)
+    exploit_default = value_rank.program_prior(program_tier) if program_tier else None
+    # OSINT data-sensitivity -> neutral data-class hints folded into the scan + crown-jewel data_classes.
+    osint_classes = _osint_data_classes(eng)
 
     inputs_seen: list = []
     for label, present in (("flow_context.json", flow), ("api_context.json", api),
@@ -190,6 +260,10 @@ def assemble(eng: Path) -> dict:
                            ("app_model.json", app), ("scope.json", scope_rt)):
         if present:
             inputs_seen.append(label)
+    # the program-tier feeder is audited ONLY when it actually contributed the tier (so an engagement that
+    # merely has a program_intel.json without a tier stays byte-identical to before).
+    if program_tier and _program_tier({}, program_intel):
+        inputs_seen.append("program_intel.json")
     # js-analysis secrets live as <eng>/js-analysis/**/findings/secrets.jsonl
     secret_rows: list = []
     for sf in eng.rglob("secrets.jsonl") if eng.exists() else []:
@@ -197,6 +271,9 @@ def assemble(eng: Path) -> dict:
             secret_rows.extend(_read_jsonl(sf))
     if secret_rows:
         inputs_seen.append("js-analysis/secrets")
+    # OSINT data-sensitivity is audited ONLY when it contributed a neutral token.
+    if osint_classes:
+        inputs_seen.append("osint")
 
     # ---- data_classes (neutral-lexicon scan over every text-bearing field) ----
     classes: dict = {}
@@ -206,6 +283,11 @@ def assemble(eng: Path) -> dict:
             classes.setdefault(cls, [])
             if ev and ev not in classes[cls]:
                 classes[cls].append(ev)
+
+    # OSINT data-sensitivity hints fold into the data_classes scan with an osint:<cue> evidence tag
+    # (neutral tokens only; absent => no-op). ORDER-only VALUE context, never a routing/recall signal.
+    for cls in osint_classes:
+        add_class(cls, f"osint:{cls}")
 
     # api endpoints: returns_fields + path + object_param
     for ep in (api.get("endpoints") or []):
@@ -393,7 +475,8 @@ def assemble(eng: Path) -> dict:
 
     # ---- crown_jewels (the highest-value assets; each gets a value_rank score + tier) ----
     crown_jewels = _build_crown_jewels(flow, api, authz, surface, app, secret_rows,
-                                       data_classes, sensitive_flows, boundaries)
+                                       data_classes, sensitive_flows, boundaries,
+                                       exploit_default=exploit_default, osint_classes=osint_classes)
 
     model = {
         "version": 1,
@@ -423,10 +506,22 @@ def assemble(eng: Path) -> dict:
 
 
 def _build_crown_jewels(flow, api, authz, surface, app, secret_rows,
-                        data_classes, sensitive_flows, boundaries) -> list:
+                        data_classes, sensitive_flows, boundaries,
+                        exploit_default=None, osint_classes=None) -> list:
     """Assemble candidate HIGH-VALUE assets, score each with value_rank, and keep the sensitive+ tier ones
     as crown jewels. Each carries the FULL value object (tier/score/data_classes/signals/confidence/
-    rationale). Candidate value is derived from the asset's data-classes + trust boundary + reachability."""
+    rationale). Candidate value is derived from the asset's data-classes + trust boundary + reachability.
+
+    Two OPTIONAL additive value priors (both best-effort; absent => byte-identical output):
+      * `exploit_default` — a coarse program-tier exploitability_prior default (value_rank.program_prior).
+        Threaded into candidates that carry NO explicit exploitability_prior. Only a flagship tier maps to
+        'high' and RAISES order; every other tier maps to the neutral 'unknown' (== absent), so the output
+        is unchanged unless the program is flagship.
+      * `osint_classes` — neutral OSINT data-sensitivity tokens, merged into the data_classes of
+        candidates that ALREADY carry >=1 data class (data-bearing assets). It reinforces a data-bearing
+        asset's value; it NEVER fabricates data-handling on an unknown/empty asset (UNKNOWN = NEUTRAL), so
+        a pure boundary/structural asset is never promoted by OSINT alone."""
+    osint_classes = [c for c in (osint_classes or []) if c in value_rank._DATA_CLASS_TOKENS]
     candidates: list = []
 
     # a sensitive flow is itself a high-value asset
@@ -495,6 +590,25 @@ def _build_crown_jewels(flow, api, authz, surface, app, secret_rows,
                 "provenance": "operator-asserted",
             })
 
+    # OSINT data-sensitivity: reinforce DATA-BEARING candidates only (>=1 data class already) with the
+    # OSINT-confirmed neutral tokens + an osint:<cue> evidence tag. Never touches an empty/unknown asset,
+    # so a pure structural/boundary asset is never promoted by OSINT alone (UNKNOWN = NEUTRAL preserved).
+    if osint_classes:
+        for cand in candidates:
+            existing = [c for c in (cand.get("data_classes") or []) if c in value_rank._DATA_CLASS_TOKENS]
+            if not existing:
+                continue  # data-bearing only — OSINT never fabricates data-handling on an unknown asset
+            merged = list(cand.get("data_classes") or [])
+            ev = list(cand.get("evidence") or [])
+            for t in osint_classes:
+                if t not in merged:
+                    merged.append(t)
+                tag = f"osint:{t}"
+                if tag not in ev:
+                    ev.append(tag)
+            cand["data_classes"] = merged
+            cand["evidence"] = ev
+
     # score + keep sensitive+ tier, de-dupe by (name), rank highest value first
     jewels = []
     seen = set()
@@ -503,7 +617,9 @@ def _build_crown_jewels(flow, api, authz, surface, app, secret_rows,
     for cand in candidates:
         rec = {"id": cand.get("asset_ref") or cand["name"], "data_classes": cand.get("data_classes") or [],
                "trust_boundary": cand.get("trust_boundary"), "reachability": cand.get("reachability"),
-               "exploitability_prior": cand.get("exploitability_prior"),
+               # program-tier exploitability default applies ONLY when the candidate carries no explicit
+               # prior; non-flagship/absent program tiers resolve to the neutral 'unknown' (byte-identical).
+               "exploitability_prior": cand.get("exploitability_prior") or exploit_default,
                "provenance": cand.get("provenance", "derived")}
         s = value_rank.score(rec)
         scored.append((s["score"], cand, s))
@@ -651,8 +767,64 @@ def _selftest() -> int:
         ok, viol = validate_against_schema(model, Path(__file__).resolve().parents[1] / "skills" / "_contract")
         assert ok, f"assembled model violates target_model.schema.json: {viol}"
 
+    # ---- V8c: program-tier + OSINT data-sensitivity value priors (additive; absent => identical) ----
+    assert _program_tier({"program_tier": "flagship"}, {}) == "flagship"
+    assert _program_tier({"program": {"tier": "Emerging"}}, {}) == "emerging"
+    assert _program_tier({}, {"program_tier": "standard"}) == "standard"
+    assert _program_tier({}, {}) is None
+    with tempfile.TemporaryDirectory() as td2:
+        def _mk(name, scope=None, osint=None, program_intel=None):
+            e = Path(td2) / name
+            e.mkdir(parents=True)
+            # one data-bearing API asset (returns pii) -> a sensitive-tier crown-jewel candidate
+            (e / "api_context.json").write_text(json.dumps({
+                "endpoints": [{"id": "ae-pii", "path": "/api/account/profile", "method": "GET",
+                               "required_role": "user", "returns_fields": ["email", "dob"]}]}), encoding="utf-8")
+            if scope is not None:
+                (e / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+            if osint is not None:
+                (e / "osint.json").write_text(json.dumps(osint), encoding="utf-8")
+            if program_intel is not None:
+                (e / "program_intel.json").write_text(json.dumps(program_intel), encoding="utf-8")
+            return e
+
+        def _pii_cj(m):
+            for cj in m.get("crown_jewels", []):
+                if "pii" in cj.get("value", {}).get("data_classes", []) or "profile" in cj["name"].lower():
+                    return cj
+            return None
+
+        base = assemble(_mk("base", scope={"mission": "shop"}))
+        enh = assemble(_mk("enh", scope={"mission": "shop", "program_tier": "flagship"},
+                           osint={"data_sensitivity": ["pci"]}))
+        bcj, ecj = _pii_cj(base), _pii_cj(enh)
+        assert bcj and ecj, (bcj, ecj)
+        # the combination RAISES the matching asset's score; its tier never DROPS.
+        assert ecj["value"]["score"] > bcj["value"]["score"], (bcj["value"], ecj["value"])
+        assert value_rank.TIERS.index(ecj["value"]["tier"]) <= value_rank.TIERS.index(bcj["value"]["tier"])
+        # OSINT pci is folded into the crown-jewel data_classes + tagged in evidence.
+        assert "pci" in ecj["value"].get("data_classes", []), ecj["value"]
+        assert any(str(x).startswith("osint:") for x in ecj.get("evidence", [])), ecj.get("evidence")
+        assert "osint" in enh.get("inputs_seen", []) and "osint" not in base.get("inputs_seen", [])
+        # flagship lifted the exploitability_prior component to the high band (12 -> 15).
+        assert "exploitability_prior 15" in ecj["value"].get("rationale", ""), ecj["value"].get("rationale")
+        assert "exploitability_prior 12" in bcj["value"].get("rationale", ""), bcj["value"].get("rationale")
+
+        # ABSENT the hints => byte-identical: an osint.json without a data-sensitivity hint + a scope/
+        # program_intel without a tier change NOTHING (only generated_at/engagement differ).
+        def _strip(m):
+            m = dict(m)
+            m.pop("generated_at", None)
+            m.pop("engagement", None)
+            return m
+        nohint = assemble(_mk("noh", scope={"mission": "shop"}))
+        feeders_no_hint = assemble(_mk("fnh", scope={"mission": "shop"},
+                                       osint={"subdomains": ["x"]}, program_intel={"notes": "n"}))
+        assert _strip(nohint) == _strip(feeders_no_hint), \
+            "osint/program feeders WITHOUT the hint must be no-ops (backward-compatible)"
+
     print("target_model.py selftest: OK (neutral lexicon; assembles data_classes/flows/boundaries/"
-          "crown-jewels w/ value_rank; robust to missing feeders)")
+          "crown-jewels w/ value_rank; program-tier + OSINT value priors additive; robust to missing feeders)")
     return 0
 
 

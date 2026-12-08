@@ -253,6 +253,24 @@ retest` (or `--doc-type all`). See engagement-docs §Document packaging.
   native PDF is produced). The renderer's HTML/DOCX branches remain available as the CI-safe fallback, but the
   delivery does not emit them — the handed-over deliverable is `report.pdf` only.
 
+## Value as impact context  (CONTEXT ONLY — never changes CVSS / VRT / severity / the risk ordering)
+When the engagement carries a `target_model.json` (the post-recon VALUE model: its crown-jewel / sensitive
+assets, each scored by `scripts/value_rank.py`), `scripts/render_report.py` annotates the FINDINGS report
+with READ-ONLY value CONTEXT, so a reader sees WHICH findings land on the highest-value assets:
+- For a finding whose **Affected** asset matches a crown jewel (by the crown jewel's `surface_refs` /
+  `asset_ref` / host), a short **"Affected asset value: `<tier>` (score N)"** note is added to the writeup.
+- An executive **"Crown-jewel coverage"** context block lists which crown jewels exist and which were reached
+  by an accepted finding.
+
+**HARD INVARIANT — value is reporting CONTEXT ONLY.** It is a TAG, never a severity input: it NEVER changes a
+finding's **CVSS score, VRT category, severity rating, VRT priority, or the risk ordering's numeric basis**.
+The severities and counts are IDENTICAL with and without the value model. It is purely ADDITIVE — with no
+`target_model.json` present the annotation is a NO-OP and the rendered report is **byte-identical** to one
+rendered before this feature. Only the deterministic CVSS/VRT/severity pipeline (`scripts/cvss.py` +
+`scripts/vrt.py`) sets a finding's risk; value never overrides it, up-rates it, or down-rates it. (The value
+model is also the recall altitude's crown-jewel lens — see `.claude/agents/recall-audit.md` — but that is a
+false-NEGATIVE check that only ADDS a `crown-jewel-shallow` gap; neither path is a severity input.)
+
 ## Reproduction & evidence rendering  (EMBED the real artifacts as fenced code blocks — the dark command window)
 A finding's **Reproduction** and **Evidence** are proven by the REAL artifacts the executors captured, not by
 prose that paraphrases them. When you write each finding's writeup, **EMBED those real artifacts as fenced

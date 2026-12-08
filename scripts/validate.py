@@ -1537,6 +1537,83 @@ def check_target_hypotheses():
 check_target_hypotheses()
 
 
+# 22f — cross-run stack-prior pack (V10): scripts/stack_priors.py + skills/_contract/stack_priors.{json,
+# schema.json}. The REPO-LEVEL, cross-run, stack-GENERIC first-probe ORDER-prior pack the strategist reads as
+# ranking input #11. ORDER-ONLY: it reorders already-routed pending classes, is NEVER a router signal, writes
+# NO ledger, and can never skip a class or lower a floor. STRUCTURALLY LEAK-PROOF: a closed schema
+# (additionalProperties:false, a generic stack-token enum, a tight class-id pattern, ledger_owner pinned to
+# coverage.py) + the stack_priors.assert_leak_free guard. Mirrors check_target_model / check_chain_candidates,
+# and ADDITIONALLY validates the committed pack against the schema (structvalidate) + runs the leak guard +
+# confirms every class id is a real routing-map id, so a leak-shaped value or a fake class id fails CI.
+def check_stack_priors():
+    checked["stack_priors_schema"] = 1
+    scm = skills_dir / "_contract" / "stack_priors.schema.json"
+    pack_path = skills_dir / "_contract" / "stack_priors.json"
+    if not scm.is_file():
+        err("skills/_contract/stack_priors.schema.json missing (the cross-run stack-prior pack schema)")
+        return
+    if not pack_path.is_file():
+        err("skills/_contract/stack_priors.json missing (the committed cross-run stack-prior pack)")
+        return
+    try:
+        sp = json.loads(scm.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"stack_priors.schema.json: invalid JSON: {e}")
+        return
+    try:
+        pack = json.loads(pack_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        err(f"stack_priors.json: invalid JSON: {e}")
+        return
+    # root must be closed + pin ledger_owner to coverage.py (an ORDER-only artifact, never a ledger).
+    if sp.get("additionalProperties") is not False:
+        err("stack_priors.schema.json: root must be additionalProperties:false (closed, leak-proof artifact)")
+    sprops = sp.get("properties") or {}
+    lo = sprops.get("ledger_owner")
+    if not (isinstance(lo, dict) and lo.get("const") == "coverage.py"):
+        err("stack_priors.schema.json: properties.ledger_owner must be const 'coverage.py' "
+            "(the prior pack owns no ledger)")
+    sdefs = sp.get("$defs") or {}
+    if not ((sdefs.get("stack_token") or {}).get("enum")):
+        err("stack_priors.schema.json: $defs/stack_token must be a CLOSED enum of generic stack shapes")
+    if not ((sdefs.get("class_id") or {}).get("pattern")):
+        err("stack_priors.schema.json: $defs/class_id must carry a tight class-id pattern (leak-proof)")
+    prior = sdefs.get("prior") or {}
+    if prior.get("additionalProperties") is not False:
+        err("stack_priors.schema.json: $defs/prior must be additionalProperties:false (closed record)")
+    # 1) the committed pack must VALIDATE against its own schema (strict) via the repo's structural validator.
+    try:
+        import importlib.util
+        _svp = ROOT / "scripts" / "structvalidate.py"
+        _spec = importlib.util.spec_from_file_location("rs_stack_priors_sv", _svp)
+        _sv = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_sv)
+        violations = _sv.validate(pack, sp)
+        if violations:
+            err(f"stack_priors.json violates its schema: {violations[:5]}")
+    except BaseException as e:  # noqa: BLE001
+        err(f"stack_priors.json schema validation failed: {e}")
+    # 2) the committed pack must pass the structural leak guard + reference only real routing-map class ids.
+    try:
+        import importlib.util
+        _spp = ROOT / "scripts" / "stack_priors.py"
+        _spec2 = importlib.util.spec_from_file_location("rs_stack_priors_lint", _spp)
+        _sp = importlib.util.module_from_spec(_spec2)
+        sys.modules["rs_stack_priors_lint"] = _sp
+        _spec2.loader.exec_module(_sp)
+        ok, leaks = _sp.assert_leak_free(pack)
+        if not ok:
+            err(f"stack_priors.json failed assert_leak_free (LEAK-SHAPED value/key): {leaks[:5]}")
+        unknown = _sp.unknown_class_ids(pack)
+        if unknown:
+            err(f"stack_priors.json references non-routing-map class ids: {sorted(unknown)}")
+    except BaseException as e:  # noqa: BLE001
+        err(f"stack_priors.py leak-guard failed: {e}")
+
+
+check_stack_priors()
+
+
 # 22d — execution-PROVENANCE binding (T1.1): the receipt contract that closes the fabrication hole. A
 # dynamic evidence artifact (request_response/oob_callback/dom_capture) must be bound to a REAL wire execution
 # by a receipt, or a fork/subagent that merely Writes a plausible file passes every mechanical gate. This

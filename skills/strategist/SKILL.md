@@ -53,10 +53,11 @@ recall-safe floor, never a replacement for it.
 - **DATA / RAG:** inputs = `coverage_ledger.json`, `surface_ledger.json`, the `*_context.json` feeders,
   `notebook.json`, `cve_intel.json`, `scope.yaml`, `routing-map.json` (`session_dependence`), the
   OPTIONAL `runtime/session_status.json` session-liveness signal, the OPTIONAL read-only
-  `target_model.json` value model (ranking input #9 / "Target-value ordering"), and (on re-rank) the
-  engagement findings. Chains FROM the recon feeders + coverage/surface ledgers + the session-liveness
-  signal + the value model; chains TO the orchestrator (ordering) and, via the depth-budget, to the
-  executors + `parameter-optimization`.
+  `target_model.json` value model (ranking input #9 / "Target-value ordering"), the OPTIONAL read-only
+  REPO-LEVEL `skills/_contract/stack_priors.json` cross-run first-probe pack (ranking input #11 /
+  "Cross-run stack priors"), and (on re-rank) the engagement findings. Chains FROM the recon feeders +
+  coverage/surface ledgers + the session-liveness signal + the value model + the cross-run stack priors;
+  chains TO the orchestrator (ordering) and, via the depth-budget, to the executors + `parameter-optimization`.
 - **DECOMPOSITION:** n/a (capability service).
 
 ## Goal
@@ -136,6 +137,16 @@ Combine, per `pending` class (none of these may ever *remove* a class or lower i
     `refuted` thesis re-ranks its class DOWN. An `open` thesis an exhaustion/recall gap re-opened is
     raised to re-confirm it. Belief is ORDER + DEPTH only: a low/refuted thesis NEVER skips its class or
     lowers its floor. Absent/empty ledger ⇒ NEUTRAL (ranks on 1–9).
+11. **Cross-run stack prior (first-probe)** — the REPO-LEVEL, stack-GENERIC `stack_priors` pack
+    (`skills/_contract/stack_priors.json`, via `scripts/stack_priors.first_probe_order`) gives, for the
+    detected tech-stack SHAPE (e.g. `spa-js`, `server-rendered`, `api-rest`, `api-graphql`, `php-cms`,
+    `java-enterprise`, `node-ssr`), a first-probe ORDER among the ALREADY-routed pending classes — it moves a
+    class EARLIER within the queue (same mechanic as the CVE-intel/value/belief nudges #3/#9/#10), never
+    skips one, adds one, or lowers a floor. It is a cross-run, structurally LEAK-FREE prior (carries NO
+    host/url/id/secret — only generic stack tokens + routing-map class ids + neutral rationale), and it is
+    the LOWEST-priority tie-/order-nudge, applied AFTER inputs 1–10 and strictly BELOW the deterministic
+    recall floor and the per-class depth floor. Absent/unknown stack ⇒ NEUTRAL (no reorder). See
+    "Cross-run stack priors" below.
 
 ## Steps  (action · tool · output)
 1. Load the post-recon state (coverage + surface ledgers, `*_context.json`, notebook, cve_intel, scope) · read/JSON · (in memory); record what was read in `inputs_seen`
@@ -408,6 +419,45 @@ the recall floor** — a refuted or low-belief thesis only re-orders its class, 
 caught by the §2c coverage gate + §2d recall audit if left under-hunted. A bad/empty thesis ledger can only
 waste ordering budget — never cause a silent miss.
 
+## Cross-run stack priors (first-probe ordering — ORDER-ONLY; writes NO ledger)
+The class, host, value, and hypothesis rankings all answer "which first" from THIS engagement's recon. The
+**cross-run stack prior** adds one more, orthogonal, order-only nudge: for the detected tech-stack SHAPE,
+which already-routed classes are usually worth probing FIRST — distilled source-agnostically ACROSS runs. On
+a server-rendered stack reflected/stored XSS, SQL injection, and template/command injection are the usual
+first probes; on a REST/GraphQL API the dominant first risk is broken object/function-level authorization;
+on a JS single-page app the DOM/client surface and prototype pollution lead. It is a first-probe
+*tie-breaker*, strictly BELOW every ranking input above and below both floors — it only reorders, it never
+decides WHICH class runs.
+
+**The input (read-only, REPO-LEVEL — NOT per engagement).** `skills/_contract/stack_priors.json` is a
+committed, cross-run, stack-GENERIC pack: for a small set of generic stack tokens (`spa-js`,
+`server-rendered`, `api-rest`, `api-graphql`, `php-cms`, `java-enterprise`, `node-ssr`) it lists a short
+ORDERED first-probe class hint + a one-line neutral rationale. It is **structurally leak-proof**: a CLOSED
+schema (`stack_priors.schema.json`, `additionalProperties:false`) whose fields can carry ONLY a generic
+stack token (a fixed enum), routing-map class ids (a tight lowercase pattern), and neutral rationale strings
+— never a host, url, id, secret, email, IP, or engagement/PII value — and `scripts/stack_priors.assert_leak_free`
+rejects any leak-shaped value or out-of-schema key, which `scripts/validate.py` runs over the committed pack
+so a leak fails CI. Read it exactly like the ledgers.
+
+**The ordering rule — `first_probe_order(stack_tokens, pending_classes)`.** For the detected stack token(s),
+`scripts/stack_priors.first_probe_order` reorders the pending-class queue so the pack's first-probe classes
+(that are ALREADY routed + pending) come first, in hint order, then every remaining pending class in its
+existing order. It **ORDERS, it never DROPS/ADDS**: every pending class is returned exactly once (the
+IDENTICAL orders-never-drops contract as `value_rank.rank`), a hinted class that is not pending is never
+added, and a pending class the pack does not name is never dropped. An unknown/absent/empty stack ⇒ the queue
+is returned UNCHANGED (NEUTRAL — prior-blind, never prior-suppressed). Apply the nudge AFTER ranking inputs
+1–10, as the LOWEST-priority tie-break, so a prior can only break a tie between otherwise-equal classes — it
+can never outrank a real CVE/value/belief signal, and it never reorders across the recall or depth floors.
+
+**This is ORDER-ONLY — it honors the ABSOLUTE INVARIANT exactly like the class/host/value/hypothesis ranking.**
+The stack prior may ONLY move an already-routed class earlier within the queue. It is **NOT a routing signal**
+(it never decides WHICH class runs — the router `routing-map.json` / `signals` is untouched), writes **NO
+ledger** (`coverage.py` stays the sole owner), and can **NEVER skip a class, add a class, or lower a floor**: a
+class the prior ranks late is still routed in `coverage_ledger.json`, still owes the FULL escalation ladder,
+and is still caught by the §2c coverage gate + §2d recall audit if left under-hunted. The pack is
+stack-GENERIC and cross-run — it carries no per-target data — so a bad or stale prior can only waste a little
+ordering budget, never cause a silent miss. Recall-safety comes from the FLOOR, not from any prior.
+
 ## Tools
 - File I/O + JSON only (no network, no target traffic).
 - `scripts/escalation.py` — READ-ONLY, to read each class's ladder floor so a depth budget can't fall below it.
@@ -429,6 +479,10 @@ waste ordering budget — never cause a silent miss.
 - `target_hypotheses.json` (read-only INPUT on re-rank; you AUTHOR it — see "Target-hypothesis loop") +,
   for the belief-feedback update, `runtime/exhaustion_review.json` (the cross-model adversary's gaps) and
   the reconverge-reopened classes. Drives ranking input #10. Absent ⇒ belief-NEUTRAL. Writes NO ledger.
+- `skills/_contract/stack_priors.json` (OPTIONAL, read-only, REPO-LEVEL — NOT per engagement) — the
+  cross-run, stack-GENERIC first-probe prior pack, via `scripts/stack_priors.first_probe_order`. Drives
+  ranking input #11 + the "Cross-run stack priors" section. Structurally leak-free (closed schema +
+  `assert_leak_free`). Absent/unknown stack ⇒ NEUTRAL (no reorder). Writes NO ledger.
 
 ## Outputs
 `hunt_plan.json` (schema `skills/_contract/hunt_plan.schema.json`) · `target_hypotheses.json` (schema

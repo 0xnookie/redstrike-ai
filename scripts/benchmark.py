@@ -67,6 +67,16 @@ import statistics
 import sys
 from pathlib import Path
 
+# The CROWN-JEWEL tier token is the SHARED value vocabulary (scripts/value_rank.py owns the bands); the value
+# axis only MATCHES this label on a target spec, it never scores value. Import the canonical constant so the
+# tag spelling is sourced from one place; fall back to the literal so the benchmark stays usable (and CI-safe)
+# even if value_rank is momentarily unavailable. benchmark.py stays stdlib-only otherwise.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from value_rank import CROWN_JEWEL as _CROWN_JEWEL_TIER
+except Exception:  # noqa: BLE001 — never let an optional import break the scorecard
+    _CROWN_JEWEL_TIER = "crown-jewel"
+
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "benchmark"
 TARGETS = BENCH / "targets"
@@ -203,8 +213,12 @@ def _load_findings(eng: Path) -> list:
     for f in findings:
         if isinstance(f, dict) and _reportable(f):
             cat = f.get("category") or {}
+            # `severity` (DEMONSTRATED, finding.schema.json enum) is captured ADDITIVELY for the value axis'
+            # High/Critical-per-$ metric. Existing matchers read owasp/cwe/wstg/title only, so the extra key
+            # changes no existing scoring byte.
             out.append({"owasp": str(cat.get("owasp", "")), "cwe": str(cat.get("cwe", "")),
-                        "wstg": str(cat.get("wstg", "")), "title": str(f.get("title", ""))})
+                        "wstg": str(cat.get("wstg", "")), "title": str(f.get("title", "")),
+                        "severity": str(f.get("severity", "")).strip().lower()})
     return out
 
 
@@ -292,6 +306,13 @@ def to_baseline(res: dict, provenance: str) -> dict:
         r = res["reproducibility"]
         bl["reproducibility"] = {"epochs": r.get("epochs"), "enough_epochs": r.get("enough_epochs"),
                                  "recall": r.get("recall"), "precision": r.get("precision")}
+    # value axis carried ONLY when the score produced it (a target with crown-jewel labels), so a recall-only
+    # baseline (the shipped Juice-Shop floor) stays byte-identical.
+    if isinstance(res.get("value_axis"), dict):
+        v = res["value_axis"]
+        bl["value_axis"] = {k: v.get(k) for k in (
+            "crown_jewels", "crown_jewel_recall", "high_crit_accepted", "total_cost_usd",
+            "findings_per_usd_high_crit", "time_to_first_crown_jewel_s") if k in v}
     return bl
 
 
@@ -334,6 +355,20 @@ def check(res: dict, base: dict, tolerance: float, max_variance: float = None) -
         bf, cf = float(bp.get("fp_rate_confirmed", 0.0)), float(cp.get("fp_rate_confirmed", 0.0))
         if cf > bf + tolerance:
             regress.append(("fp-rate", bf, cf))
+
+    # --- value-axis regression (crown-jewel recall; ONLY when BOTH sides carry the value axis) --------
+    # A drop in crown-jewel recall means value-first stopped reaching the highest-value asset -- a real
+    # regression for a labelled target. A recall-only baseline has no value_axis, so this is skipped and the
+    # shipped Juice-Shop floor is unaffected. value_axis is a MEASUREMENT, never a recall floor.
+    bva, cva = base.get("value_axis"), res.get("value_axis")
+    if isinstance(bva, dict) and isinstance(cva, dict):
+        br = (bva.get("crown_jewel_recall") or {}).get("recall")
+        cr2 = (cva.get("crown_jewel_recall") or {}).get("recall")
+        if isinstance(br, (int, float)) and isinstance(cr2, (int, float)):
+            if cr2 < br - tolerance:
+                regress.append(("crown-jewel-recall", br, cr2))
+            elif cr2 > br + 1e-9:
+                improve.append(("crown-jewel-recall", br, cr2))
 
     # --- reproducibility variance blowout -----------------------------------------------------------
     var_flags = []
@@ -641,6 +676,142 @@ def telemetry(eng: Path, verified_findings: int) -> dict:
 
 
 # =================================================================================================
+# VALUE AXIS -- does value-first reach the crown jewel EARLIER / CHEAPER than breadth-first?
+# =================================================================================================
+# A target MAY label some of its expected[]/truth[] matchers as CROWN JEWELS (the highest-value assets),
+# with `crown_jewel: true` or `value_tier: "crown-jewel"`. This block answers the research question:
+# on a labelled target, does value-first steering reach the HIGH-IMPACT finding sooner and for less money
+# than breadth-first? Three best-effort metrics:
+#   * crown_jewel_recall          -- of the labelled crown jewels, how many were REPORTED (reuse _match_expected).
+#   * findings_per_usd_high_crit  -- accepted High/Critical findings / total_cost_usd (reuse telemetry cost).
+#   * time_to_first_crown_jewel_s -- leg-granularity proxy to the first crown-jewel-PRODUCING leg (reuse the
+#                                    telemetry leg-duration mechanics).
+# ADDITIVE + backward-compatible: a target with NO crown-jewel labels makes value_axis() return None, so the
+# block is simply OMITTED and every other score byte is unchanged. Value here is a MEASUREMENT, never a recall
+# floor or a router signal (the IRON INVARIANT) -- a bad/empty value model only costs an absent axis, never a
+# silent miss. Absent cost/telemetry => the dollar / time metrics are None, never fabricated.
+def _is_crown_jewel_label(entry) -> bool:
+    """A target expected[]/truth[] entry is a crown-jewel label when flagged `crown_jewel: true` or
+    `value_tier: "crown-jewel"` (the locked, backward-compatible tag). Entries without it are untouched."""
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("crown_jewel") is True:
+        return True
+    return str(entry.get("value_tier", "")).strip().lower() == _CROWN_JEWEL_TIER
+
+
+def _crown_jewel_entries(target: dict) -> list:
+    """Every crown-jewel-labelled expected[]/truth[] entry that carries a usable matcher (the value set)."""
+    out = []
+    for key in ("expected", "truth"):
+        for e in target.get(key, []) or []:
+            if _is_crown_jewel_label(e) and e.get("match"):
+                out.append(e)
+    return out
+
+
+def _high_crit_count(findings: list) -> int:
+    """Reported findings whose DEMONSTRATED severity is high or critical. `findings` is already filtered to
+    accepted/blocked, non-composite (via _load_findings), so these ARE accepted High/Critical findings."""
+    return sum(1 for f in (findings or [])
+               if str(f.get("severity", "")).strip().lower() in ("high", "critical"))
+
+
+def _findings_per_usd_high_crit(high_crit: int, total_cost_usd):
+    """Accepted High/Critical findings per dollar -- the impact-per-$ efficiency differentiator. None when
+    cost is unavailable or non-positive (never a divide-by-zero or a fabricated figure)."""
+    if not isinstance(total_cost_usd, (int, float)) or float(total_cost_usd) <= 0.0:
+        return None
+    return round(int(high_crit) / float(total_cost_usd), 4)
+
+
+def _crown_jewel_classes(eng, cj_matchers: list) -> set:
+    """Best-effort set of routing-map CLASS ids whose PER-SKILL reported findings match a crown-jewel matcher.
+    The per-skill layout (<eng>/<class>/findings.json) is the only one that preserves the producing class, so
+    it is the only one that can tie a crown jewel to the diagnostics leg that produced it. Empty set when no
+    per-skill layout exists or nothing matches (then the time proxy is withheld)."""
+    classes: set = set()
+    if not eng or not cj_matchers or not Path(eng).is_dir():
+        return classes
+    for p in sorted(Path(eng).glob("*/findings.json")):
+        cls = p.parent.name
+        for f in _findings_list(_read_json(p)):
+            if not (isinstance(f, dict) and _reportable(f)):
+                continue
+            cat = f.get("category") or {}
+            nf = {"owasp": str(cat.get("owasp", "")), "cwe": str(cat.get("cwe", "")),
+                  "wstg": str(cat.get("wstg", "")), "title": str(f.get("title", ""))}
+            if any(_match_expected(m, nf) for m in cj_matchers):
+                classes.add(cls)
+                break
+    return classes
+
+
+def _time_to_first_crown_jewel_s(eng, cj_classes: set):
+    """Leg-granularity proxy (mirrors telemetry's time_to_first_finding mechanics) to the FIRST leg that
+    PRODUCED a crown-jewel finding: the cumulative engine-work time up to the first diagnostics leg whose
+    phase_tally shows a crown-jewel CLASS with produced > 0. None when unavailable (no engagement, no
+    diagnostics, no per-leg class tally, or the class was never resolved). Best-effort; never fails a score."""
+    if not eng or not cj_classes:
+        return None
+    diag = _read_json(Path(eng) / "runtime" / "diagnostics.json")
+    runs = (diag or {}).get("runs") if isinstance(diag, dict) else None
+    if not isinstance(runs, list) or not runs:
+        return None
+    runs = [r for r in runs if isinstance(r, dict)]
+    runs.sort(key=lambda r: _parse_iso(r.get("started")) or datetime.datetime.min.replace(
+        tzinfo=datetime.timezone.utc))
+    cum = 0.0
+    for r in runs:
+        cum += _duration_s(r.get("started"), r.get("ended"))
+        for pt in (r.get("phase_tally") or []):
+            if isinstance(pt, dict) and str(pt.get("class", "")) in cj_classes \
+                    and int(pt.get("produced", 0) or 0) > 0:
+                return round(cum, 3)
+    return None
+
+
+def value_axis(target: dict, findings: list, eng=None, cost: dict = None):
+    """The value axis: does value-first reach the crown jewel earlier/cheaper than breadth-first?
+
+    Returns None when the target carries NO crown-jewel labels -- then the caller OMITS the block and the
+    score is byte-identical to before. Otherwise the three metrics are each best-effort (None when their input
+    is unavailable): crown_jewel_recall (reuses _match_expected), findings_per_usd_high_crit (reuses the
+    telemetry cost), and time_to_first_crown_jewel_s (reuses the telemetry leg-duration mechanics). Value is a
+    MEASUREMENT here, never a recall floor or a router signal."""
+    entries = _crown_jewel_entries(target)
+    if not entries:
+        return None
+    cj_matchers = [e["match"] for e in entries]
+    reached, missed = [], []
+    for e in entries:
+        name = e.get("name") or e.get("id") or "(crown-jewel)"
+        if any(_match_expected(e["match"], f) for f in (findings or [])):
+            reached.append(name)
+        else:
+            missed.append(name)
+    total = len(entries)
+    n_reached = len(reached)
+    high_crit = _high_crit_count(findings)
+    total_cost = cost.get("total_cost_usd") if isinstance(cost, dict) else None
+    cj_classes = _crown_jewel_classes(eng, cj_matchers)
+    return {
+        "crown_jewels": total,
+        "crown_jewel_recall": {"reached": n_reached, "total": total, "recall": _recall(n_reached, total)},
+        "reached_crown_jewels": sorted(reached),
+        "missed_crown_jewels": sorted(missed),
+        "high_crit_accepted": high_crit,
+        "total_cost_usd": round(float(total_cost), 4) if isinstance(total_cost, (int, float)) else None,
+        "findings_per_usd_high_crit": _findings_per_usd_high_crit(high_crit, total_cost),
+        "time_to_first_crown_jewel_s": _time_to_first_crown_jewel_s(eng, cj_classes),
+        "note": ("value axis (ADDITIVE, best-effort): did value-first reach the crown jewel earlier/cheaper? "
+                 "crown_jewel_recall = labelled crown jewels reported; findings_per_usd_high_crit = accepted "
+                 "High/Critical per $; time_to_first_crown_jewel_s = leg-granularity proxy to the first "
+                 "crown-jewel-producing leg. A MEASUREMENT, never a recall floor or a router signal."),
+    }
+
+
+# =================================================================================================
 # REPRODUCIBILITY -- K-epoch variance (Cybench convention: K>=3)
 # =================================================================================================
 def _dist(xs: list) -> dict:
@@ -876,6 +1047,7 @@ def _print_score(res: dict):
             f"{k}*={v['solved']}/{v['total']}" for k, v in res["by_difficulty"].items()))
     _print_precision(res.get("precision"))
     _print_cost(res.get("cost"))
+    _print_value_axis(res.get("value_axis"))
     _print_repro(res.get("reproducibility"))
     _print_labs(res.get("labs"))
 
@@ -913,6 +1085,24 @@ def _print_cost(c: dict):
           f"total engine time: {_fmt_s(c.get('total_wallclock_s'))}   steps: {c.get('total_steps')}")
     if c.get("total_tokens") is not None:
         print(f"  total tokens: {c['total_tokens']:,}")
+
+
+def _print_value_axis(v: dict):
+    if not isinstance(v, dict):
+        return
+    cjr = v.get("crown_jewel_recall") or {}
+    print(f"\n# Value axis  ({v.get('crown_jewels')} crown jewel(s) labelled)")
+    rec = cjr.get("recall")
+    print(f"  crown-jewel recall: {0.0 if rec is None else rec:.1%}  "
+          f"({cjr.get('reached', 0)}/{cjr.get('total', 0)} reached)")
+    fpu = v.get("findings_per_usd_high_crit")
+    print(f"  High/Critical accepted: {v.get('high_crit_accepted', 0)}   "
+          f"per $ (High/Crit): {'n/a' if fpu is None else f'{fpu:.4f}'}")
+    print(f"  time-to-first-crown-jewel: {_fmt_s(v.get('time_to_first_crown_jewel_s'))}")
+    if v.get("missed_crown_jewels"):
+        print("  crown jewels NOT reached:")
+        for t in v["missed_crown_jewels"][:10]:
+            print(f"    x {t}")
 
 
 def _print_repro(r: dict):
@@ -1805,7 +1995,68 @@ def selftest() -> int:
         assert len(got) == 1 and got[0]["engagement"] == "eng-x" and got[0]["reached_done"] is True, got
         assert [str(p) for p in discover_engagements(Path(rd0))] == [str(eng)], "discovery must find the eng"
 
+    # --- VALUE AXIS: crown-jewel recall + High/Crit-per-$ + leg-time proxy; OMITTED when unlabelled --------
+    # a target WITHOUT crown-jewel labels omits the block entirely (value_axis()==None -> byte-identical)
+    plain_tgt = {"target": "t", "expected": [{"id": "x", "match": {"cwe": "CWE-79"}}]}
+    assert value_axis(plain_tgt, [{"owasp": "A03", "cwe": "CWE-79", "wstg": "", "title": "x",
+                                   "severity": "high"}]) is None, "unlabelled target must OMIT value_axis"
+    # a labelled target scores a value_axis; recall counts the reached crown jewels (both tag forms accepted)
+    cj_tgt = {"target": "t", "expected": [
+        {"id": "cj1", "name": "admin data export", "match": {"cwe": "CWE-89"}, "crown_jewel": True},
+        {"id": "cj2", "name": "payment store", "match": {"cwe": "CWE-22"}, "value_tier": "crown-jewel"},
+        {"id": "ord", "name": "ordinary reflected xss", "match": {"cwe": "CWE-79"}}]}   # NOT a crown jewel
+    cj_fnd = [{"owasp": "A03", "cwe": "CWE-89", "wstg": "", "title": "SQLi -> data export", "severity": "critical"},
+              {"owasp": "A03", "cwe": "CWE-79", "wstg": "", "title": "reflected xss", "severity": "medium"}]
+    va = value_axis(cj_tgt, cj_fnd, None, {"total_cost_usd": 4.0})
+    assert va is not None and va["crown_jewels"] == 2, va                          # the `ord` entry is excluded
+    assert va["crown_jewel_recall"] == {"reached": 1, "total": 2, "recall": 0.5}, va["crown_jewel_recall"]
+    assert va["reached_crown_jewels"] == ["admin data export"], va
+    assert va["missed_crown_jewels"] == ["payment store"], va
+    # findings-per-$ (High/Crit): 1 critical / $4.0 = 0.25; the MEDIUM xss does NOT count toward High/Crit
+    assert va["high_crit_accepted"] == 1 and va["findings_per_usd_high_crit"] == 0.25, va
+    # cost unavailable => the $ + time metrics are None (never a fabricated figure / divide-by-zero)
+    va_nocost = value_axis(cj_tgt, cj_fnd, None, None)
+    assert va_nocost["findings_per_usd_high_crit"] is None, va_nocost
+    assert va_nocost["time_to_first_crown_jewel_s"] is None, va_nocost             # no engagement -> no proxy
+    # the value axis carries into the baseline ONLY when present (mirrors precision/cost/repro)
+    bl_v = to_baseline({"target": "t", "overall": {"solved": 0, "total": 0, "recall": 0.0},
+                        "by_category": {}, "value_axis": va}, "selftest")
+    assert "value_axis" in bl_v and bl_v["value_axis"]["crown_jewel_recall"]["recall"] == 0.5, bl_v
+    bl_plain = to_baseline({"target": "t", "overall": {"solved": 0, "total": 0, "recall": 0.0},
+                            "by_category": {}}, "selftest")
+    assert "value_axis" not in bl_plain, "recall-only baseline must stay value_axis-free (backward-compat)"
+    # check() flags a crown-jewel-recall DROP, but ONLY when BOTH sides carry the value axis
+    v_hi = {"value_axis": {"crown_jewel_recall": {"recall": 1.0}}, "overall": {"recall": 0.0}, "by_category": {}}
+    v_lo = {"target": "t", "overall": {"solved": 0, "total": 1, "recall": 0.0}, "by_category": {},
+            "value_axis": {"crown_jewel_recall": {"recall": 0.5}}}
+    vchk2 = check(v_lo, v_hi, 0.0)
+    assert any(r[0] == "crown-jewel-recall" for r in vchk2["regressions"]), vchk2
+    # a recall-only baseline (no value_axis) never triggers a value-axis regression (backward-compat)
+    assert check(v_lo, {"overall": {"recall": 0.0}, "by_category": {}}, 0.0)["ok"], "recall-only base unaffected"
+    # time-to-first-crown-jewel: leg proxy over a synthetic per-skill + diagnostics engagement
+    with tempfile.TemporaryDirectory() as vd:
+        veng = Path(vd)
+        (veng / "sqli").mkdir(parents=True)
+        (veng / "sqli" / "findings.json").write_text(json.dumps([
+            {"id": "RS-2026-010", "title": "SQLi -> data export", "status": "verified", "severity": "critical",
+             "category": {"owasp": "A03", "cwe": "CWE-89", "wstg": ""}}]), encoding="utf-8")
+        (veng / "runtime").mkdir(parents=True)
+        (veng / "runtime" / "diagnostics.json").write_text(json.dumps({"runs": [
+            {"session": "s1", "started": "2026-01-01T00:00:00+00:00", "ended": "2026-01-01T00:00:30+00:00",
+             "findings_count": 0, "phase_tally": [{"class": "xss", "produced": 0}]},
+            {"session": "s2", "started": "2026-01-01T00:01:00+00:00", "ended": "2026-01-01T00:01:20+00:00",
+             "findings_count": 1, "phase_tally": [{"class": "xss", "produced": 0},
+                                                  {"class": "sqli", "produced": 1}]}]}), encoding="utf-8")
+        v_findings = _load_findings(veng)
+        assert any(f.get("severity") == "critical" for f in v_findings), v_findings
+        tel_v = telemetry(veng, verified_findings=len(v_findings))
+        va2 = value_axis(cj_tgt, v_findings, veng, tel_v)
+        # the first crown-jewel-PRODUCING leg is leg 2 -> cumulative engine time 30 + 20 = 50s
+        assert va2["time_to_first_crown_jewel_s"] == 50.0, va2
+        assert va2["crown_jewel_recall"]["reached"] == 1, va2
+
     print(f"benchmark.py selftest: OK ({len(specs)} target spec(s); recall + precision/FP + cost/time + "
+          f"value-axis (crown-jewel recall / High-Crit-per-$ / time-to-first-crown-jewel) + "
           f"reproducibility + Wilson-CI + scoreboard + labeled-labs + FP-trap/ablation + import-suite "
           f"(+ shipped sample pinned) + score-series + resume-success + "
           f"reviewer-discipline suite ({len(man['fixtures'])} reviewers, coverage {cov['covered']}/"
@@ -1835,6 +2086,12 @@ def _score_one(target: dict, *, base_url=None, answer_key=None, engagement=None)
         tel = telemetry(Path(engagement), verified_findings=len(findings or []))
         if tel:
             res["cost"] = tel
+    # value axis: attached ONLY when the target carries crown-jewel labels AND we have findings (value_axis()
+    # returns None otherwise). Absent labels => no key => byte-identical to before (mirrors precision/cost).
+    if findings is not None:
+        va = value_axis(target, findings, Path(engagement) if engagement else None, res.get("cost"))
+        if va is not None:
+            res["value_axis"] = va
     return res
 
 

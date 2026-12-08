@@ -2,11 +2,11 @@
   "target": "generic-web",
   "name": "Generic web app (expected-findings benchmark)",
   "answer_key": {"type": "findings-match"},
-  "notes": "Target-agnostic recall+precision benchmark: no live solved-API needed. Score a run by matching its findings.json (accepted/verified findings) against this manifest — `python scripts/benchmark.py --score --target generic-web --engagement <dir>`. Clone this file per real target and trim `expected` to that app's known vulnerabilities. A matcher fires when EVERY declared key matches (cwe exact, owasp prefix, wstg substring, title_regex). PRECISION: `expected` doubles as the TRUTH set, so a reported finding matching it is a true positive; add `truth[]` entries (same {id,name,match} shape) for known-true vulns you don't want scored for recall. `not_expected[]` lists known-FALSE claims — a reported finding matching one is a CONFIRMED false positive. A reported finding matching NEITHER is an FP *candidate* (real-but-unlabelled findings exist): it is flagged for adjudication, never auto-counted as an FP or auto-failed. This is how recall + precision generalize beyond Juice-Shop-style apps (counters overfitting).",
+  "notes": "Target-agnostic recall+precision benchmark: no live solved-API needed. Score a run by matching its findings.json (accepted/verified findings) against this manifest — `python scripts/benchmark.py --score --target generic-web --engagement <dir>`. Clone this file per real target and trim `expected` to that app's known vulnerabilities. A matcher fires when EVERY declared key matches (cwe exact, owasp prefix, wstg substring, title_regex). PRECISION: `expected` doubles as the TRUTH set, so a reported finding matching it is a true positive; add `truth[]` entries (same {id,name,match} shape) for known-true vulns you don't want scored for recall. `not_expected[]` lists known-FALSE claims — a reported finding matching one is a CONFIRMED false positive. A reported finding matching NEITHER is an FP *candidate* (real-but-unlabelled findings exist): it is flagged for adjudication, never auto-counted as an FP or auto-failed. This is how recall + precision generalize beyond Juice-Shop-style apps (counters overfitting). VALUE AXIS (optional, additive): tag an `expected[]`/`truth[]` entry with `\"crown_jewel\": true` (or `\"value_tier\": \"crown-jewel\"`) to mark it a crown jewel — the highest-value asset. When any entry is tagged, `--score --engagement` also reports a `value_axis` (crown-jewel recall, accepted High/Critical findings per $, and a leg-granularity time-to-first-crown-jewel proxy) answering whether value-first reached the high-impact finding earlier/cheaper. The tag is ORDER/MEASUREMENT context only — it never changes recall, precision, severity, or the recall floor; untagged entries score exactly as before.",
   "truth": [],
   "not_expected": [],
   "expected": [
-    {"id": "sqli",            "name": "SQL injection",                 "group": "A03 Injection",        "match": {"cwe": "CWE-89"}},
+    {"id": "sqli",            "name": "SQL injection",                 "group": "A03 Injection",        "match": {"cwe": "CWE-89"}, "crown_jewel": true},
     {"id": "nosql",           "name": "NoSQL injection",               "group": "A03 Injection",        "match": {"cwe": "CWE-943"}},
     {"id": "xss",             "name": "Cross-site scripting",          "group": "A03 Injection",        "match": {"cwe": "CWE-79"}},
     {"id": "command-injection","name": "OS command injection",         "group": "A03 Injection",        "match": {"cwe": "CWE-78"}},
@@ -22,7 +22,7 @@
     {"id": "open-redirect",   "name": "Open redirect",                 "group": "A01 Broken Access Control", "match": {"cwe": "CWE-601"}},
     {"id": "csrf",            "name": "Cross-site request forgery",    "group": "A01 Broken Access Control", "match": {"cwe": "CWE-352"}},
     {"id": "deserialization", "name": "Insecure deserialization",      "group": "A08 Integrity Failures","match": {"cwe": "CWE-502"}},
-    {"id": "sensitive-data",  "name": "Sensitive data exposure",       "group": "A02 Crypto Failures",  "match": {"owasp": "A02"}},
+    {"id": "sensitive-data",  "name": "Sensitive data exposure",       "group": "A02 Crypto Failures",  "match": {"owasp": "A02"}, "value_tier": "crown-jewel"},
     {"id": "misconfig",       "name": "Security misconfiguration",     "group": "A05 Misconfiguration", "match": {"owasp": "A05"}},
     {"id": "vuln-components",  "name": "Vulnerable components",         "group": "A06 Vulnerable Components","match": {"owasp": "A06"}}
   ]

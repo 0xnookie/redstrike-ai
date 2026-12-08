@@ -23,7 +23,13 @@ also carry their own `epss`/`kev`/`nday`. Usage:
   python scripts/cve_prioritize.py --rank cves.json [--kev-file kev.json] [--epss-file epss.json] [--fetch]
   python scripts/cve_prioritize.py --selftest
 
-`cves.json` = a list of {id, cvss?, epss?, reachable?(yes|unknown|no), nday?, component?, version?}.
+A record MAY also carry `asset_value` (0-100 — the scripts/value_rank.py value score of the component/asset
+the CVE sits on). It is the LAST co-factor in the sort key (after CVSS, before the id tie-break): a LOW
+tie-break that breaks ties among otherwise-equal-priority CVEs toward the higher-value asset. It can NEVER
+move a CVE across the n-day/KEV/reachability/EPSS/CVSS bands above it, and absent `asset_value` the order is
+byte-identical to before.
+
+`cves.json` = a list of {id, cvss?, epss?, reachable?(yes|unknown|no), nday?, asset_value?, component?, version?}.
 """
 import argparse
 import csv
@@ -109,12 +115,17 @@ def rank(records: list, kev: set, epss: dict) -> list:
         # is the act-now, lowest-competition priority; gated on reachability so an unreachable n-day can't
         # queue-jump a reachable in-the-wild KEV. The `0 if nday else 1` sub-rank (below reachability) keeps
         # a fresh no-PoC n-day ahead of a stale public-PoC CVE at equal reachability.
+        # asset_value is the LAST co-factor (0-100, the value_rank score of the component/asset the CVE
+        # sits on): it breaks ties among otherwise-equal-priority CVEs toward the higher-value asset, below
+        # -cvss and above the id tie-break. It can NEVER move a CVE across the nday/KEV/reachability/EPSS/
+        # CVSS urgency bands above it. Absent asset_value => 0.0 => byte-identical legacy order.
         return (0 if (nday and reach == 0) else 1,
                 0 if r["kev"] else 1,
                 reach,
                 0 if nday else 1,
                 -(float(r.get("epss") or 0.0)),
                 -(float(r.get("cvss") or 0.0)),
+                -(float(r.get("asset_value") or 0.0)),
                 str(r.get("id", "")))
     return sorted(enriched, key=key)
 
@@ -179,7 +190,26 @@ def selftest() -> int:
               {"id": "CVE-B", "cvss": 5.0, "epss": 0.90, "reachable": "yes"}]
     assert [r["id"] for r in rank(legacy, set(), {})] == ["CVE-B", "CVE-A"], "no-nday order must be unchanged"
 
-    print("cve_prioritize.py selftest: OK (n-day>KEV>EPSS>reachability>CVSS; unreachable kept, not dropped)")
+    # --- asset_value tie-break (the LAST co-factor: value only breaks otherwise-equal ties) ---
+    # (i) two CVEs equal on EVERY band but different asset_value -> the higher-value asset ranks first,
+    #     overriding even the id tie-break (ids chosen so alphabetical order would be the REVERSE).
+    av = rank([{"id": "CVE-A", "cvss": 7.0, "epss": 0.20, "reachable": "yes", "asset_value": 10},
+               {"id": "CVE-Z", "cvss": 7.0, "epss": 0.20, "reachable": "yes", "asset_value": 90}], set(), {})
+    assert [r["id"] for r in av] == ["CVE-Z", "CVE-A"], f"higher asset_value must win an equal-band tie: {av}"
+    # (ii) a higher-asset_value CVE that is LOWER-CVSS does NOT jump a higher-CVSS CVE (CVSS dominates).
+    cv = rank([{"id": "CVE-LC", "cvss": 5.0, "epss": 0.20, "reachable": "yes", "asset_value": 100},
+               {"id": "CVE-HC", "cvss": 9.0, "epss": 0.20, "reachable": "yes", "asset_value": 0}], set(), {})
+    assert [r["id"] for r in cv] == ["CVE-HC", "CVE-LC"], f"CVSS must still dominate asset_value: {cv}"
+    # (iii) absent asset_value -> order byte-identical to the legacy order.
+    assert [r["id"] for r in rank(legacy, set(), {})] == ["CVE-B", "CVE-A"], "absent asset_value => unchanged"
+    # (iv) a LOW-value KEV still beats a HIGH-value non-KEV (the KEV band dominates the tie-break below it).
+    kv = rank([{"id": "CVE-NK", "cvss": 9.9, "epss": 0.99, "reachable": "yes", "asset_value": 100},
+               {"id": "CVE-K", "cvss": 1.0, "epss": 0.00, "reachable": "yes", "asset_value": 0, "kev": True}],
+              set(), {})
+    assert kv[0]["id"] == "CVE-K", f"KEV band must beat a high-value non-KEV: {[r['id'] for r in kv]}"
+
+    print("cve_prioritize.py selftest: OK (n-day>KEV>EPSS>reachability>CVSS>asset_value; "
+          "unreachable kept, not dropped; absent asset_value => unchanged)")
     return 0
 
 

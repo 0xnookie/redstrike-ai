@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/stack_priors.schema.json",
+  "title": "Redstrike Cross-Run Stack First-Probe Priors",
+  "description": "A REPO-LEVEL, cross-run, stack-GENERIC first-probe ORDER-prior pack the strategist reads as ranking input #11. For a small set of generic tech-stack SHAPE tokens (spa-js / server-rendered / api-rest / api-graphql / php-cms / java-enterprise / node-ssr -- generic shapes, NOT product/vendor/framework/tool/platform names) it lists a short ORDERED first-probe class hint (which already-routed classes to probe FIRST on that stack) + a one-line neutral rationale. ORDER-ONLY: it moves an already-routed class EARLIER within the strategist queue, strictly BELOW the deterministic recall floor and the per-class depth floor. It is NEVER a routing signal (it never decides WHICH class runs -- routing-map.json / signals is untouched), writes NO ledger (coverage.py is the sole owner), and can NEVER skip a class, add a class, or lower a floor; first_probe_order ORDERS already-routed pending classes and never drops/adds one. STRUCTURALLY LEAK-PROOF is the whole point: this is a committed cross-run artifact that must NEVER carry a host, url, id, secret, email, IP, engagement name, username, or any PII. The schema is CLOSED (additionalProperties:false at every level); a stack token can ONLY be one of a fixed generic enum; a class id can ONLY match a tight lowercase routing-map-id pattern (structurally unable to hold a `:`/`/`/`@`/`.`); rationale is a bounded neutral string. scripts/stack_priors.assert_leak_free is the defense-in-depth guard that additionally rejects any leak-shaped value (host/url/id/secret/email/IP/long-digit) or any out-of-schema key, and is run over the committed pack by scripts/validate.py so a leak fails CI.",
+  "type": "object",
+  "required": ["version", "ledger_owner", "priors"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "schema/pack version of this document (current = 1)."
+    },
+    "ledger_owner": {
+      "type": "string",
+      "const": "coverage.py",
+      "description": "MUST remain 'coverage.py' -- a constant assertion that this prior pack is NOT the ledger owner and wrote no ledger. The strategist reads it for ORDER only; coverage.py stays the sole ledger owner."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 400,
+      "description": "neutral, source-agnostic banner describing the pack (ORDER-only + leak-free). Carries no per-target data."
+    },
+    "priors": {
+      "type": "array",
+      "description": "the per-stack-shape first-probe prior entries. ORDER + LEAD only: each names already-routed classes to probe sooner on that generic stack; it never skips a class and never authorizes anything.",
+      "items": { "$ref": "#/$defs/prior" }
+    }
+  },
+  "$defs": {
+    "stack_token": {
+      "type": "string",
+      "enum": [
+        "spa-js",
+        "server-rendered",
+        "api-rest",
+        "api-graphql",
+        "php-cms",
+        "java-enterprise",
+        "node-ssr"
+      ],
+      "description": "a GENERIC tech-stack SHAPE token. A CLOSED enum of source-agnostic shapes -- deliberately NO product/vendor/framework/tool/platform name -- so the token can never carry an external source name or a leak. Unknown/absent at runtime => NEUTRAL (no reorder)."
+    },
+    "class_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,40}$",
+      "description": "a routing-map.json category id (lowercase hyphenated token, e.g. 'xss', 'api', 'prototype-pollution'). The tight pattern makes it STRUCTURALLY IMPOSSIBLE to carry a host/url/id/secret/email/IP (no '.', '/', ':', '@', '_', whitespace, or uppercase). scripts/stack_priors.unknown_class_ids additionally confirms every id is a REAL routing-map category id. Naming a class here is ORDER over an already-routed class, never a new route."
+    },
+    "prior": {
+      "type": "object",
+      "required": ["stack", "first_probe", "rationale"],
+      "additionalProperties": false,
+      "description": "one generic stack shape's first-probe ORDER hint.",
+      "properties": {
+        "stack": { "$ref": "#/$defs/stack_token" },
+        "first_probe": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/class_id" },
+          "description": "the ORDERED first-probe class hint: the already-routed classes usually worth probing FIRST on this stack, best-first. first_probe_order moves those that are also pending to the front (in this order) and leaves every other pending class in place -- it ORDERS, it never drops or adds."
+        },
+        "rationale": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "one-line NEUTRAL, source-agnostic rationale for the ordering (no host/url/id/secret/vendor name). A ranking-rationale cue only."
+        }
+      }
+    }
+  }
+}

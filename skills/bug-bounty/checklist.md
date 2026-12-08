@@ -6,6 +6,7 @@
   - [ ] in-scope assets
   - [ ] exclusions (DoS / social-eng / disallowed automation)
   - [ ] rate limits + allowed vuln classes
+  - [ ] neutral `program_tier` (flagship/standard/emerging) recorded into the scope projection — ORDER-only value prior for target_model.py (NO $ figure, NO platform name; never skips a class or lowers the floor)
 
 ## Hunt (orchestrated, gated)
 - [ ] Recon run (js-analysis + discovery)

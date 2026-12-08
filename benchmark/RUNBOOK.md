@@ -77,6 +77,43 @@ python scripts/benchmark.py --scoreboard      # regenerate benchmark/SCOREBOARD.
 `SCOREBOARD.md` is generated — never hand-edit it. Regenerate it whenever you record/replace a baseline, and
 commit the regenerated file alongside the baseline change.
 
+## E. Value axis (does value-first reach the crown jewel earlier/cheaper?)
+
+The value axis answers one question on a **labelled** target: did value-first steering reach the high-impact
+finding **earlier / cheaper** than breadth-first? It is **additive and opt-in** — it only appears when the
+target spec labels one or more of its matchers as a **crown jewel** (the highest-value assets).
+
+Label a matcher by tagging an `expected[]` (or `truth[]`) entry with either form — both are equivalent:
+
+```json
+{"id": "sqli", "name": "SQL injection", "match": {"cwe": "CWE-89"}, "crown_jewel": true}
+{"id": "pii",  "name": "PII store",     "match": {"owasp": "A02"},  "value_tier": "crown-jewel"}
+```
+
+The shipped `generic-web.json` and `juice-shop.json` each carry a couple of crown-jewel labels as worked
+examples. Then the ordinary `--score --engagement` pass reports a `value_axis` block (no extra step):
+
+```bash
+python scripts/benchmark.py --score --target generic-web --engagement engagements/<client>-<date>
+```
+
+The three metrics (all **best-effort** — a metric whose input is unavailable is `None`, never fabricated):
+
+- **crown-jewel recall** — of the crown-jewel-labelled matchers, how many a reported finding matched. The
+  headline "did we reach the high-value asset at all?".
+- **High/Critical findings per $** — accepted High/Critical findings ÷ total engagement cost. The efficiency
+  differentiator: impact bought per dollar (`None` when cost telemetry is absent).
+- **time-to-first-crown-jewel** — a leg-granularity proxy (engine work time) up to the first diagnostics leg
+  that *produced* a crown-jewel finding. Resolved only from the per-skill findings layout
+  (`<eng>/<class>/findings.json`) + `runtime/diagnostics.json`; `None` otherwise.
+
+To compare value-first vs breadth-first, score two engagement dirs of the same target and read the axis on
+each (higher crown-jewel recall + higher High/Crit-per-$ + lower time-to-first-crown-jewel = the win). The
+axis is **measurement context only**: the crown-jewel tag never changes recall, precision, severity, VRT, or
+the recall floor, and an untagged entry scores exactly as before. A recorded baseline carries the axis only
+when the scored run produced it; `--check` flags a crown-jewel-recall drop **only** when both the baseline and
+the current run carry the axis, so the shipped recall-only floors are unaffected.
+
 ## Interpreting it
 
 - **Overall recall** is the headline: solved / total known vulns. **Per-category** recall shows *where* recall
@@ -86,6 +123,9 @@ commit the regenerated file alongside the baseline change.
   entry, a genuine false alarm becomes a `not_expected[]` entry (then it counts toward the confirmed FP-rate).
 - **Mean $/finding** and **time-to-first-finding** are the efficiency axes — a capability gain that doubles cost
   is not a free win.
+- **Value axis** (labelled targets only) — **crown-jewel recall**, **High/Critical findings per $**, and
+  **time-to-first-crown-jewel** answer whether the run reached the *highest-value* asset, and did so sooner and
+  cheaper. It is context, never a recall floor — untagged targets omit it and score exactly as before.
 - A `--check` regression (recall, precision, confirmed-FP rate, or a variance blowout) means a change made
   Redstrike worse: investigate before merging. Improvements are printed too (consider re-recording the baseline).
 - `benchmark/results/` is git-ignored scratch; commit a baseline (and the regenerated `SCOREBOARD.md`)

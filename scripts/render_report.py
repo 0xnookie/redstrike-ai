@@ -68,6 +68,18 @@ except ImportError:  # pragma: no cover - only hit under path-based loading with
     _aspec.loader.exec_module(_amod)
     atomic_write = _amod.atomic_write
 
+# Shared tier constants live in value_rank.py — import, never redefine. Reporting consumes target_model.json
+# crown-jewel VALUE as read-only CONTEXT (see annotate_value_context): it NEVER changes a finding's
+# CVSS/VRT/severity or the risk ordering.
+try:
+    from value_rank import CROWN_JEWEL as VALUE_CROWN_JEWEL, SENSITIVE as VALUE_SENSITIVE
+except ImportError:  # pragma: no cover - only hit under path-based loading without scripts/ on sys.path
+    import importlib.util as _ilu3
+    _vspec = _ilu3.spec_from_file_location("value_rank", str(Path(__file__).resolve().parent / "value_rank.py"))
+    _vmod = _ilu3.module_from_spec(_vspec)
+    _vspec.loader.exec_module(_vmod)
+    VALUE_CROWN_JEWEL, VALUE_SENSITIVE = _vmod.CROWN_JEWEL, _vmod.SENSITIVE
+
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 # severity -> the solid severity colour (dot / stacked-bar segment / strong label). Brand-neutral
@@ -3386,6 +3398,163 @@ def resolve_input(engagement, spec: "DocSpec | None" = None) -> Path | None:
     return None
 
 
+# --------------------------------------------------------------------------------------------------
+# VALUE as impact CONTEXT (V9c) -- when an engagement carries target_model.json, the findings report is
+# annotated with READ-ONLY crown-jewel value context: an "Affected asset value" note on each finding whose
+# affected asset matches a crown jewel, plus an executive "Crown-jewel coverage" context block. HARD
+# INVARIANT: value is reporting CONTEXT ONLY -- it NEVER changes a finding's CVSS score, VRT category,
+# severity rating, or the risk ordering's numeric basis (it only appends prose blocks). Absent target_model
+# ⇒ annotate_value_context is a NO-OP ⇒ a byte-identical report. Tier constants are imported from
+# value_rank (VALUE_CROWN_JEWEL / VALUE_SENSITIVE), never redefined.
+# --------------------------------------------------------------------------------------------------
+_VALUE_CONTEXT_TIERS = (VALUE_CROWN_JEWEL, VALUE_SENSITIVE)
+
+
+def load_target_model(eng):
+    """Best-effort read of target_model.json (root OR a subdir) under an engagement dir, or None when absent
+    / unreadable. The value model is a CONTEXT-only reporting input — a missing model yields a byte-identical
+    report (annotate_value_context then no-ops)."""
+    eng = Path(eng)
+    for p in [eng / "target_model.json"] + sorted(eng.glob("*/target_model.json")):
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return None
+    return None
+
+
+def _crown_jewel_entries(target_model) -> list:
+    """[(name, tier, score, refs)] for each crown jewel whose value.tier ∈ {crown-jewel, sensitive}. refs =
+    the lower-cased {asset_ref} ∪ surface_refs (the asset's stable references, matched against a finding's
+    affected asset). CONTEXT only — never a severity/ordering input."""
+    out = []
+    for cj in ((target_model or {}).get("crown_jewels") or []):
+        if not isinstance(cj, dict):
+            continue
+        val = cj.get("value") if isinstance(cj.get("value"), dict) else {}
+        tier = str(val.get("tier") or "").strip().lower()
+        if tier not in _VALUE_CONTEXT_TIERS:
+            continue
+        refs = set()
+        if str(cj.get("asset_ref") or "").strip():
+            refs.add(str(cj.get("asset_ref")).strip().lower())
+        for r in (cj.get("surface_refs") or []):
+            if str(r).strip():
+                refs.add(str(r).strip().lower())
+        name = str(cj.get("name") or cj.get("id") or "asset").strip() or "asset"
+        score = val.get("score")
+        out.append((name, tier, score if isinstance(score, int) else None, refs))
+    return out
+
+
+def _value_host_of(s) -> str:
+    """A tolerant host key (scheme/userinfo/port/path stripped, lower-cased) for value-context matching."""
+    s = str(s or "").strip().lower()
+    s = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", s)
+    return s.split("/", 1)[0].split("@")[-1].split(":", 1)[0]
+
+
+def _finding_affected_strings(sec: "Section") -> set:
+    """Candidate affected-asset strings for a finding, from its Affected / Endpoint metadata rows (backticks
+    stripped, lower-cased). Presentation-only — reuses extract_finding_detail, never re-derives a value."""
+    out = set()
+    try:
+        det = extract_finding_detail(sec)
+    except Exception:  # noqa: BLE001 - a reflow hiccup must never break rendering
+        return out
+    for label, value, _kind in (det.rows or []):
+        if label in ("Affected", "Endpoint") and str(value).strip():
+            out.add(str(value).replace("`", "").strip().lower())
+    return out
+
+
+def _matches_crown_jewel(refs: set, affected_strings: set) -> bool:
+    """A crown jewel matches a finding when any of its refs equals / is contained in (or contains) a finding
+    affected string, or their hosts match. CONTEXT-only — a loose match only adds a note, never a severity."""
+    for ref in refs:
+        if not ref:
+            continue
+        rhost = _value_host_of(ref)
+        for a in affected_strings:
+            if ref == a:
+                return True
+            if len(ref) >= 4 and (ref in a or a in ref):
+                return True
+            if rhost and rhost == _value_host_of(a):
+                return True
+    return False
+
+
+def _inject_crown_jewel_coverage(model: ReportModel, jewels: list, reached: dict) -> None:
+    """Append the executive 'Crown-jewel coverage' CONTEXT block to the Executive Summary (else the first
+    section, else the preamble). It states which crown jewels exist and which an accepted finding reached —
+    CONTEXT, not a severity input; it changes no finding and no count."""
+    total = len(jewels)
+    hit = sum(1 for idx in range(total) if reached.get(idx))
+    lines = []
+    for idx, (name, tier, score, _refs) in enumerate(jewels):
+        state = "reached by an accepted finding" if reached.get(idx) else "not reached by an accepted finding"
+        score_txt = f", score {score}" if isinstance(score, int) else ""
+        lines.append(f"**{name}** — {tier}{score_txt}: {state}")
+    blocks = [
+        Block(kind="para", lines=[
+            f"**Crown-jewel coverage (value context):** {total} crown-jewel/sensitive asset(s) identified; "
+            f"{hit} reached by an accepted finding. Value is reporting CONTEXT only — it does NOT change any "
+            "finding's severity, CVSS score, VRT category, or the risk ordering."]),
+        Block(kind="bullet", lines=lines),
+    ]
+    target = None
+    for sec in model.sections:
+        if "executive summary" in (sec.title or "").strip().lower():
+            target = sec
+            break
+    if target is None and model.sections:
+        target = model.sections[0]
+    if target is not None:
+        target.blocks.extend(blocks)
+    else:
+        model.preamble.extend(blocks)
+
+
+def annotate_value_context(model: ReportModel, target_model) -> int:
+    """Annotate a ReportModel with READ-ONLY value CONTEXT from target_model.json and return the number of
+    per-finding annotations added. A NO-OP (returns 0, mutates nothing) when target_model is falsy or carries
+    no crown-jewel/sensitive asset — so the rendered report is BYTE-IDENTICAL to one rendered without it.
+
+    HARD INVARIANT — value is reporting CONTEXT ONLY. This NEVER changes a finding's CVSS score, VRT category,
+    severity rating, or the risk ordering's numeric basis: it only APPENDS prose (an 'Affected asset value'
+    note subsection on a matched finding + an executive 'Crown-jewel coverage' block). The finding severities
+    and counts are identical with and without it (asserted in the tests)."""
+    jewels = _crown_jewel_entries(target_model)
+    if not jewels:
+        return 0
+    reached = {}
+    annotated = 0
+    for sec in finding_sections(model):
+        affected = _finding_affected_strings(sec)
+        if not affected:
+            continue
+        best = None  # (rank, name, tier, score)
+        for idx, (name, tier, score, refs) in enumerate(jewels):
+            if _matches_crown_jewel(refs, affected):
+                reached[idx] = True
+                rank = 2 if tier == VALUE_CROWN_JEWEL else 1
+                if best is None or rank > best[0]:
+                    best = (rank, name, tier, score)
+        if best is not None:
+            _rank, name, tier, score = best
+            score_txt = f" (score {score})" if isinstance(score, int) else ""
+            line = (f"**Affected asset value:** {tier}{score_txt} — {name} "
+                    "(value context only; does not change the severity/CVSS above)")
+            # a labelled bullet re-flows into its own 'Affected asset value' subsection; it touches no
+            # severity/CVSS the writeup already carries.
+            sec.blocks.insert(0, Block(kind="bullet", lines=[line]))
+            annotated += 1
+    _inject_crown_jewel_coverage(model, jewels, reached)
+    return annotated
+
+
 def render_document(model: ReportModel, out_dir, formats, brand: BrandConfig | None = None,
                     stem: str = "report", now: str | None = None, spec: "DocSpec | None" = None) -> list:
     """Render `model` to each requested format for one doc-type. Returns a list[RenderResult]. HTML + DOCX
@@ -3557,6 +3726,36 @@ def selftest() -> None:
     finally:
         globals()["reportlab_available"] = _real
 
+    # --- value as impact CONTEXT (V9c): CONTEXT ONLY — never changes severity/CVSS/VRT or the ordering ---
+    base_model = parse_markdown_report(sample)
+    base_html = render_html(base_model, BrandConfig(firm_name="<FIRM>"), now="2026-01-01T00:00:00Z")
+    base_sevs = [(s.finding_id, s.severity) for s in finding_sections(base_model)]
+    # absent / empty target_model ⇒ a NO-OP ⇒ BYTE-IDENTICAL rendered report.
+    noop_model = parse_markdown_report(sample)
+    assert annotate_value_context(noop_model, None) == 0
+    assert annotate_value_context(noop_model, {"crown_jewels": []}) == 0
+    assert render_html(noop_model, BrandConfig(firm_name="<FIRM>"), now="2026-01-01T00:00:00Z") == base_html, \
+        "absent target_model must render a byte-identical report"
+    # a crown jewel matching the finding's affected asset (https://app.acme.com/search) ⇒ value CONTEXT added,
+    # but the severities/counts are UNCHANGED (value never changes CVSS/VRT/severity or the ordering).
+    tm = {"crown_jewels": [{"id": "cj1", "name": "Customer search store",
+                            "surface_refs": ["https://app.acme.com/search"],
+                            "value": {"tier": "crown-jewel", "score": 88}}]}
+    val_model = parse_markdown_report(sample)
+    n = annotate_value_context(val_model, tm)
+    assert n == 1, n
+    assert [(s.finding_id, s.severity) for s in finding_sections(val_model)] == base_sevs, \
+        "value context must NOT change any finding's severity"
+    assert severity_counts(counted_finding_sections(val_model)) == \
+        severity_counts(counted_finding_sections(base_model)), "value context must NOT change the counts"
+    val_html = render_html(val_model, BrandConfig(firm_name="<FIRM>"), now="2026-01-01T00:00:00Z")
+    assert "Affected asset value" in val_html and "crown-jewel" in val_html and "score 88" in val_html
+    assert "Crown-jewel coverage" in val_html and "reached by an accepted finding" in val_html
+    # a lower-tier (standard/low) crown jewel is NOT value-context-promoted (tier gate via value_rank consts).
+    assert annotate_value_context(parse_markdown_report(sample),
+                                  {"crown_jewels": [{"id": "x", "name": "n", "surface_refs": ["/search"],
+                                                     "value": {"tier": "standard"}}]}) == 0
+
     print("render_report selftest: OK")
 
 
@@ -3641,9 +3840,16 @@ def main() -> int:
     else:
         out_dir = jobs[0][1].parent / "package"
 
+    # Value CONTEXT (V9c): when the engagement carries a target_model.json, annotate the FINDINGS report with
+    # read-only crown-jewel value context. CONTEXT ONLY — it never changes a finding's CVSS/VRT/severity or
+    # the risk ordering; absent target_model ⇒ no annotation ⇒ byte-identical report.
+    _target_model = load_target_model(args.engagement) if args.engagement else None
+
     documents = []
     for spec, src in jobs:
         model = parse_markdown_report(src.read_text(encoding="utf-8"))
+        if spec.key == "report" and _target_model:
+            annotate_value_context(model, _target_model)
         stem = args.stem if (args.stem and len(jobs) == 1) else spec.stem
         results = render_document(model, out_dir, formats, brand=brand, stem=stem, spec=spec)
         documents.append({"doc_type": spec.key, "title": model.title, "sections": len(model.sections),
