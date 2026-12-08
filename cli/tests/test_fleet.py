@@ -120,6 +120,32 @@ class TestPureHelpers(unittest.TestCase):
         i = argv.index("--max-budget-usd")
         self.assertEqual(float(argv[i + 1]), 12.5)
 
+    def test_build_run_argv_forwards_provider_opt_in(self):
+        # a third-party selection + its UNPROVEN opt-in are forwarded to each worker — else the worker's
+        # _apply_provider_env eligibility gate would fail the whole fleet closed.
+        argv = fleet.build_run_argv("eng-x", budget=5.0, base=["RS"],
+                                    provider="deepseek", profile="balanced", allow_unproven=True)
+        self.assertEqual(argv[argv.index("--provider") + 1], "deepseek")
+        self.assertEqual(argv[argv.index("--profile") + 1], "balanced")
+        self.assertIn("--allow-unproven-model", argv)
+        # they are run-subcommand options → they sit AFTER the `run` token
+        self.assertGreater(argv.index("--provider"), argv.index("run"))
+        self.assertGreater(argv.index("--allow-unproven-model"), argv.index("run"))
+
+    def test_build_run_argv_native_default_omits_provider_flags(self):
+        # the default (native) fleet argv is byte-identical to before — no provider plumbing leaks in.
+        argv = fleet.build_run_argv("eng-x", budget=5.0, base=["RS"])
+        self.assertNotIn("--provider", argv)
+        self.assertNotIn("--profile", argv)
+        self.assertNotIn("--allow-unproven-model", argv)
+
+    def test_build_run_argv_partial_selection_only_sets_given(self):
+        # allow-unproven alone (active provider set globally via `models use`) forwards just the flag.
+        argv = fleet.build_run_argv("eng-x", budget=5.0, base=["RS"], allow_unproven=True)
+        self.assertIn("--allow-unproven-model", argv)
+        self.assertNotIn("--provider", argv)
+        self.assertNotIn("--profile", argv)
+
 
 class TestQueueAndGovernor(unittest.TestCase):
     def test_enqueue_runs_to_concurrency_then_advances(self):

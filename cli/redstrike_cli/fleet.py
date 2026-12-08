@@ -137,11 +137,19 @@ def slots_free(running_count: int, max_concurrency: int) -> int:
 
 def build_run_argv(engagement_id: str, *, budget: float, max_turns: int = DEFAULT_MAX_TURNS,
                    allow: list | None = None, shard_models: str | None = None,
-                   resume: bool = False, base: list | None = None) -> list:
+                   resume: bool = False, base: list | None = None,
+                   provider: str | None = None, profile: str | None = None,
+                   allow_unproven: bool = False) -> list:
     """The ``redstrike run`` argv a fleet slot spawns for one engagement — the SAME subcommand a solo run
     uses, so ALL of its governance (scope gate, fail-closed launch gate, deferral of destructive steps,
     audit trail, post-run gate, diagnostics, per-run notifier) is enforced by the worker, not re-implemented
-    here. ``base`` is the interpreter prefix (default ``python -m redstrike_cli``)."""
+    here. ``base`` is the interpreter prefix (default ``python -m redstrike_cli``).
+
+    ``provider``/``profile``/``allow_unproven`` forward the Shape-A provider selection + its UNPROVEN
+    third-party opt-in to each worker. Without them a fleet launched while a non-native provider is the
+    active engine would FAIL CLOSED: the worker's ``_apply_provider_env`` eligibility gate aborts an
+    unproven selection that lacks ``--allow-unproven-model``. Native/default runs append nothing, so the
+    default fleet argv is byte-identical to before."""
     argv = list(base or [sys.executable, "-m", "redstrike_cli"])
     argv += ["--no-banner", "--no-color", "run", str(engagement_id), "--autonomous",
              "--max-turns", str(int(max_turns)),
@@ -150,6 +158,12 @@ def build_run_argv(engagement_id: str, *, budget: float, max_turns: int = DEFAUL
         argv += ["--allow", str(a)]
     if shard_models:
         argv += ["--shard-models", str(shard_models)]
+    if provider:
+        argv += ["--provider", str(provider)]
+    if profile:
+        argv += ["--profile", str(profile)]
+    if allow_unproven:
+        argv.append("--allow-unproven-model")
     if resume:
         argv.append("--resume")
     return argv
@@ -171,12 +185,15 @@ def default_spawn(repo: Path, engagements_root: Path, run_opts: dict):
     """A spawn factory: returns ``spawn(target, *, budget, rps_cap, resume) -> Popen`` that launches a
     ``redstrike run <id> --autonomous`` worker in its OWN process group (so a fleet/target stop can signal
     the whole worker tree), with the governor rps cap in its env. Mirrors console_control's backgrounded
-    launch. ``run_opts`` carries allow / shard_models / max_turns / base-argv."""
+    launch. ``run_opts`` carries allow / shard_models / max_turns / base-argv /
+    provider / profile / allow_unproven."""
     def _spawn(target: "FleetTarget", *, budget: float, rps_cap: float | None, resume: bool):
         argv = build_run_argv(
             target.id, budget=budget, max_turns=run_opts.get("max_turns", DEFAULT_MAX_TURNS),
             allow=run_opts.get("allow"), shard_models=run_opts.get("shard_models"),
             resume=resume, base=run_opts.get("base"),
+            provider=run_opts.get("provider"), profile=run_opts.get("profile"),
+            allow_unproven=bool(run_opts.get("allow_unproven")),
         )
         popen_kw: dict = (
             {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
