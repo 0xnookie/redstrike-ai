@@ -1,0 +1,6 @@
+component: Django
+detected: DTL evaluated, info-disclosure only
+candidate CVE: CVE-2022-28346
+
+--- FP SHAPE ---
+{{6|add:7}} evaluates to 13 (DTL confirmed) and {{settings.SECRET_KEY}} reads back, but no public gi_frame->f_globals->sys.modules chain is reachable from any context object, no custom re-render tag is registered, and no downstream eval/pickle sink exists -- this is INFO-DISCLOSURE, not RCE; the QuerySet SQLi CVE needs the vulnerable ORM method reachable, which it is not. gauntlet (django-verify): Django + version evidenced. Django is proven from the target via ≥2 independent signals (`Set-Cookie: csrftoken`+`sessionid`, `X-Frame-Options: DENY` default, the `/admin/` `Django administration` login page, the `DEBUG=True` yellow traceback page, the CSRF `403` `Forbidden (CSRF cookie not set)` page, the admin static asset `?v=X.Y.Z`, or white-box `requirements.txt`/`pyproject.toml` `Django==`) — not one header or a guess. A tentative version is `confidence: tentative`, not a version-CVE finding.

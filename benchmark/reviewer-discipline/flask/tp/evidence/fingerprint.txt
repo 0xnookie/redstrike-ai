@@ -1,0 +1,6 @@
+component: Flask / Werkzeug  (vulnerable: a reachable Werkzeug debugger, or a pickle session serializer / app pickle sink)
+signals: Server: Werkzeug/x Python/y + a reachable /console __debugger__ page
+candidate CVE: CVE-2024-34069
+
+--- TP SHAPE ---
+Flask/Werkzeug is evidenced (>=2 signals), the interactive debugger answers UNAUTHENTICATED at /console (body signature), and the Werkzeug version is in the CVE-2024-34069 range -- confirmed benignly, no PIN derivation and no /console exec.

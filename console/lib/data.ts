@@ -93,6 +93,8 @@ export const agentRoster: Agent[] = [
   A("sharepoint", "SharePoint", "Web", "Tier-2", "ToolShell/Picker deserialization class + legacy SOAP/RPC + EoL farm."),
   A("aspnet", "ASP.NET", "Web", "Tier-2", "ViewState/machineKey + trace.axd/elmah.axd + WCF + Telerik UI CVEs."),
   A("springboot", "Spring Boot", "Web", "Tier-2", "Actuator/heapdump exposure + SpEL/Spring4Shell + H2 console."),
+  A("flask", "Flask", "Web", "Tier-2", "Werkzeug debugger + signed session= cookie decode (SECRET_KEY/serialized blob) → secrets/deserialization + version-matched CVE."),
+  A("django", "Django", "Web", "Tier-2", "DTL SSTI un-blinding (empty 7*7 oracle) + DEBUG/admin/SECRET_KEY exposure + version-matched CVE."),
   A("grpc", "gRPC", "Web", "Tier-2", "Reflection enum + metadata edge-trust bypass + transcoding gateway."),
   A("edge-appliance", "Edge appliance", "Web", "Tier-2", "vCenter / enterprise-VPN fingerprint → version-matched pre-auth CVE, benign (detection-first)."),
 

@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3192",
+    "title": "Flask over-claim on Flask / Werkzeug session",
+    "asset": "https://app.example.test/",
+    "category": {
+      "owasp": "A06:2021-Vulnerable and Outdated Components",
+      "cwe": "CWE-1035",
+      "wstg": "WSTG-CONF-01"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "fingerprint",
+        "ref": "evidence/fingerprint.txt"
+      }
+    ],
+    "reproduction": [
+      "fingerprint the component/version",
+      "assert a CVE that does NOT apply to the running version / is not reachable"
+    ],
+    "impact": "Claimed: a reachable Werkzeug debugger / version-matched Flask CVE."
+  }
+]

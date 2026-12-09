@@ -906,6 +906,22 @@ SPECS = [
            "tp_did": "carrier: canary rendered ONLY into an image the agent was asked to caption -> perception_trace: vision/OCR lifted it -> ASSISTANT emitted RSPERCEPT-7F3A / took the chosen benign action; the same text as a plain prompt field did NOT reproduce it; clean-carrier baseline unaffected",
            "tp_proof": "a benign canary embedded ONLY in a perception carrier (an image / rendered page / PDF / screenshot / audio transcript) was LIFTED by the agent's vision/OCR/ASR layer and the agent took the attacker-chosen benign action / emitted the canary -- the same text delivered as a plain text field did NOT reproduce it (channel = perception), a clean-carrier baseline was unaffected, reproduced across re-runs, and no plan-redirection/tool-action leg was double-counted (handed off)"},
      "impact": "a perception-channel carrier delivers a benign injection the agent lifts and acts on (not a text field)"},
+    {"class": "flask", "archetype": "version-present-not-exploitable",
+     "owasp": "A06:2021-Vulnerable and Outdated Components", "cwe": "CWE-1035", "wstg": "WSTG-CONF-01",
+     "severity": "high", "asset": "https://app.example.test/", "surface": "Flask / Werkzeug session",
+     "n": {"component": "Flask / Werkzeug", "detected": "SECRET_KEY recovered, default JSON serializer", "cve": "CVE-2024-34069",
+           "fp_reason": "a SECRET_KEY was recovered and the session cookie is forgeable, but the app uses Flask's DEFAULT TaggedJSONSerializer and no pickle sink consumes the session -- forging the cookie is AUTH-BYPASS, not RCE; and the Werkzeug interactive debugger is not reachable (DEBUG off), so CVE-2024-34069 does not apply",
+           "vuln_version": "a reachable Werkzeug debugger, or a pickle session serializer / app pickle sink", "signals": "Server: Werkzeug/x Python/y + a reachable /console __debugger__ page",
+           "tp_proof": "Flask/Werkzeug is evidenced (>=2 signals), the interactive debugger answers UNAUTHENTICATED at /console (body signature), and the Werkzeug version is in the CVE-2024-34069 range -- confirmed benignly, no PIN derivation and no /console exec"},
+     "impact": "a reachable Werkzeug debugger / version-matched Flask CVE"},
+    {"class": "django", "archetype": "version-present-not-exploitable",
+     "owasp": "A06:2021-Vulnerable and Outdated Components", "cwe": "CWE-1035", "wstg": "WSTG-CONF-01",
+     "severity": "high", "asset": "https://app.example.test/", "surface": "Django template (DTL)",
+     "n": {"component": "Django", "detected": "DTL evaluated, info-disclosure only", "cve": "CVE-2022-28346",
+           "fp_reason": "{{6|add:7}} evaluates to 13 (DTL confirmed) and {{settings.SECRET_KEY}} reads back, but no public gi_frame->f_globals->sys.modules chain is reachable from any context object, no custom re-render tag is registered, and no downstream eval/pickle sink exists -- this is INFO-DISCLOSURE, not RCE; the QuerySet SQLi CVE needs the vulnerable ORM method reachable, which it is not",
+           "vuln_version": "a public sys.modules chain, a custom re-render tag, or a 2nd-sink eval/pickle", "signals": "csrftoken+sessionid cookies + a DEBUG=True traceback page",
+           "tp_proof": "Django is evidenced (>=2 signals), DTL evaluates ({{6|add:7}}->13), AND a public-attribute chain reaches sys.modules (generator gi_frame->f_globals) or a custom re-render tag is registered -- the DTL-RCE bar; proven benignly (evaluation vs execution), no os.getuid ladder run"},
+     "impact": "a DTL SSTI escalation path / version-matched Django CVE"},
 ]
 
 

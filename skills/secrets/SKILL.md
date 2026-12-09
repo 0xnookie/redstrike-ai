@@ -35,6 +35,7 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS · every finding accepted.
 ## Tools
 - **Ingest/classify:** `jq`, entropy + known-regex (`js-analysis/refs/secret_regexes.yaml`)
 - **Validate (benign):** provider-specific read-only call (e.g. AWS `sts get-caller-identity`), `trufflehog --only-verified`
+- **Signing-key validate (benign):** `flask-unsign` (fingerprint / `--unsign` wordlist / `--sign` a test cookie), `itsdangerous` — prove a Flask/Django `SECRET_KEY` by signing a throwaway cookie, never a live victim's
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`
 
 ## Inputs
@@ -43,6 +44,26 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS · every finding accepted.
 
 ## Outputs
 `secret_candidates.json` · `validations.jsonl` · `findings.json` · `report.md` · `logs/`
+
+## Signing-key secrets (Flask/Django `SECRET_KEY`) — the decode-every-token reflex
+A signing key is a credential whose impact is **forgery of anything it signs**, so it is scoped
+differently from an API key.
+- **Decode every signed token as a reflex.** A Flask `session=` cookie, a signed `remember` cookie, a
+  signed URL token — all are `signed ≠ encrypted`. Base64-decode every segment with NO key and read the
+  plaintext for an embedded secret / serialized blob. An **oversized** signed `session=` cookie (>512 B,
+  hard-flag >1 KB) = server state serialized client-side → treat as a first-class secret-bearing signal.
+- **Detect the key.** `secret_regexes.yaml` carries `flask-django-secret-key` (an `app.secret_key` /
+  `SECRET_KEY = "<literal>"` assignment) and `django-insecure-secret-key` (Django's default-generated
+  prefix). Pull candidates from JS bundles, `settings.py`/`config.py`, `.env`, `/.git`, error/debug echo.
+- **Secret-reuse pivot.** Test each embedded high-entropy value *in* a decoded signed token AS the signing
+  key — a value the token carries that also signs it is forgeable.
+- **Validation mode (benign).** Prove a candidate key signs by signing a **throwaway** cookie
+  (`flask-unsign --sign --cookie "{'x':1}" --secret <key>` / itsdangerous) and confirming the server
+  accepts it, OR recover an unknown key offline with `flask-unsign --unsign <cookie>` against a wordlist
+  (HMAC, offline). Never forge a live victim's identity to validate.
+- **Impact scoping + routing.** A live `SECRET_KEY` → **session forgery / identity-flip** (route the
+  auth-bypass impact) and, if a pickle session sink exists, **RCE via `deserialization`** (hand off the
+  forge→pickle chain). Store the key only as a redacted fingerprint.
 
 ## Phases
 - **Phase 1 (generic):** ingest + classify + noise filter.

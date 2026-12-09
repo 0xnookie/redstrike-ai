@@ -48,7 +48,8 @@ A permissive ACAO alone is informational. Probe:
 ## `info-disclosure` (secrets / exposed surface / verbose errors) — anchors
 Standalone disclosure is rarely reportable unless chained. Probe:
 1. **Secret in a JS bundle / source map / config** — OAuth `client_secret`, API key, signing key → `oauth`
-   (client_secret + missing PKCE = code interception) or `jwt` (signing key → forgery). (`secrets` → `oauth` / `jwt`)
+   (client_secret + missing PKCE = code interception), `jwt` (JWT signing key → forgery), or a Flask/Django
+   `SECRET_KEY` → `deserialization` (forge the signed session → pickle sink, see the deep-chain example). (`secrets` → `oauth` / `jwt` / `deserialization`)
 2. **Stack trace leaking internal IPs / service names / hostnames** — now you know what to aim SSRF at. (`ssrf-inband` / `ssrf-blind`)
 3. **Debug/echo endpoint returning request headers or sessions** — session/IDOR candidate. (`idor` / `auth-bypass`)
 4. **`.git` / `.env` / `backup.*` / `wp-config.*` exposed** — DB creds → privesc; signing keys → JWT/alg confusion. (`exposed-surface` → `privesc` / `jwt`)
@@ -150,3 +151,18 @@ These show anchors composing end-to-end. Each LEG must still be an accepted find
 - **subdomain-takeover → cookie handoff → session fixation → ATO.** A dangling CNAME is claimable (feeder);
   the parent shares cookies (anchor 2); a set-cookie from the claimed subdomain fixes a known session; the
   victim authenticates into it. (legs: `subdomain-takeover` + `auth-bypass`)
+
+- **SECRET_KEY recovered → forge Flask signed session → pickle `__reduce__` → RCE.** An exposed/leaked/reused
+  Flask `SECRET_KEY` (from `exposed-surface`/`secrets`, or decoded straight out of the `session=` cookie) is
+  confirmed as the signing key; forging a signed session is auth-bypass on its own, but where a pickle session
+  sink exists (app `pickle.loads`/`jsonpickle`/`yaml.load`, or a pickling extension — Flask-Caching ≤1.10.1,
+  Flask-Session `SESSION_USE_SIGNER=False`/filesystem, `SESSION_SERIALIZER=pickle`) the forged cookie carries a
+  benign `__reduce__` gadget to a code-exec sink. A two-sink chain: the key is one sink, the pickle deserializer
+  is the second. (legs: `exposed-surface`/`secrets` + `deserialization`)
+
+- **DTL SSTI → `sys.modules` via generator-frame → stolen credential → 2nd-sink eval|pickle → RCE.** An accepted
+  Django-DTL template injection (evaluated but math-inert) is only info-disclosure until a public-attribute chain
+  from a context object reaches a generator frame (`.gi_frame.f_globals`) and thus `sys.modules`; that read access
+  lifts a credential / secondary secret, which is then written to a SEPARATE code-exec sink (`eval()` / `pickle` /
+  `yaml.load`). The template read and the code-exec are two different sinks — model the pivot, don't score the SSTI
+  as self-contained RCE. (legs: `ssti` + `secrets`/`idor` + `deserialization`/`command-injection`)

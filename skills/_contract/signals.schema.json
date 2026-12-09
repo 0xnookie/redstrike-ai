@@ -58,6 +58,8 @@
         "tech:sharepoint",
         "tech:aspnet",
         "tech:springboot",
+        "tech:flask",
+        "tech:django",
         "token:opaque-nonjwt",
         "infra:cache-cdn",
         "infra:proxy-chain",

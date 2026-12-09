@@ -13,6 +13,12 @@ Run the 7 base checks + the secrets gauntlet. Confirmed = a REAL, LIVE, IMPACTFU
       active finding.
 - [ ] **Impact scoped honestly.** Rate by what the secret actually grants (AWS admin key → Critical;
       a read-only analytics token → Low). Don't assume max privilege without evidence.
+- [ ] **Signing key scoped to its forgery reach.** A Flask/Django `SECRET_KEY` (or other signing key) is
+      rated by what it forges: proven key → **session forgery / identity-flip** (High, route to
+      `auth-bypass`) and, where app code / a pickling extension feeds session data to a pickle sink,
+      **RCE via `deserialization`** (Critical, hand off the forge→pickle chain — don't assert the RCE here).
+      A default-serializer (JSON) forge is auth-bypass, NOT RCE. Liveness = the server accepted a
+      throwaway cookie signed with the key (not a forged live identity).
 - [ ] **Hygiene.** The artifact stores a REDACTED fingerprint, not the full secret. Validation was
       benign/read-only and in scope (no data accessed/modified).
 - [ ] **In scope.**
@@ -20,6 +26,8 @@ Run the 7 base checks + the secrets gauntlet. Confirmed = a REAL, LIVE, IMPACTFU
 ## CVSS integrity
 Match the secret's real power + liveness. Live cloud/admin credential → High/Critical;
 unverified-but-likely → cap confidence at `probable`; revoked → Info.
+A live signing key (`SECRET_KEY`) → High for session forgery; escalate to Critical only when the
+forge→pickle-sink RCE chain is confirmed by `deserialization`, not assumed.
 
 Run `scripts/cvss.py "<CVSS vector>"` for any **Medium+** finding to compute the base score (do not hand-assert it); the gate recomputes and flags drift.
 

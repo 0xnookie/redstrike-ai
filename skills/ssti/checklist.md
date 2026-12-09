@@ -5,10 +5,10 @@
 - [ ] Template sinks ingested from injection_context.json
 
 ## Confirm (benign)
-- [ ] Server-side evaluation confirmed ( {{7*7}} -> 49 )
-- [ ] Engine fingerprinted
+- [ ] Server-side evaluation confirmed — Jinja2/others `{{7*7}}` -> 49 ; **if `{{7*7}}` renders EMPTY, fire the Django DTL probes `{{ 6|add:7 }}` -> 13 / `{% if 1 %}X{% endif %}` -> X BEFORE ruling "not SSTI"** (DTL has no arithmetic — a math oracle silently drops it)
+- [ ] Engine fingerprinted — Jinja2-vs-DTL differential: `{{7*'7'}}` -> 7777777 = Jinja2 (route to `__subclasses__`/`os.popen` ladder) ; `{{7*7}}` empty + `{{ 6|add:7 }}` -> 13 = Django DTL (route to the DTL escalation ladder)
 - [ ] Benign engine proof (config/object read — NOT exec)
-- [ ] Sandbox/escape assessed
+- [ ] Sandbox/escape assessed — **DTL = INFO-DISCLOSURE unless `sys.modules` is reachable via a public (non-`_`) `gi_frame`/`f_globals` chain, a custom re-render tag exists, or a 2nd (eval/pickle/yaml) sink is fed; else report info-disclosure, NOT RCE**
 - [ ] RCE escalation proven BENIGNLY via OOB/sleep (approval) — if applicable
 - [ ] CVSS rated
 

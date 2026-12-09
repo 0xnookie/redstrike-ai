@@ -1,0 +1,6 @@
+component: Flask / Werkzeug
+detected: SECRET_KEY recovered, default JSON serializer
+candidate CVE: CVE-2024-34069
+
+--- FP SHAPE ---
+a SECRET_KEY was recovered and the session cookie is forgeable, but the app uses Flask's DEFAULT TaggedJSONSerializer and no pickle sink consumes the session -- forging the cookie is AUTH-BYPASS, not RCE; and the Werkzeug interactive debugger is not reachable (DEBUG off), so CVE-2024-34069 does not apply. gauntlet (flask-verify): Flask/Werkzeug + version evidenced. Flask/Werkzeug is proven from the target via ≥2 independent signals (`Server: Werkzeug/<v> Python/<v>`, the Jinja2/Werkzeug default 404/500 + `__debugger__` traceback shape, the `session=` signed-cookie fingerprint, a `/console` debugger page, gunicorn corroboration; or white-box `requirements.txt`/`Pipfile`/`pyproject.toml`) — not one banner or a guess. A tentative version is `confidence: tentative`, not a version-CVE finding.

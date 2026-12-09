@@ -28,10 +28,12 @@ Prove the sink deserializes attacker data (benign OOB gadget) + assess RCE feasi
 
 ## Tools
 - interceptor, OOB, `ysoserial`/`ysoserial.net`/`phpggc` (URLDNS/benign gadgets), `injection-context/refs/injection_payloads.md`
+- **Flask signed-session forge:** `flask-unsign` (fingerprint/brute/sign), `itsdangerous` `URLSafeTimedSerializer` (manual sign)
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`
 
 ## Inputs
 - `injection_context.json` (deserialize sinks), `js-analysis/out/<site>/findings/libraries.jsonl` (gadget libs), `scope.yaml`
+- `auth_context.json` (a signed `session=` cookie) + a recovered `SECRET_KEY` from `secrets` — the Flask signed-session carrier branch
 
 ## Outputs
 `deser_tests.jsonl` · `callbacks.jsonl` · `findings.json` · `poc/` · `report.md` · `curl_commands.sh` · `logs/`
@@ -40,7 +42,41 @@ Prove the sink deserializes attacker data (benign OOB gadget) + assess RCE feasi
 - **Phase 1 (generic):** format ID + benign deserialization confirmation (URLDNS/OOB).
 - **Phase 2 (target-specific):** gadget-chain feasibility + benign RCE proof via OOB (approval-gated).
 
+## Flask signed-session → pickle (signed-cookie carrier branch)
+The existing pickle primitive (steps 2/5) is a `__reduce__` gadget returning
+`(socket.gethostbyname, ("TOKEN.oob…",))` for a benign DNS OOB. This branch ADDS the **Flask
+signed-session CARRIER + SECRET_KEY-forge** AROUND that same primitive — the sink is a Flask app that
+deserializes session data with pickle. The gadget never changes; the delivery does.
+
+1. **Fingerprint the carrier.** Cookie named `session`, value = three base64url segments
+   `<payload>.<timestamp>.<hmac>` (an optional leading `.` = zlib-compressed payload); payload decodes to
+   JSON with itsdangerous `TaggedJSONSerializer` tags (`{" b": …}` bytes, `" t"`, `" d"`). Werkzeug/
+   gunicorn `Server:` + Jinja error pages corroborate Flask. **Signed ≠ encrypted** → base64-decode every
+   segment with NO key; flag any secret/serialized-blob/oversized payload in the plaintext.
+2. **Recover/validate the SECRET_KEY** (consume from / hand to `secrets`), ordered by likelihood:
+   (a) **leaked/reused** — the key is echoed inside the cookie payload itself, a JS bundle, an API/error
+   response, or a debug echo; (b) **public/source** — `/.git/`, `app.py`/`config.py`/`settings.py`,
+   Dockerfile, CI logs, `.env`; (c) **debug mode** — Werkzeug `/console` PIN / tracebacks; (d)
+   **default/weak** — `dev`/`secret`/`changeme`/tutorial keys; (e) **brute** —
+   `flask-unsign --unsign` against a wordlist (HMAC, offline, fast). **Secret-reuse pivot:** test each
+   embedded high-entropy value *in* the decoded payload AS the signing key (sign a test cookie) — a value
+   the cookie carries that also signs it is forgeable.
+3. **Serializer distinction (prevents a FALSE RCE claim).** Flask's DEFAULT serializer is JSON
+   (`TaggedJSONSerializer`) — forging a default cookie is **auth-bypass / identity-flip, NOT RCE**. Route
+   that impact to `auth-bypass`/`secrets`, not here. Pickle-RCE requires a concrete pickle sink consuming
+   session data: app code calling `pickle.loads`/`jsonpickle.decode`/`yaml.load` (e.g. OAuth-flow
+   persistence), OR a pickling extension — Flask-Caching ≤1.10.1, Flask-Session with
+   `SESSION_USE_SIGNER=False`/filesystem/redis store, a custom `SESSION_SERIALIZER=pickle`. Only when that
+   sink is established do you forge a cookie carrying the pickle `__reduce__` gadget.
+4. **Forge + benign proof.** Key known → `flask-unsign --sign --cookie "<dict>" --secret <key>` or
+   itsdangerous `URLSafeTimedSerializer`. Benign-proof ORDER: `__reduce__` returning `time.sleep(N)` so
+   latency tracks N (preferred, zero egress) + control tests; attributable OOB DNS/HTTP
+   (`socket.gethostbyname("TOKEN.oob…")`) second. Never a destructive / command-output / file-writing
+   gadget on a real target.
+
 ## Safety
 Gadget chains can be destructive — use **URLDNS / DNS-only benign gadgets** to confirm deserialization;
 real RCE gadgets are **approval-gated** and proven BENIGNLY (OOB only). Never run a gadget that writes
-files, spawns shells, or persists. Scope-gate; audit-log; kill switch.
+files, spawns shells, or persists. For the Flask signed-session branch: forging a cookie with a recovered
+key is benign (identity/timing/DNS proof only) — and a default-JSON forge is auth-bypass, NOT RCE; claim
+pickle-RCE only against an established pickle sink. Scope-gate; audit-log; kill switch.
