@@ -26,6 +26,11 @@ independent **`recall-audit` reviewer agent** (`.claude/agents/recall-audit.md`)
    - `weak-skip-reason` — skipped with a missing/too-terse reason.
    - `pending-at-close` — a routed class never ran (also the coverage gate's domain; repeated for a
      self-contained recall report).
+   - `refused-not-run` — a class the orchestrator DISPATCHED but the model REFUSED / a safeguard terminated
+     (recorded on the ledger entry as reason `refused: ...` or a truthy `refused` field) never ran → a HIGH
+     **recoverable** gap, not a clean clear. Recover by re-dispatching that class on a **backup provider
+     profile** (operator-driven, never a silent auto-swap) — see `refusal-recovery.md`. The one failure mode a
+     model safeguard introduces that must not masquerade as a trustworthy clear.
    - `un-reconverged` — run `python scripts/reconverge.py --validate <engagement>`: an un-converged
      re-convergence inbox (`reconvergence.md`) means surface discovered DURING the hunt (an internal host,
      a new identity, a leaked API base-url) was never routed back → a REAL-MISS to adjudicate.
@@ -48,9 +53,10 @@ not manufacture work on surfaces recon found no reason to test.
 
 This is no longer advisory. Once `report/findings_consolidated.json` exists, `verify_completion.py
 --engagement` runs the deterministic engine and **HARD-FAILS** on any `shallow-clear`,
-`skipped-but-signalled`, or `never-run`/`pending-at-close` gap (the noxframe report shipped over ~10 HIGH
-shallow-clear gaps — exactly this). Clear a gap by escalating + re-running the class, **or**, for a gap that
-is genuinely unclosable in this environment, record an honest accept.
+`skipped-but-signalled`, `never-run`/`pending-at-close`, `blocked-unverified`, or `refused-not-run` gap (the
+noxframe report shipped over ~10 HIGH shallow-clear gaps — exactly this). Clear a gap by escalating +
+re-running the class (for `refused-not-run`, re-dispatch it on a backup provider profile — `refusal-recovery.md`),
+**or**, for a gap that is genuinely unclosable in this environment, record an honest accept.
 
 ### Re-affirming an already-worked class — `--reaffirm`, not a copied note
 To re-assert a class you genuinely worked (a later wave re-touches it, or the recall engine re-flags a clear
