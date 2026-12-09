@@ -15,6 +15,8 @@
     - [ ] puppeteer
 - [ ] Store raw (deduped, hashed)
 - [ ] Un-obfuscate (minified / obfuscated)
+  - [ ] structural decode where obfuscated (string-array/decoder inlining · control-flow unflatten)
+  - [ ] AST-safe identifier rename (sourcemap-first; else model-suggests/engine-applies, fail-closed) into beautified/
 - [ ] Map gadgets & dangerous functions
   - [ ] DOM sinks
   - [ ] postMessage handlers (origin-check strength, message types, routed sinks)

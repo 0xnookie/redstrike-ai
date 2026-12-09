@@ -6,7 +6,7 @@
 > Gold standard — pattern-match new skills against this one.
 
 ## Interview
-- **STEPS:** enumerate → fetch (with escalation) → store/normalize → deobfuscate → **parse AST → build symbol table** → endpoints → params/routes → APIs → secrets → gadgets/sinks → libraries + framework/tech → **per-file notes → site-summary** → emit report + curl → review.
+- **STEPS:** enumerate → fetch (with escalation) → store/normalize → deobfuscate (structural + AST-safe identifier rename) → **parse AST → build symbol table** → endpoints → params/routes → APIs → secrets → gadgets/sinks → libraries + framework/tech → **per-file notes → site-summary** → emit report + curl → review.
 - **TOOLS:** see §Tools (modern-first, with the anti-automation ladder).
 - **GOAL:** Produce a complete intelligence picture of a target's client-side JS — every endpoint, param, API, secret, dangerous sink, and tech choice — as an MD report plus ready-to-run curl commands. Done = all checklist boxes checked AND review passes.
 - **OUTPUT:** one `out/<site>/` tree per site — `raw/{inline,external,sourcemaps}/` · `beautified/{inline,external}/` · `ast/external/` + `ast/symbols.json` · `analysis/{inline,external}/` + `analysis/site-summary.md` · `findings/{endpoints,params,apis,secrets,gadgets,libraries}.jsonl` · `report.md` · `curl_commands.sh` · `logs/` (see §Outputs for the exact mandated tree).
@@ -46,9 +46,9 @@ exist, non-zero, expected format).
 2. Fetch all JS via escalation ladder (see §Tools) · → · `raw/inline/`, `raw/external/` + `logs/fetch.log`
 3. Pull & unpack sourcemaps where present · `sourcemapper` / `unwebpack-sourcemap` · `raw/sourcemaps/` (.map + restored sources)
 4. Store + normalize: dedupe by hash, apply the §Outputs filename rules · `sha256` + `cp` · `raw/` (deduped, canonical filenames)
-5. Deobfuscate / beautify minified — reuse the EXACT raw filename stem · `webcrack` → `js-beautify` · `beautified/inline/`, `beautified/external/`
+5. Deobfuscate / beautify minified — reuse the EXACT raw filename stem; where genuinely obfuscated, add structural decode (string-array/decoder inlining · control-flow unflatten) per `refs/deobfuscation_methodology.md` · `webcrack` → `js-beautify` · `beautified/inline/`, `beautified/external/`
 6. Parse to AST — one AST per external file · `@babel/parser` (or `acorn`) · `ast/external/{name}.ast.json`
-7. Build symbol table — every global, export, and the file+line where each is defined · `@babel/traverse` / `acorn-walk` · `ast/symbols.json`
+7. Build symbol table — every global, export, and the file+line where each is defined · `@babel/traverse` / `acorn-walk` · `ast/symbols.json`. When names are minified and no sourcemap restored them, run the AST-safe identifier-rename pass (model SUGGESTS a name, the scope/binding table APPLIES it, fail-closed to the original) in place into `beautified/` — see `refs/deobfuscation_methodology.md`
 8. Extract endpoints (read AST + beautified); tag state live/historical/unauthed; include SPA router tables (framework routers) tagged `kind` (page|xhr|route) + `guard` (guarded/unguarded) · `jsluice urls` / `xnLinkFinder` + AST · `findings/endpoints.jsonl`
 9. Extract params across EVERY carrier — query, request body, form fields, `data-*` attributes, request headers, cookies, storage keys — + routes (admin, feature flags, interesting comments); tag each row's `kind` · `jsluice` / `xnLinkFinder` + AST + `grep`; `arjun`/`x8` to actively confirm · `findings/params.jsonl`
 10. Extract APIs, group by functionality, flag old versions; capture GraphQL operations + root fields (group `graphql`) · `grep` + `jq` + AST · `findings/apis.jsonl`
@@ -66,7 +66,7 @@ exist, non-zero, expected format).
 - **Fetch ladder** (ANTI-AUTOMATION — escalate only when the prior rung is blocked; see `_contract/anti-automation-ladder.md`):
   `webfetch` → `curl` (UA+headers+auth) → interceptor (mitmproxy/Caido, manual browse) → `chrome-devtools-mcp` (headless, capture Network, lazy-load) → `puppeteer`/`playwright` (scroll+trigger)
 - **Sourcemaps:** `sourcemapper`, `unwebpack-sourcemap`
-- **Deobfuscate:** `webcrack` (webpack unbundle), `js-beautify`, `prettier`
+- **Deobfuscate:** `webcrack` (webpack unbundle), `js-beautify`, `prettier`; structural decode (control-flow/string-array) + AST-safe identifier rename (sourcemap-first, else model-suggests/engine-applies, fail-closed) — methodology in `refs/deobfuscation_methodology.md`
 - **AST + symbols:** `@babel/parser` + `@babel/traverse` (alt: `acorn` + `acorn-walk`, `ast-grep`, `tree-sitter-cli`) — one AST per external file; symbol table = globals/exports + definition file+line
 - **Endpoints/params:** `jsluice`, `xnLinkFinder`, `LinkFinder`; `arjun`/`x8` to actively confirm params. SPA router tables (framework routers → `kind`/`guard`) + the param carriers (body / header / cookie / storage / `data-*`) come from the AST + `semgrep`/`ripgrep`
 - **Sinks/gadgets:** `semgrep` (`refs/dangerous_sinks.yaml`) + AST — DOM sinks AND `postMessage` handlers (origin-check strength, message types, routed sinks)
