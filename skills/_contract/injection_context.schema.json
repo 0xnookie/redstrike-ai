@@ -24,7 +24,8 @@
           "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
           "param": { "type": "string" },
           "sink_type": { "enum": ["template", "os_command", "code", "deserialize", "unknown"] },
-          "engine_hint": { "type": "string", "description": "jinja2 | twig | freemarker | velocity | java-ser | php-ser | python-pickle | …" },
+          "engine_hint": { "type": "string", "description": "jinja2 | twig | freemarker | velocity | django-dtl | java-ser | php-ser | python-pickle | … (django-dtl: {{7*7}} is inert — fingerprint with {{6|add:7}}->13 / {% if 1 %}X{% endif %})" },
+          "carrier": { "type": "string", "description": "transport wrapping the injection point when it is not a plain param — e.g. 'flask-signed-session' (signed-cookie — needs key: base64-decode now with no key, forge only after SECRET_KEY recovery; JSON default serializer = auth-bypass, pickle sink = RCE)" },
           "reflects": { "type": "boolean" },
           "variant_hint": { "type": "array", "items": { "enum": ["ssti", "command-injection", "deserialization"] } },
           "notes": { "type": "string" }

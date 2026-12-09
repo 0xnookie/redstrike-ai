@@ -110,6 +110,23 @@ value to a fingerprint (first 4 + last 4, length, type) in `evidence/`.
 
 ---
 
+## Framework-state forward-routing (don't just report — ROUTE the signal)
+These Python-framework signals are already detected above; the point here is that each one FEEDS a downstream
+hunt, so the exposure is a lead, not a terminal report. Flag the exposure here, then route:
+
+| Signal (detected above) | Route forward to | Why |
+|---|---|---|
+| Werkzeug / Flask debugger (`__debugger__` / `/console`) | this skill (exposure) **+** `secrets` → `deserialization` | PIN-gated RCE; the console leaks `SECRET_KEY` → forge the signed `session=` cookie (serializer distinction: JSON-default = auth-bypass, pickle sink = RCE) |
+| Django `DEBUG=True` traceback page | `injection-context` / `ssti` (Django DTL fingerprint) **+** `secrets` → `deserialization` | the yellow page leaks `settings`/`SECRET_KEY` and confirms Django → un-blind DTL SSTI (`{{6|add:7}}`→13, NOT `{{7*7}}`) + forge the signed session |
+| `settings.py` `SECRET_KEY =` / `config.py` `app.secret_key =` leaked | `secrets` → `deserialization` | a recovered signing key forges signed sessions (auth-bypass) and, with a pickle session sink, chains to RCE |
+| **Oversized / stateful signed `session=` cookie** (>512 B; hard-flag >1 KB) | `secrets` **+** `auth-bypass` / `deserialization` | server state serialized client-side; **signed ≠ encrypted** → base64-decode every segment (no key) and flag embedded secrets / serialized blobs / a reused signing value |
+
+Signed `session=` reflex: a three-segment base64url `<payload>.<timestamp>.<hmac>` cookie (optional leading `.`
+= zlib-compressed) is itsdangerous-signed, not encrypted — always decode it. Decode is recon; the key-recovery
++ forge belongs to `secrets` + `deserialization`.
+
+---
+
 ## Extended arsenal — API-doc, source-map & build-artifact signatures
 
 | Resource | Body signature | Severity |

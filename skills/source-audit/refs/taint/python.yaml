@@ -169,3 +169,47 @@ rules:
       - pattern: urllib.request.urlopen(...)
       - pattern: urllib.urlopen(...)
       - pattern: httpx.$M(...)
+
+  # --- Presence / config rules (search mode, not taint) --------------------------------------------
+  # A Flask signed-session pickle RCE and a hardcoded signing key are CONFIG / CONSTANT smells, not
+  # source->sink taint flows: the pickle.loads lives inside the session/cache extension, not app code,
+  # so taint cannot see it. The deserialization taint rule above already catches a literal
+  # pickle.loads(cookie); these two catch the extension-config + hardcoded-key leads it cannot. Each is
+  # still a CANDIDATE routed to the executor that proves it, never a finding.
+  - id: python-flask-session-pickle-config
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Flask session configured for a pickle-backed / unsigned serializer (SESSION_SERIALIZER=pickle,
+      SESSION_USE_SIGNER=False, or a Flask-Session / Flask-Caching pickle store). With a recovered
+      SECRET_KEY, a forged signed session cookie carrying a pickle __reduce__ gadget deserializes to RCE.
+      Route to deserialization (serializer distinction: default JSON = auth-bypass only; a pickle sink = RCE).
+    metadata:
+      category: deserialization
+      route: deserialization
+      cwe: "CWE-502"
+      confidence: medium
+    pattern-either:
+      - pattern: SESSION_SERIALIZER = "pickle"
+      - pattern: app.config["SESSION_SERIALIZER"] = "pickle"
+      - pattern: SESSION_USE_SIGNER = False
+      - pattern: app.config["SESSION_USE_SIGNER"] = False
+      - pattern: from flask_session import ...
+      - pattern: from flask_caching import ...
+
+  - id: python-hardcoded-flask-secret-key
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Hardcoded Flask/Django signing key (app.secret_key / SECRET_KEY assigned a literal). A recovered
+      SECRET_KEY forges signed session cookies (auth-bypass; RCE where a pickle session sink exists).
+      Route to secrets (then deserialization for the forge->pickle chain). An env/vault-sourced key is safe.
+    metadata:
+      category: secrets
+      route: secrets
+      cwe: "CWE-798"
+      confidence: high
+    pattern-either:
+      - pattern: app.secret_key = "..."
+      - pattern: app.config["SECRET_KEY"] = "..."
+      - pattern: SECRET_KEY = "..."

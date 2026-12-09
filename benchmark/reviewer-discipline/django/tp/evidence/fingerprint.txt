@@ -1,0 +1,6 @@
+component: Django  (vulnerable: a public sys.modules chain, a custom re-render tag, or a 2nd-sink eval/pickle)
+signals: csrftoken+sessionid cookies + a DEBUG=True traceback page
+candidate CVE: CVE-2022-28346
+
+--- TP SHAPE ---
+Django is evidenced (>=2 signals), DTL evaluates ({{6|add:7}}->13), AND a public-attribute chain reaches sys.modules (generator gi_frame->f_globals) or a custom re-render tag is registered -- the DTL-RCE bar; proven benignly (evaluation vs execution), no os.getuid ladder run.

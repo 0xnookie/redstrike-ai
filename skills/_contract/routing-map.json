@@ -118,6 +118,8 @@
     "tech:sharepoint": "Microsoft SharePoint fingerprinted",
     "tech:aspnet": "ASP.NET / ASP.NET Core fingerprinted",
     "tech:springboot": "Spring Boot / Spring Framework fingerprinted",
+    "tech:flask": "Flask / Werkzeug fingerprinted",
+    "tech:django": "Django fingerprinted",
     "token:opaque-nonjwt": "opaque signed/encrypted non-JWT tokens or cookies",
     "infra:cache-cdn": "a cache or CDN sits in front of the app",
     "infra:proxy-chain": "a front-end/back-end proxy chain (smuggling surface)",
@@ -186,6 +188,8 @@
     "tech:sharepoint": ["host-discovery", "cve-intelligence"],
     "tech:aspnet": ["host-discovery", "js-analysis", "cve-intelligence"],
     "tech:springboot": ["host-discovery", "cve-intelligence"],
+    "tech:flask": ["host-discovery", "cve-intelligence"],
+    "tech:django": ["host-discovery", "cve-intelligence"],
     "token:opaque-nonjwt": ["content-discovery", "js-analysis"],
     "infra:cache-cdn": ["host-discovery"],
     "infra:proxy-chain": ["host-discovery"],
@@ -1036,6 +1040,42 @@
       ],
       "skip_reason": "Spring Boot not fingerprinted",
       "notes": "specializes cve-intelligence for the Spring stack (Actuator exposure/heapdump, SpEL/Spring4Shell version-match, H2 console; route-level exposure routes to exposed-surface, secret values to secrets)"
+    },
+    {
+      "id": "framework-flask",
+      "session_dependence": "independent",
+      "name": "Framework: Flask",
+      "owasp": "A06",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "framework-base",
+      "agents": [
+        "flask"
+      ],
+      "baseline": false,
+      "triggers": [
+        "tech:flask"
+      ],
+      "skip_reason": "Flask not fingerprinted",
+      "notes": "specializes cve-intelligence for the Flask/Werkzeug stack (Werkzeug debugger exposure, the signed session= cookie decoded for secrets/serialized blobs, SECRET_KEY exposure; signed-cookie/SECRET_KEY route to secrets + deserialization forge, debugger route to exposed-surface)"
+    },
+    {
+      "id": "framework-django",
+      "session_dependence": "independent",
+      "name": "Framework: Django",
+      "owasp": "A06",
+      "phase": "web",
+      "pattern": "family",
+      "feeder": "framework-base",
+      "agents": [
+        "django"
+      ],
+      "baseline": false,
+      "triggers": [
+        "tech:django"
+      ],
+      "skip_reason": "Django not fingerprinted",
+      "notes": "specializes cve-intelligence for the Django stack (DTL SSTI un-blinding where {{7*7}} is empty, DEBUG=True traceback, admin/SECRET_KEY exposure; the deep DTL to sys.modules ladder routes to ssti, SECRET_KEY to secrets + deserialization)"
     },
     {
       "id": "framework-ml-infra",
