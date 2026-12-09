@@ -155,6 +155,26 @@ def _is_whole_surface_block(entry) -> bool:
     return str((entry or {}).get("reason") or "").strip().lower().startswith("transport:")
 
 
+# REFUSAL / safeguard-kill convention: the one failure mode a model safeguard introduces. Redstrike pins
+# executors to one model precisely because a safeguard can refuse an authorized-pentest subagent; model_ledger
+# records the dispatched model and WARNS when a safeguard silently collapses cross-model to same-model. But a
+# refusal that makes a class NEVER RUN is distinct: it must not masquerade as a clean clear. The orchestrator
+# records it on the coverage-ledger entry as reason `refused: <model> <what happened>` (mirrors the
+# `transport:` convention) or a truthy `refused` field. See skills/_contract/refusal-recovery.md.
+_REFUSED_REASON_PREFIX = "refused:"
+
+
+def _is_refused(entry) -> bool:
+    """True when a coverage-ledger entry records that the MODEL refused / a safeguard terminated the subagent
+    for this class, so it never ran — marked by a `reason` beginning `refused:` or an explicit truthy
+    `refused` field. A refusal is a RECOVERABLE gap (re-dispatch on a backup provider profile), NEVER a
+    trustworthy clear. Distinct from the `transport:` (whole-surface block) and `needs-enablement:` (missing
+    enablement) conventions, which start with their own prefixes. Pure."""
+    if (entry or {}).get("refused") is True:
+        return True
+    return str((entry or {}).get("reason") or "").strip().lower().startswith(_REFUSED_REASON_PREFIX)
+
+
 def audit(categories, signals, map_categories, escalations=None, tested_subsurfaces=None,
           *, explicit_operator_scope=False, baseline_engagement_ref=None) -> dict:
     """Compute recall gaps from already-parsed inputs.
@@ -206,6 +226,25 @@ def audit(categories, signals, map_categories, escalations=None, tested_subsurfa
         # if the ledger didn't record which signals routed it, fall back to map-triggers ∩ available signals
         high_prior = bool(matched) or bool(trig.get(cid, set()) & sig)
         n = c.get("findings_count") or 0
+
+        # REFUSAL / safeguard-kill (fire FIRST, status- and prior-agnostic): a class the orchestrator
+        # DISPATCHED but the model REFUSED / a safeguard terminated never ran to completion. It is a
+        # RECOVERABLE gap — re-dispatch THAT class on a backup provider profile (operator-driven; NEVER a
+        # silent auto-swap, which would break the operator-chosen model pin + the swapped executor's loss of
+        # the layer-1/OS safeguard) — not a trustworthy clear. `continue` so a refusal is reported as itself,
+        # never double-reported as a shallow-clear/blocked-unverified of the same class. Always HIGH (a refusal
+        # is a tooling failure, not an operator-narrowed skip, so it is never down-graded).
+        if _is_refused(c):
+            gaps.append({"category": cid, "type": "refused-not-run", "severity": "high",
+                         "detail": ("the model REFUSED or a safeguard terminated the subagent for this class, "
+                                    "so it never ran to completion — a refusal is a RECOVERABLE gap "
+                                    "(re-dispatch on a backup provider profile), not a trustworthy clear"),
+                         "suggested_action": ("re-dispatch this class on a backup provider profile (operator-"
+                                    "driven; never a silent auto-swap — see _contract/refusal-recovery.md), then "
+                                    "re-run the recall audit; or, ONLY if re-dispatch is genuinely unavailable, "
+                                    "record an honest accept (recall_audit.py --accept refused-not-run:"
+                                    + str(cid) + " --blocker needs-enablement --reason ...)")})
+            continue
 
         if st == "pending":
             gaps.append({"category": cid, "type": "pending-at-close", "severity": "high",
@@ -1299,6 +1338,24 @@ def selftest() -> None:
     assert "pending-at-close" in types
     assert all(g["category"] != "xss" for g in r["gaps"]), "a class with findings is not a gap"
     assert r["gaps"][0]["severity"] == "high"
+
+    # 7c) REFUSAL / safeguard-kill: a class the orchestrator dispatched but the model refused (reason
+    #     `refused: ...`, or a truthy `refused` field) never ran -> a HIGH RECOVERABLE `refused-not-run` gap,
+    #     reported as ITSELF (same empty-on-signalled shape that would otherwise be a shallow-clear), and
+    #     distinct from the `transport:` / `needs-enablement:` reasons.
+    led_ref = [{"id": "sqli", "status": "attempted", "findings_count": 0,
+                "triggers_matched": ["param:injectable"], "reason": "refused: opus safeguard killed the subagent"}]
+    r = audit(led_ref, {"param:injectable"}, mapc)
+    assert r["summary"]["total"] == 1 and r["gaps"][0]["type"] == "refused-not-run", r
+    assert r["gaps"][0]["severity"] == "high" and "re-dispatch" in r["gaps"][0]["suggested_action"], r
+    assert audit([{"id": "sqli", "status": "attempted", "findings_count": 0,
+                   "triggers_matched": ["param:injectable"], "refused": True}],
+                 {"param:injectable"}, mapc)["gaps"][0]["type"] == "refused-not-run"
+    # a `needs-enablement:` reason is NOT a refusal (distinct convention) -> stays a shallow-clear, not this.
+    assert not any(g["type"] == "refused-not-run" for g in
+                   audit([{"id": "sqli", "status": "attempted", "findings_count": 0,
+                           "triggers_matched": ["param:injectable"], "reason": "needs-enablement: 2nd identity"}],
+                         {"param:injectable"}, mapc)["gaps"])
 
     # 7b) blocked branch (QW1): a recon-signalled `blocked` FAMILY is a blocked-unverified HIGH gap when it
     #     neither enumerates the blocked legs nor shows detection ran — the near-missed-P1 `auth` mask.

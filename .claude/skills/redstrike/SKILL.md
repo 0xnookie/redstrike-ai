@@ -202,6 +202,13 @@ a parallel multi-model swarm batched by rank, not a single serial pass. This is 
   completion gate reads this ledger and emits a VISIBLE "cross-model diversity unavailable" WARNING (never a
   hard fail) when the adversary ran on the same model family as the executors, so same-model is a surfaced,
   recorded fact — not a silent pass.
+- **A model REFUSAL that makes a class never run is a RECOVERABLE gap, not a clean clear.** When a safeguard
+  refuses / terminates the subagent for a class so it never runs, mark that class's coverage-ledger entry
+  `reason: "refused: <model> <what happened>"` (or set a truthy `refused` field). `recall_audit.py` then emits
+  a HIGH `refused-not-run` gap and the completion gate HARD-FAILS on it — recover by **re-dispatching that
+  class on a backup provider profile** (operator-driven; NEVER a silent auto-swap, which would override the
+  operator's `model:` pin and lose the swapped executor's layer-1/OS safeguard). See
+  `_contract/refusal-recovery.md`.
 - **Each executor writes ITS OWN `<skill>/findings.json`** — never a shared file — so concurrent executors
   in a wave never collide on a write.
 - **A FORK/SUBAGENT-RUN EXECUTOR CANNOT SELF-GATE — the PARENT owns the reviewer gate AND `report.md`.**

@@ -1222,10 +1222,12 @@ def _try_import_recall_audit():
 # recall-audit gap types that make a clean-looking report untrustworthy (false-negative altitude). These
 # are the HIGH gaps a report must not ship over: a class that ran-and-found-nothing on a signalled surface
 # with the escalation ladder unexhausted (shallow-clear), a class skipped although a signal matched it
-# (skipped-but-signalled), or a routed class that never ran (pending-at-close / never-run). `untested-surface`
-# is already a hard gate (surface) and `weak-skip-reason`/`no-ledger` are covered elsewhere, so they stay
-# advisory here to avoid double-failing.
-_RECALL_GATED_TYPES = {"shallow-clear", "skipped-but-signalled", "pending-at-close", "never-run", "blocked-unverified"}
+# (skipped-but-signalled), a routed class that never ran (pending-at-close / never-run), or a class the model
+# REFUSED / a safeguard terminated so it never ran (refused-not-run — recoverable by re-dispatch on a backup
+# provider profile; see refusal-recovery.md). `untested-surface` is already a hard gate (surface) and
+# `weak-skip-reason`/`no-ledger` are covered elsewhere, so they stay advisory here to avoid double-failing.
+_RECALL_GATED_TYPES = {"shallow-clear", "skipped-but-signalled", "pending-at-close", "never-run",
+                       "blocked-unverified", "refused-not-run"}
 
 
 def _recall_accepts(eng: Path) -> dict:

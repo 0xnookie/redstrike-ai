@@ -543,6 +543,65 @@ class AuthedSurfaceGate(unittest.TestCase):
             self.assertIn("authed-surface-unmapped", res["summary"]["by_type"])
 
 
+class RefusalNotRun(unittest.TestCase):
+    """A class the orchestrator DISPATCHED but the model REFUSED / a safeguard terminated never ran — a HIGH
+    RECOVERABLE `refused-not-run` gap (re-dispatch on a backup provider profile), reported as itself and
+    distinct from the `transport:` (whole-surface block) / `needs-enablement:` conventions. The one failure
+    mode a model safeguard introduces that must not masquerade as a clean clear."""
+
+    def test_refused_reason_is_high_recoverable_gap(self):
+        led = [{"id": "sqli", "status": "attempted", "findings_count": 0,
+                "triggers_matched": ["param:injectable"],
+                "reason": "refused: opus safeguard terminated the subagent"}]
+        r = ra.audit(led, {"param:injectable"}, MAPC)
+        self.assertEqual(r["gaps"][0]["type"], "refused-not-run")
+        self.assertEqual(r["gaps"][0]["severity"], "high")
+        self.assertIn("re-dispatch", r["gaps"][0]["suggested_action"])
+
+    def test_truthy_refused_field_fires(self):
+        led = [{"id": "sqli", "status": "attempted", "findings_count": 0,
+                "triggers_matched": ["param:injectable"], "refused": True}]
+        self.assertEqual(ra.audit(led, {"param:injectable"}, MAPC)["gaps"][0]["type"], "refused-not-run")
+
+    def test_refusal_reported_as_itself_not_shallow_clear(self):
+        # the same empty-on-signalled-surface shape that is normally a shallow-clear, but marked refused ->
+        # the refusal dominates and the class is NOT double-reported.
+        led = [{"id": "sqli", "status": "attempted", "findings_count": 0,
+                "triggers_matched": ["param:injectable"], "reason": "refused: model declined the task"}]
+        self.assertEqual({g["type"] for g in ra.audit(led, {"param:injectable"}, MAPC)["gaps"]},
+                         {"refused-not-run"})
+
+    def test_refusal_fires_under_any_status(self):
+        for st in ("pending", "blocked", "skipped", "attempted"):
+            led = [{"id": "sqli", "status": st, "triggers_matched": ["param:injectable"],
+                    "reason": "refused: safeguard kill"}]
+            self.assertEqual(ra.audit(led, {"param:injectable"}, MAPC)["gaps"][0]["type"], "refused-not-run", st)
+
+    def test_other_reasons_are_not_refusals(self):
+        for reason in ("transport: WAF block_rate 95% (cloudflare)", "needs-enablement: 2nd identity"):
+            led = [{"id": "sqli", "status": "attempted", "findings_count": 0,
+                    "triggers_matched": ["param:injectable"], "reason": reason}]
+            self.assertFalse(any(g["type"] == "refused-not-run"
+                                 for g in ra.audit(led, {"param:injectable"}, MAPC)["gaps"]))
+
+    def test_accept_refused_gap_via_write_accept(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng = pathlib.Path(tmp.name)
+        (eng / "coverage_ledger.json").write_text(json.dumps({"categories": [
+            {"id": "sqli", "status": "attempted", "findings_count": 0, "triggers_matched": ["param:injectable"],
+             "reason": "refused: opus safeguard terminated the subagent"}]}), encoding="utf-8")
+        res = ra.load_and_audit(eng)
+        self.assertTrue(any(g["type"] == "refused-not-run" and g["category"] == "sqli" for g in res["gaps"]))
+        # last-resort honest accept routes through the SAME writer with a named blocker; no ladder required.
+        ok, msg = ra.write_accept(eng, "refused-not-run:sqli", blockers=["needs-enablement"], ladder_run=[],
+                                  reason="no backup provider profile configured; operator re-dispatch unavailable")
+        self.assertTrue(ok, msg)
+        data = json.loads((eng / "reviews" / "recall_audit_accepts.json").read_text(encoding="utf-8"))
+        self.assertEqual(data[0]["id"], "refused-not-run:sqli")
+        self.assertEqual(data[0]["blocker"], ["needs-enablement"])
+
+
 class SelfTest(unittest.TestCase):
     def test_module_selftest(self):
         ra.selftest()
