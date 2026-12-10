@@ -20,7 +20,7 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · findings accepted.
 1. Ingest command sinks · `jq injection_context.json` · (into tests)
 2. Confirm execution benignly: OOB (`;curl http://OOB/`) or timing (`;sleep 5`) · interceptor + OOB · `command_tests.jsonl`
 3. Correlate OOB callback (token → sink) · OOB poller · `callbacks.jsonl`
-4. Identify OS + injection context (direct / within an argument / blind) · refs · `command_tests.jsonl`
+4. Identify OS + injection context (direct / within an argument / blind); where shell metachars come back clean, probe shell-LESS **argument/flag injection** (inject a leading `-`/`--` flag → watch its side effect — refs "Argument / flag injection") · refs · `command_tests.jsonl`
 5. (Approval) prove impact benignly (e.g. `whoami` to OOB) · refs · `poc/<id>/`
 6. Rate (CVSS) + write finding · synth · `findings.json`
 7. Emit report + curl · synth · `report.md`, `curl_commands.sh`

@@ -810,3 +810,51 @@ victim@t.example%0aSubject:Overwritten                                 # overrid
   encoding tricks (URL/double-URL/hex) when a byte is stripped at one layer but normalized at the next.
 - Benign discipline: sentinel-first (`QQQ`), one normalizing canary char, redact, confirm the disagreement — do
   not weaponize until the owning sink's agent runs its approved, benign proof.
+
+---
+## Extended arsenal — Argument / flag injection (shell-LESS argv — no metacharacters)
+
+# Root cause = user input becomes a direct argv TOKEN of a binary the app spawns WITHOUT a shell (execve / an
+# array-form spawn: `subprocess.run([...])`, `Process.spawn([...])`, Go `exec.Command`, `child_process.execFile`).
+# There is NO shell, so `;` `|` `` ` `` `$()` `&&` do NOTHING — classic command-injection probes come back clean and
+# the sink is wrongly cleared. BUT if the value lands at the START of an argument (or the app forgot the `--`
+# end-of-options separator), an injected `-`/`--flag` is parsed as an OPTION to that binary — turning a benign
+# "run git/curl/convert on user input" feature into arbitrary file read/write, SSRF, or RCE. This is the
+# "within an argument" context command-injection names; when no metachar fires but a `-`-prefixed token changes
+# behaviour, it is FLAG injection, a distinct detection path — not a dead end.
+
+## Detection differs from shell cmdi — look for the FLAG's side effect, not a shell exec
+- The tell is the **`--` separator**: a sink that puts `--` before the user token is hardened; one that doesn't (or
+  interpolates the value as the first arg) is a candidate. You cannot see the argv from outside, so PROBE: inject a
+  harmless option and watch for its *effect* (a file appears, an OOB fetch fires, a timing/err differential, an
+  "unknown option"/usage error that proves the token was parsed as a flag rather than data).
+- A bare leading `-`/`--` that flips the response (error vs normal) already proves the value is option-parsed.
+
+## Per-binary benign gadgets (prove parse + a harmless side effect; detonation stays approval-gated)
+| binary (common sink) | benign probe flag | benign proof (no RCE) | weaponized form → approval-gate |
+|---|---|---|---|
+| `git clone/fetch/ls-remote` (repo import) | `--upload-pack=` → OOB, or `-o<scratch>/mark` | OOB hit from target egress / marker file written | `--upload-pack='sh -c ...'`, `ext::sh -c` |
+| `tar` (extract/create) | `--checkpoint=1 --checkpoint-action=touch=<scratch>/mark` | marker file written, no exec | `--checkpoint-action=exec=...`, `--to-command=` |
+| `curl` / `wget` (fetch URL) | `-o <scratch>/mark` / `--output` ; `-K /dev/null` | marker written / no-op config proves parse | read-config of a secret path, write over a real file |
+| ImageMagick `convert` (avatar/thumb) | `-write info:` / a scratch marker | marker written | `-write`/`msl:`/`ephemeral:` to a live path, delegate RCE |
+| `ssh` / `scp` (remote op) | `-F /dev/null` / `-o` benign | parse/err differential | `-oProxyCommand=...` → command exec |
+| `find` (search) | `-maxdepth 0` benign flag | differential proves parse | `-exec <cmd> {} ;` |
+| `mysql` / `psql` client | `--help`-class benign flag | usage/err differential | `--init-command=`, `-e <sql>` |
+| `sendmail` | — (read-only check only) | — | `-X<logfile>` arbitrary-path log write |
+
+## Benign methodology
+1. **Confirm option-parsing first** — inject a single harmless leading flag (`--help`, `-V`, a benign `-o`/`-F`) and
+   diff the response vs the raw value. An "unknown option" / usage / behaviour change = the value is argv, not data.
+2. **Then one benign side-effect probe** — write a marker to the session SCRATCH dir, or trigger an OOB fetch
+   (`--upload-pack=`/`ProxyCommand` to YOUR collaborator), or a timing flag. The marker/OOB is the proof the flag
+   took effect. Keep it to one confirming artifact; redact; clean up any file written.
+3. **Escalation to RCE/file-overwrite is the same bar as command-injection** — route through `_contract/roe-gate.md`
+   + approval; never run `--to-command`/`-exec`/`ProxyCommand`/`-write`-to-live-path with a real payload unapproved.
+
+## Routing / discipline
+- This is a `command-injection` finding (sink: `os_command`, `context: argument-flag-injection`) when it reaches OS
+  exec; record it in `command_tests.jsonl` with the injected flag + its observed effect, not a shell payload.
+- A flag that yields **file READ** without exec (`-K`, `-F`, `curl file://`) may be a `path-traversal-lfi` finding;
+  a flag that yields **outbound fetch** (`--upload-pack`, `ProxyCommand`) may be `ssrf-*` — classify by the effect
+  actually proven, de-dupe, don't double-claim. The distinguishing feature vs classic cmdi: NO shell metachar is
+  involved — the `-`/`--` token alone carries the exploit.
