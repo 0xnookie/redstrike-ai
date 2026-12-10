@@ -34,6 +34,13 @@ them (authz/stored-XSS/logic/race) use the capture→replay recipe in §2a below
 **RSC / cache.** React Server Components + the Next cache; `Rsc: 1` / `Next-Router-Prefetch` headers vary the
 response. CVE-2024-46982 is a cache-poisoning → stored-XSS class via crafted RSC/prefetch requests → hand to
 `cache-poisoning`.
+**Internal / stale-while-revalidate cache chaining ("stale elixir" family, CVE-2024-46982 context).** Beyond a
+single poisoned response, Next's **internal** cache + **stale-while-revalidate** revalidation can be chained: a
+route that is coerced from **dynamic → cacheable** (a crafted `Rsc`/prefetch or `Cache-Control`/`Next-Router`
+manipulation flips a normally-dynamic response into a stored cache entry) lets an attacker-controlled response be
+**persisted and re-served to other users → stored XSS**. Version-gated to the affected Next range; confirm
+benignly by observing the dynamic→cacheable transition + a cross-user cache hit (`x-nextjs-cache: HIT`) with a
+benign marker — the cache-poisoning detonation routes to `cache-poisoning`.
 **Data routes.** `/_next/data/<buildId>/<route>.json` expose `getServerSideProps`/`getStaticProps` payloads —
 check for over-fetching / fields that should be authz-gated → hand to `idor`/`bola-bfla`.
 **Open redirect.** Older Next/`next/navigation` redirect handling — check redirect params.

@@ -52,6 +52,17 @@ dump the whole trace/elmah log.
 expose the contract. Metadata exposure is an info finding; SOAP-operation abuse / deserialization routes to
 the owning class.
 
+**Malicious / attacker-controlled WSDL → SOAP-client coercion.** A .NET app that consumes a WSDL / service URL
+it does not pin — a generated `HttpWebClientProtocol` / `SoapHttpClientProtocol` proxy (or a `wsdl.exe`/`svcutil`
+proxy) whose endpoint or WSDL location is influenceable via config, a request param, or stored data — can be
+coerced to fetch and follow a hostile WSDL: the SOAP client makes the server-side request → an **SSRF** primitive
+(the server fetches an attacker-chosen internal URL), and a crafted WSDL / SOAP response can reach a
+**file-write / code-generation sink** in the SOAP stack (proxy compilation, `soapExtensionTypes`). **Detection /
+awareness only:** fingerprint whether a WSDL / service-URL is attacker-influenceable and confirm a benign in-scope
+SSRF canary (differential) — do NOT point it at internal metadata or detonate a write. Route the SSRF to `ssrf-*`,
+and any deserialization / XXE in the SOAP-response parse to `deserialization` / `xxe`. Version/behaviour-gated:
+applies to Framework ASMX/WCF SOAP clients that actually fetch a non-static WSDL, not a WSDL the app never loads.
+
 **Telerik UI for ASP.NET AJAX.** The `Telerik.Web.UI` control suite. Reachable handlers:
 `Telerik.Web.UI.WebResource.axd?type=rau` (RadAsyncUpload), `Telerik.Web.UI.DialogHandler.aspx`,
 `Telerik.Web.UI.SpellCheckHandler.axd`. Version-keyed CVEs:

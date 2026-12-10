@@ -386,6 +386,8 @@ Use only to demonstrate a leak with a benign probe.
 | element-leak | per-state media/image dims | `img.width/height`, `media.duration`, `getComputedStyle` |
 | CSP-violation | cross-origin redirect/load state | `securitypolicyviolation` event / `report-uri` |
 | COOP/opener | COOP present, popup state | `window.opener===undefined`, `message` events |
+| ETag-length | a cross-origin response's size, from the length of its `ETag` | conditional-request `If-None-Match` + 304-vs-200 cache differential (probe the stored ETag's length) |
+| connection-pool | a cross-origin redirect's target hostname | Chrome socket/connection-pool prioritization — saturate the per-host pool, then time a probe request to reveal the redirect host |
 
 ---
 

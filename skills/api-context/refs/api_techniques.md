@@ -518,3 +518,59 @@ curl -s https://TARGET/webhooks/payments -H 'content-type: application/json' \
   verification of data authenticity). An SSRF via the outbound callback → `ssrf-context`/`ssrf-*`. A leaked signing
   secret → `secrets`. An injectable event field that detonates → the matching injection class. A cross-tenant event
   landing → `bola-bfla`/`idor`. A signature/JWT-in-the-event crypto break → `jwt`/`crypto-attacks`.
+
+---
+
+## ORM relationship-traversal filter-leak (blind data oracle)
+# A user-controlled filter / sort / include / field param is passed into an ORM and traverses a RELATIONSHIP or
+# exposes a LOOKUP OPERATOR, letting you read columns/rows the response was never meant to surface. This is
+# NEITHER classic SQLi (no raw SQL injected — it's a legitimate, parameterized query) NOR classic BOLA (no
+# object-id swap). It is a blind BOOLEAN / ROW oracle built out of the app's own query surface: each filtered
+# request answers one yes/no question about adjacent data by whether a row comes back (or the count changes).
+
+### The primitive
+The list/search endpoint returns only YOUR rows, but the ORM applies your filter BEFORE ownership scoping, or
+lets the filter span a relation the serializer never renders. You can't SELECT the hidden column, but you can
+*filter on it* — and the presence/absence of your own row (or a row count / `has_next` / result length delta)
+leaks it one bit at a time. Char-by-char over a prefix operator reconstructs a value you can never see.
+
+### Operator vocabulary to probe (per stack)
+| stack | lookup / relation operators | leak shape |
+|---|---|---|
+| Django ORM | `field__startswith` `__istartswith` `__contains` `__gt` `__lt` `__gte` `__in` `__isnull` `__regex`; relation span `related__field` (e.g. `order__user__password`) | query-string filters -> boolean/row oracle + cross-model read |
+| Prisma (Node) | nested `where:{rel:{is:{field:{startsWith,gt,lt,in}}}}`, `select`/`include` on relations | JSON filter body -> relation traversal |
+| Sequelize (Node) | `where` with `[Op.startsWith]` `[Op.gt]` `[Op.like]` `[Op.in]`, `include:[{model,where}]` | nested include/where -> adjacent-table filter |
+| GraphQL filter args | `where:{field:{startsWith/gt/in}}`, `filter:`, `orderBy:` on nested connections | resolver filter args -> same oracle (see GraphQL arg-injection §, but this is LEGIT filter abuse, not injection) |
+| Rails / ActiveRecord | `where(user_params)` / `order(params[:sort])` with attacker KEYS, `where("col LIKE ?", x)`, `joins(:assoc)` | user-supplied column keys -> filter on unexposed columns |
+
+### Blind extraction — leak a password-hash column char-by-char (prefix oracle)
+A list endpoint scoped to your account, filtered through a relation to a sensitive column:
+```
+# Django: /api/orders returns only MY orders, but the filter spans order -> user -> password (never serialized).
+GET /api/orders?user__password__startswith=%24          # my row returns  -> hash starts with "$"
+GET /api/orders?user__password__startswith=%242          # extend the known prefix one char at a time
+GET /api/orders?user__password__startswith=%242y         # row present ↔ prefix correct; absent ↔ wrong
+#   binary-search each position with ordering instead of a 95-char linear walk (~log2 per char):
+GET /api/orders?user__password__gt=<prefix>m             # row present/absent halves the charset
+```
+```json
+// Prisma body form — same oracle via a nested relation filter the UI never issues:
+{"where":{"account":{"owner":{"apiKey":{"startsWith":"sk_live_1"}}}}}   // row returned ↔ prefix matches
+```
+- **Row oracle:** presence/absence of your OWN (authorized) row encodes the bit — you never read another user's
+  record directly, so it slips past per-object authz while still exfiltrating the hidden column's content.
+- **Count/length oracle:** when every request returns a row, read the RESULT COUNT / `total` / `has_next` /
+  response length delta as the differential instead.
+- **`__isnull` / `__in` / `__gt`:** enumerate which hidden columns/relations exist and bound value ranges before
+  extracting; `related__field` chains reach columns on tables the endpoint never names.
+
+### Routing (this BRIDGES bola-bfla and sqli-blind — classify by how the data actually leaks)
+- **Data-leak via the legitimate parameterized query surface (no raw SQL):** this is the API finding — route to
+  `bola-bfla` as an excessive-data / broken-object-property-level-authz issue (the filter reads a field/relation
+  the caller is not entitled to). Mass-assignment's read-side twin: the WRITE surface is wider than the UI
+  (mass-assign §); here the FILTER surface is wider than the UI.
+- **If a crafted operator value breaks out of the ORM into raw SQL** (an error leaks SQL, a `__regex`/raw
+  fragment is concatenated, `order(params[:sort])` lands unescaped in `ORDER BY`): that tips into injection —
+  route to `sqli-blind` (boolean oracle) / `sqli-inband` and confirm with the SQLi channels.
+- Benign + minimal: prove the oracle on a non-PII column (or your own value) first; extract only enough to
+  demonstrate the leak, redact, never iterate a full secret/PII set through the filter.

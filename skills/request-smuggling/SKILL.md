@@ -40,7 +40,7 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS · every finding accepted 
 ## Inputs
 - `js-analysis/out/<site>/analysis/site-summary.md` (front-end/CDN), endpoints
 - `scope.yaml` (RoE — **approval gate** before confirmation)
-- `refs/smuggling_techniques.md`
+- `refs/smuggling_techniques.md` (see **Discrepancy-first desync + modern triggers (extended)** for V-H/H-V triple, Expect/100-continue, early-response-gadget-unlocked 0.CL + double-desync, dangling-byte, protocol-ruler)
 
 ## Outputs
 `chain_fingerprint.json` · `desync_tests.jsonl` · `findings.json` · `poc/` · `report.md` · `cleanup.md` · `logs/`
