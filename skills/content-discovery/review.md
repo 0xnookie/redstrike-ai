@@ -19,7 +19,9 @@
 - [ ] H — Recon-depth DECLARATION (discovery-completeness floor) — **per live host**
   - [ ] H.1 `recon_depth.json` declares, for EACH live host in `host-discovery/host_discovery.json`, that
         every discovery RUNG either RAN (with evidence) or recorded an explicit blocker/skip reason:
-        `dir_file_bruteforce` · `build_artifact_probe` · `historical_urls` · `param_mining` · `recursive_mount`.
+        `dir_file_bruteforce` · `build_artifact_probe` · `historical_urls` · `param_mining` · `recursive_mount` ·
+        `method_matrix` (per-route GET/POST/PUT/PATCH/DELETE/OPTIONS — a GET-only map misses the method-gated
+        POST/PUT/DELETE handlers that feed BOLA/BFLA/forbidden-bypass).
         A crawl-only pass with an absent/shallow declaration is INCOMPLETE recon, **not a mapped host** — the
         engagement completion gate (`verify_completion.py --engagement`) HARD-fails a live host whose rungs
         neither ran nor blocked (symmetric to the white-box app-model gate). This is the forcing function
@@ -58,6 +60,7 @@ not required (there is no authed surface to map):
         "historical_urls":      { "ran": true,  "evidence": "gau 318 urls merged into crawl.txt" },
         "param_mining":         { "ran": true,  "evidence": "arjun on 8 endpoints, 3 new params" },
         "recursive_mount":      { "ran": true,  "evidence": "recursed /app SPA mount + /widget" },
+        "method_matrix":        { "ran": true,  "evidence": "swapped GET/POST/PUT/PATCH/DELETE/OPTIONS across 41 routes; OPTIONS enumerated allowed verbs; found PUT /api/orders/{id} + DELETE /api/users/{id}" },
         "authenticated_crawl":  { "ran": true,  "evidence": "logged in as low-user + admin (persisted cookie jar), 64 post-login urls crawled" },
         "state_flow_map":       { "ran": true,  "evidence": "mapped checkout/coupon/reset flows; authed-vs-unauth diff surfaced /admin/* + /api/orders" }
       } },
@@ -68,6 +71,7 @@ not required (there is no authed surface to map):
         "historical_urls":      { "ran": true, "evidence": "gau 0 urls" },
         "param_mining":         { "skipped": "static asset host, no params/forms" },
         "recursive_mount":      { "ran": true, "evidence": "no sub-mounts found" },
+        "method_matrix":        { "ran": true, "evidence": "OPTIONS on 3 static routes; only GET/HEAD allowed, no state-changing verbs" },
         "authenticated_crawl":  { "skipped": "no identity available for this host (recorded blocker, not a silent skip)" },
         "state_flow_map":       { "skipped": "static asset host, no authed workflow" }
       } }

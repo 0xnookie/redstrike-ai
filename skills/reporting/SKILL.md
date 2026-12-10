@@ -274,7 +274,13 @@ false-NEGATIVE check that only ADDS a `crown-jewel-shallow` gap; neither path is
 ## Reproduction & evidence rendering  (EMBED the real artifacts as fenced code blocks — the dark command window)
 A finding's **Reproduction** and **Evidence** are proven by the REAL artifacts the executors captured, not by
 prose that paraphrases them. When you write each finding's writeup, **EMBED those real artifacts as fenced
-code blocks** (triple-backtick ``` ```` ```` ```). `scripts/render_report.py` paints every fenced block as a dark
+code blocks** (triple-backtick ``` ```` ```` ```). **BREAKOUT-SAFE FENCES:** if a captured body (a response,
+tool output, a PoC) itself contains a ```` ``` ```` line, a plain triple-backtick fence would be closed EARLY by
+that inner run and the rest of the artifact would spill out as live Markdown — mangling the client PDF's
+headings/tables/ToC. So **when the content contains any backtick run, open the fence with one MORE backtick than
+the longest run inside it** (e.g. wrap a body containing ```` ``` ```` in a four-backtick ```` ```` ```` fence).
+The renderer is CommonMark-correct (an N-backtick fence closes only on >= N backticks), so a longer fence renders
+the inner ```` ``` ```` faithfully. `scripts/render_report.py` paints every fenced block as a dark
 "command window" (near-black panel, light monospace, a green leading shell `$`, and the fence info-string as the
 panel's header bar) — so the report shows the actual captured request/response, tool output and PoC the same way
 the reference deliverable does. **Narrative prose where a real request/response or PoC exists is a defect.**
