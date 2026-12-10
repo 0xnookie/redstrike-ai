@@ -186,3 +186,65 @@ intended   : <owner-only | admin-only per role_matrix>     class: <idor|privesc>
 cleanup    : <reverted write / deleted canary on the TEST object>                 # reversible
 ```
 Rules (match verify.md): two tester identities only; read/modify ONLY the designated test objects; no bulk extraction; no destructive writes; each write reversible + cleaned up; in scope.
+
+---
+
+## Extended arsenal — stale authorization: access after entitlement revocation (CWE-613 / CWE-285)
+
+Access control is almost always checked at GRANT time and rarely RE-checked after the principal's
+entitlement changes. A session/token/grant minted while A was authorized often keeps working after A is
+removed, downgraded, or revoked — the authz state went stale. The two-account snapshot misses this because
+it only appears ACROSS a state transition: capture A's capability WHILE authorized, change the entitlement
+as owner/admin, then replay A's OLD capability unchanged.
+
+| revocation event | the stale capability | expected | the bug |
+|---|---|---|---|
+| staff/member removed from org/team/repo | A's still-live session/cookie/API token | access revoked immediately | A keeps read+write to org endpoints |
+| resource ownership transferred (repo/project/app) | A (old owner/admin) session | A loses admin on the moved resource | A retains admin post-transfer |
+| OAuth app / API token / PAT revoked, or app uninstalled | the issued access/refresh token | token rejected at next call | revoked token still authorizes |
+| password changed / reset / account deactivated-suspended | sessions minted before the event | other sessions invalidated | old session + its authz still live |
+| role downgraded (admin→member) / plan or trial downgraded | A's pre-downgrade session / feature grants | new lower role enforced next action | premium/admin capability persists |
+| grant scope narrowed (read→none, scope removed) | the originally broad token | the narrowed scope enforced | old scope still honored |
+
+```
+# method: capture A's capability WHILE authorized, change the entitlement as owner/admin, REPLAY unchanged
+curl -s -b jA_before.txt https://t/api/org/$ORG/members -o /dev/null -w '%{http_code}\n'   # 200 (authorized)
+# --- owner/admin now removes A / revokes the token / transfers the resource (out of band) ---
+curl -s -b jA_before.txt https://t/api/org/$ORG/members -o /dev/null -w '%{http_code}\n'   # still 200 = STALE
+```
+Confirmed = A's pre-revocation capability still performs the action AFTER the entitlement was removed
+(re-run x2; prove the control — a freshly-minted A session is correctly denied, so the gap is
+re-evaluation, not the endpoint). The session-token-not-invalidated-on-a-security-event case is the
+session-layer cut of this (see `auth-bypass/refs/session_tokens.md`); THIS entry is the authorization
+cut — a role/membership/grant/scope that is never re-checked. Severity tracks what the stale capability
+still reaches. Benign: test identities only; revert every change; no real principals touched.
+
+---
+
+## Extended arsenal — alternate-representation object-level authz skip (BOLA · same id, secondary surface)
+
+The primary (HTML/UI) view enforces the ownership check; a SECONDARY surface that serves the SAME object
+reuses the object loader but skips the owner filter. Same id, different representation → B's data. Distinct
+from the 403→200 routing-differential table above (that reaches a FORBIDDEN route — both of THOSE change the
+route the gateway sees); here BOTH surfaces return 200, but only the alternate one leaks cross-owner data.
+Distinct too from the chained-disclosure and object-state sub-steps — this is ONE object, ONE identity, a
+parallel serializer that forgot the filter.
+
+| alternate surface | form | why it skips the check |
+|---|---|---|
+| serialization suffix | `/orders/<B>` (ok) vs `/orders/<B>.json` / `.xml` / `.csv` / `.pdf` | the export/serializer renderer loads the object without the view's ownership filter |
+| export / print / download route | `/invoice/<B>/export`, `/report/<B>/download`, `?format=pdf` | a separate controller reuses the id; authz lives only on the HTML action |
+| mobile / `/api/` / legacy parallel route | `/api/mobile/orders/<B>`, legacy `/v1/...` | a second API predates or omits the web authz middleware |
+| GraphQL node vs REST | `node(id:"<base64 Order:B>")` / `order(id:<B>)` | node/field resolver authz enforced inconsistently vs the REST route |
+| bulk / batch / search / feed | `POST /batch {ids:[<B>]}`, `/search?id=<B>`, `*.rss` / `.ics` feed | the list/feed path filters by request, not by owner |
+| embedded / preview / oEmbed / thumbnail | `/embed/<B>`, `/preview/<B>`, `/thumb/<B>.png` | the preview renderer reads the object pre-authz |
+
+```
+# A's session, B's id, through each representation — the UI route denies, an alt route may 200 + B's data
+for u in "/orders/$B_ID" "/orders/$B_ID.json" "/api/v1/orders/$B_ID" "/orders/$B_ID/export?format=pdf"; do
+  curl -s -b jA.txt -o /dev/null -w "$u -> %{http_code} %{size_download}\n" "https://t$u"; done
+```
+Confirmed = an alternate representation returns B's owner-only marker while the primary view denies/omits it.
+Enumerate the suffix/route set for every id-bearing object; a serializer that forgot the filter is the most
+common place object authz regresses. → `bola-bfla` (API object) / `idor` (web object). Benign: two testers,
+B's own id only, no bulk pull.

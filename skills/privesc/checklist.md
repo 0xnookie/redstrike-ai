@@ -11,6 +11,7 @@
 - [ ] Privileged action execution confirmed (state change / admin data)
 - [ ] Forced-browsing (hidden admin paths) tested
 - [ ] Method / role-param tampering tested
+- [ ] Stale authorization tested: a capability minted while authorized (session / token / grant / role) still performs the action AFTER the entitlement is removed — staff-removal / ownership-transfer / token-revoke / role-or-plan downgrade / deactivation (access re-checked, not grant-time-only)
 - [ ] Impact assessed + CVSS rated
 
 ## Emit

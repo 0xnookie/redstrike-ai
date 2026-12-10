@@ -7,6 +7,7 @@
 
 ## Identify
 - [ ] Dangling pointers flagged (third-party target, no live resource)
+- [ ] Mail records checked (dangling MX / unclaimed ESP sending-domain), not just web CNAME/A
 - [ ] Service fingerprinted
 - [ ] Unclaimed-state signature matched
 
