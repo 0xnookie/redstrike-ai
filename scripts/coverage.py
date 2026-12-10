@@ -51,6 +51,7 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -363,10 +364,32 @@ def _variant_set(entry: dict) -> set:
     return out
 
 
+# An evidence POINTER must look like a reference — a scheme (nb://, burp://, https://), a path with a real
+# segment (/sitemap, /2026-001), a file extension (.json, .har), or a receipt/ref/artifact/id prefix — NOT
+# arbitrary prose. The depth bar's evidence branch exists to point at a real artifact; a bare short string
+# ("ran.", "done", "n/a", "ran the brute-force") is a self-attested shallow clear, not evidence (prose belongs
+# in the depth_note/differential branch, which carries its own length floor).
+_EV_POINTER_RE = re.compile(
+    r"^\w+://|/\w{2,}|\.\w{2,8}(?:$|[/?#])|^(?:receipt|ref|artifact|evidence|ev|id)[:\-]", re.I)
+
+
+def _is_evidence_pointer(ev) -> bool:
+    """True iff `ev` is a non-trivial evidence POINTER (a path / scheme-URI / file-with-extension / ref id),
+    not prose or junk. Pure. Closes the shallow-clear hole where any >=4-char string satisfied the depth bar's
+    evidence branch — the same artifact-vs-free-text distinction the recon-depth rung floor enforces."""
+    if not isinstance(ev, str):
+        return False
+    s = ev.strip()
+    if len(s) < 4:
+        return False
+    return bool(_EV_POINTER_RE.search(s))
+
+
 def _depth_signals(entry: dict) -> dict:
     """Normalize an entry's recorded depth evidence into {attempts, variants, note_len, has_evidence}.
     `attempts` is the recorded count floored by the variant count (each recorded variant is at least one
-    attempt); `note` is the longest of depth_note/differential; `evidence` is any non-trivial pointer."""
+    attempt); `note` is the longest of depth_note/differential; `evidence` is any non-trivial POINTER
+    (`_is_evidence_pointer` — a path/URI/ref, not prose)."""
     variants = _variant_set(entry)
     try:
         attempts = int(entry.get("attempts") or 0)
@@ -378,8 +401,7 @@ def _depth_signals(entry: dict) -> dict:
         val = entry.get(key)
         if isinstance(val, str) and len(val.strip()) > len(note):
             note = val.strip()
-    ev = entry.get("evidence")
-    has_ev = isinstance(ev, str) and len(ev.strip()) >= 4
+    has_ev = _is_evidence_pointer(entry.get("evidence"))
     return {"attempts": attempts, "variants": variants, "note_len": len(note), "has_evidence": has_ev}
 
 
