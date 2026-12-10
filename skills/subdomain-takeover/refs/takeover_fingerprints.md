@@ -62,7 +62,11 @@ dig SOA sub.TARGET.com @<delegated-ns>            # REFUSED/SERVFAIL / no-AA / n
 ```
   If the provider lets a new account create that zone → full DNS control of the subtree. Creating the zone can disrupt prod DNS — confirm ONLY with authorization.
 - **Expired-registration domain** the org still CNAMEs/NSes to → re-register the apex (domain takeover).
-- **MX takeover:** subdomain MX → deprovisioned mail tenant → attacker receives/sends mail for it; catalogue (proving needs account creation → authorize first).
+- **Mail-record (MX / sending-domain) takeover** — two cuts, both distinct from a web-CNAME takeover:
+  - *Receiving (dangling MX):* subdomain MX → deprovisioned mail tenant/provider → re-register the tenant to RECEIVE mail for the name (password-reset interception, inbound-only phishing).
+  - *Sending (unclaimed ESP sender domain):* the apex/subdomain delegates sending to a transactional-email provider (SPF `include:`, a CNAME to the ESP, or a provider "verify this domain" record) whose account/domain was released → claim it to SEND DKIM-signed mail AS the domain.
+  - Provider unclaimed-state signatures (claim = account/domain re-add): SendGrid (`u###.wl.sendgrid.net` / unverified sender domain), Mailgun (`mailgun.org` MX / `._domainkey`), Postmark, Mandrill/Mailchimp, Amazon SES (`feedback-smtp.*.amazonses.com` + released identity), Zendesk/Freshdesk mail, Help Scout.
+  - Proving requires provider-account creation → **authorize first**; otherwise catalogue the dangling MX / SPF `include:` / verify-CNAME + the released-tenant evidence and stop. SPF/DKIM/DMARC posture decides blast radius.
 - **Dangling A/AAAA:** record → released cloud IP; same-provider/region re-allocation can land it → cross-check passive-DNS history.
 - **Wildcard caveat:** a `*.TARGET` CNAME to a third party yields infinite "matches" — confirm the record is explicit, not wildcard, before calling takeover.
 
