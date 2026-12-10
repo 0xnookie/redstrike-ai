@@ -11,6 +11,7 @@
 - [ ] 2FA/MFA step skip
 - [ ] Session fixation
 - [ ] Password-reset weaknesses (predictable token / reuse / no expiry)
+- [ ] Session/token invalidation on security event tested — password change / reset / MFA toggle / logout-all / revoke actually kills EXISTING sessions on EVERY channel (cookie, API/JWT, GraphQL, WebSocket, refresh token); a stale session that still acts after the event is the finding; see refs/session_tokens.md
 - [ ] Authed/privileged state reached without valid auth — confirmed
 - [ ] CVSS rated
 

@@ -14,6 +14,7 @@
   - [ ] origin / referer check
 
 ## Exploit (scope-gated, test account)
+- [ ] Client-Side Path Traversal probed: client-built request paths with injectable `../` that redirect an authenticated same-origin request to a state-changing gadget — defeats CSRF tokens; see refs/client_side_path_traversal.md
 - [ ] Gap classified per request
 - [ ] Cross-origin PoC crafted
 - [ ] Change confirmed firing cross-origin with victim creds
