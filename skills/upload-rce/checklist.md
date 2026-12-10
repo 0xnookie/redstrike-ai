@@ -7,6 +7,7 @@
 
 ## Exploit (scope-gated, benign)
 - [ ] Type/validation bypass found (ext / magic bytes / content-type / double-ext / .htaccess)
+  - [ ] RTLO-filename (U+202E) + null-byte-extension (file.php%00.jpg) bypasses tried alongside ext/magic/content-type/double-ext/.htaccess; see refs/upload_bypasses.md
 - [ ] BENIGN marker-webshell uploaded (echoes marker / OOB — NOT a real shell)
 - [ ] Stored path located (web-reachable + executable)
   - [ ] served form checked: content-hashed/transcoded path (e.g. /static/<hash>.png, bytes/size/metadata changed) ⇒ backend re-encodes ⇒ deprioritize SVG-XSS/polyglot; raw filename+bytes passthrough ⇒ those vectors stay live

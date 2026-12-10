@@ -11,6 +11,7 @@
 - [ ] Id enumeration tested (sequential)
 - [ ] Chained-disclosure IDOR tested — ids harvested at an endpoint that leaks them (listing / search / export = endpoint A), then replayed at a DIFFERENT endpoint (B) performing the sensitive action with no own ownership check
 - [ ] State/workflow-confusion tested — access retried against B's objects in a non-standard STATE (archived / deactivated / soft-deleted / draft / expired) where the ownership check is often skipped or stale
+- [ ] Client-Side Path Traversal considered — a CSPT `../` in a client-built request path can reach an object-scoped endpoint with the VICTIM's session (authz/data impact); see ../csrf/refs/client_side_path_traversal.md
 - [ ] Mass-assignment tested (owner_id / role / is_admin / verified / balance)
 - [ ] Impact assessed + CVSS rated
 

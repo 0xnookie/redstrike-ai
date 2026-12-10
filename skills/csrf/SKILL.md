@@ -44,6 +44,7 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS · every finding `review.v
 - `auth.env`: a valid victim session (cookies)
 - `scope.yaml` (RoE)
 - `refs/poc_templates.md`
+- `refs/client_side_path_traversal.md` — Client-Side Path Traversal (CSPT2CSRF): a `../` the front end never stripped redirects an authenticated same-origin request onto a state-changing gadget, carrying the victim's real token (defeats anti-CSRF checks)
 
 ## Outputs
 `state_changing_requests.json` · `defense_matrix.json` · `findings.json` · `poc/` · `report.md` · `logs/`

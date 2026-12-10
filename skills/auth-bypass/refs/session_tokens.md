@@ -57,6 +57,33 @@ binding and back to a plain, exfiltratable bearer cookie that replays on another
   with only the cookie and no device key — i.e. the binding did not prevent off-device reuse. Test account only;
   stop at the proof; log out.
 
+## Session not invalidated on a security event
+CLASS: a credential / security-state change that SHOULD invalidate existing sessions/tokens but doesn't — the
+server changes the fact (new password, MFA on, role downgraded) but leaves the OLD sessions alive. All proofs on
+your OWN two test sessions.
+
+- **Triggers to test:** password change · password reset · MFA enable/disable · email change · explicit "log out
+  all devices" / session revoke · role / permission downgrade · account deactivation.
+- **Core test.** Establish session **S1** (note its tokens on EVERY channel it holds). Trigger the event from a
+  SECOND session **S2** (or an admin). Then confirm **S1 still performs an authenticated action** afterward
+  (before/after: a protected read or a benign state-change that only a live session can do). If S1 keeps working,
+  the event did not invalidate it.
+- **Cross-channel variant (high-value).** An app usually exposes MULTIPLE session surfaces — cookie/REST,
+  Bearer/JWT API, GraphQL, WebSocket, a mobile refresh token, an OAuth access token. Revoking / logging out ONE
+  channel often leaves the OTHERS alive: a password change kills the web cookie but the GraphQL/API token keeps
+  working; "logout" clears the cookie but the refresh token still mints new access tokens (see the refresh-token
+  family section above). **Test EACH channel independently after the event** — enumerate every surface the test
+  account holds and replay on each. (The GraphQL-session-survives-REST-logout case cross-refs the `graphql`
+  skill; the refresh-token leg is the family section above.)
+- **JWT-specific.** A stateless JWT CANNOT be revoked without a denylist, a short TTL + rotation, or a
+  token-version / `password_changed_at` check the server enforces on each request. So a long-lived JWT survives a
+  password change **BY DESIGN** unless the server tracks that state. Test whether an OLD token still validates
+  after the credential change — if it does and there's no revocation mechanism, that's the finding. (Token
+  structure / signature angles cross-ref the `jwt` skill.)
+- **Benign proof.** Two test sessions; trigger the event; show the STALE session still works (before/after on
+  every channel it held). Redact tokens to `REDACTED (len N, prefix 4)`; no real data harmed; log out / revoke
+  at the end.
+
 ## Hand-back
 A reusable/undying/unrevoked refresh token, or a DBSC session that works without its device binding, is an
 **auth-bypass** finding (access granted the session should not still have). Rate by what the retained session

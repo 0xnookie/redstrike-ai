@@ -28,6 +28,7 @@ Prove GraphQL flaws (introspection/field-authz/node-IDOR/arg-injection). Emit `f
 
 ## Tools
 - interceptor, introspection query, `graphw00f`/`clairvoyance`, `api-context/refs/api_techniques.md`, `refs/fintech_money_movement.md`
+- **Refs:** `refs/graphql_techniques.md` (operation-name/`__schema`-prefix/alias field-authz bypass · GET-mutation CSRF → `csrf` · negative/zero-cost feasibility (no DoS) · cross-channel session survival → `auth-bypass`)
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`
 
 ## Inputs
