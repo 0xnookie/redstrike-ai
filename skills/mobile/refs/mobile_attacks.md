@@ -397,3 +397,32 @@ grep -rEi 'firebaseio|appspot|identitytoolkit|googleapis|apiKey|projectId' app_j
   Firebase/GCP project's **security rules** and **open services**, reachable with the embedded config from
   anywhere — not just through the app UI. Confirm one benign unauth read (redacted), then **route the cloud-side
   exploitation to the `cloud` skill** (GCP/Firebase), de-duped. TEST project data only; never dump a store.
+
+---
+## Extended arsenal — Android task-hijacking, Fragment injection & tapjacking (UI-trust abuse)
+
+Distinct from the exported-component / deeplink / WebView / content-provider surface above: these abuse the
+Android UI/task model so the victim interacts with an attacker-controlled screen believing it is the real app.
+
+- **Task-hijacking / StrandHogg (`taskAffinity`):** a malicious app declares the target's `taskAffinity` (or
+  StrandHogg 2.0 via reflection) so its activity is placed INTO the target's back-stack / foreground — the victim
+  sees the attacker's phishing screen as if it were the app. Check: launcher activities with a non-empty/default
+  `taskAffinity` + a `launchMode` that allows task reuse; no `FLAG_ACTIVITY_NEW_TASK` hardening.
+```
+aapt dump xmltree base.apk AndroidManifest.xml | grep -iE 'taskAffinity|launchMode|activity'
+```
+- **Fragment injection:** an exported `Activity` subclassing `PreferenceActivity` (or one that reads a
+  fragment/class name from an Intent extra) loads an ARBITRARY fragment via `:android:show_fragment` — jumps the
+  screen's guard (e.g. past a passcode into an internal settings fragment). Check: exported activities that read a
+  fragment/class name from the Intent; pre-`targetSdk 19` `PreferenceActivity` without `isValidFragment`.
+```
+adb shell am start -n <pkg>/<ExportedActivity> --es ':android:show_fragment' '<internal.Fragment>'  # gated screen appears
+```
+- **Tapjacking / overlay:** a `SYSTEM_ALERT_WINDOW` / `TYPE_APPLICATION_OVERLAY` draws over the app so a victim
+  tap lands on a hidden sensitive control (confirm-transaction, grant-permission). Check: sensitive controls
+  without `filterTouchesWhenObscured="true"` / `setFilterTouchesWhenObscured(true)`.
+
+Confirm BENIGNLY on a TEST device: a tester-built harmless activity reaches the target's back-stack / a gated
+fragment renders via the Intent extra / an overlay registers a tap on a NON-destructive control — no real victim,
+no destructive action. Map to OWASP MASVS-PLATFORM. De-dupe vs the exported-component entry (that is direct IPC;
+this is UI-task trust).
