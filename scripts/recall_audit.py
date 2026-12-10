@@ -373,6 +373,10 @@ RECON_RUNGS = {
     "historical_urls": "historical-URL pull (gau/waymore/wayback)",
     "param_mining": "parameter discovery/mining (arjun/x8/paramspider)",
     "recursive_mount": "recursion into each discovered mount / sub-app / embedded widget",
+    "method_matrix": "per-route HTTP method enumeration (GET/POST/PUT/PATCH/DELETE/OPTIONS) across the "
+                     "discovered endpoints — a route that 404s on GET can expose data or an action on "
+                     "another verb (the classic BFLA / missing method-level-authz / shadow-write surface); "
+                     "satisfied by a count/evidence of the methods probed, or an explicit blocker/skip",
 }
 
 # AUTHED-SURFACE rungs — REQUIRED (per host) only WHEN test identities exist. Most access-control /
@@ -1459,6 +1463,17 @@ def selftest() -> None:
         **{r: {"ran": True, "count": 3} for r in RECON_RUNGS},
         "dir_file_bruteforce": {"blocked": "WAF blocked 100% of brute-force requests"}}}]}
     assert recon_depth_gaps(["h"], blocked) == [], recon_depth_gaps(["h"], blocked)
+    # method-matrix rung: a full map that never enumerated HTTP methods is INCOMPLETE recon (a GET-only
+    # map misses POST/PUT/DELETE handlers that feed BOLA/BFLA/forbidden-bypass) -> names method_matrix.
+    no_method = {"hosts": [{"host": "h", "rungs": {
+        r: {"ran": True, "count": 3} for r in RECON_RUNGS if r != "method_matrix"}}]}
+    gm = recon_depth_gaps(["h"], no_method)
+    assert gm and gm[0]["type"] == "recon-depth-incomplete" and "method_matrix" in gm[0]["detail"], gm
+    # a declared method enumeration (or an explicit blocker) SATISFIES the method rung.
+    with_method = {"hosts": [{"host": "h", "rungs": {
+        **{r: {"ran": True, "count": 3} for r in RECON_RUNGS},
+        "method_matrix": {"ran": True, "count": 6}}}]}
+    assert recon_depth_gaps(["h"], with_method) == [], recon_depth_gaps(["h"], with_method)
     # host-name normalization: a URL / host:port in the live list matches a bare-host declaration.
     assert recon_depth_gaps(["https://app.example.com:443/app"], rd_ok) == []
     # None declaration with a live host -> gap (the no-recon_depth-file case).

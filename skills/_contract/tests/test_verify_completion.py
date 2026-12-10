@@ -798,7 +798,7 @@ class TestCoverageFloorGate(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 class TestReconDepthGate(unittest.TestCase):
     RUNGS = ("dir_file_bruteforce", "build_artifact_probe", "historical_urls",
-             "param_mining", "recursive_mount")
+             "param_mining", "recursive_mount", "method_matrix")
 
     def _report(self, eng):
         (eng / "report").mkdir(parents=True, exist_ok=True)

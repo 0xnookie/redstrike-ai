@@ -410,7 +410,7 @@ class ReconDepthFold(unittest.TestCase):
     content-discovery recon_depth declaration surfaces as a `recon-depth-incomplete` recall gap."""
 
     RUNGS = ("dir_file_bruteforce", "build_artifact_probe", "historical_urls",
-             "param_mining", "recursive_mount")
+             "param_mining", "recursive_mount", "method_matrix")
 
     def _eng(self):
         import tempfile

@@ -272,6 +272,26 @@ class LoadReconSurfaces(unittest.TestCase):
             # all five formerly-unpopulated kinds now appear in a real plan
             self.assertTrue({"sink", "header", "form", "upload", "auth-flow"}.issubset(kinds), kinds)
 
+    def test_scan_import_surface_is_folded(self):
+        # recon-import/scan_surface.json (written by scan_import.py) folds in as tracked surface: its
+        # endpoints become endpoint loci, a query param on an endpoint is attributed, hosts become endpoints.
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d)
+            (eng / "recon-import").mkdir(parents=True)
+            (eng / "recon-import" / "scan_surface.json").write_text(json.dumps({
+                "source": "scan-import",
+                "endpoints": ["https://app.target.com/admin", "https://app.target.com/search?q=1"],
+                "hosts": ["https://api.target.com/"]}), encoding="utf-8")
+            items = sf.load_recon_surfaces(eng)
+            eps = {it["value"] for it in items if it["kind"] == "endpoint"}
+            params = {it["value"] for it in items if it["kind"] == "param"}
+            by = {it["value"]: it["discovered_by"] for it in items if it["kind"] == "endpoint"}
+            self.assertIn("/admin", eps)
+            self.assertIn("/search", eps)
+            self.assertIn("q@/search", params)              # query param attributed to its endpoint
+            self.assertIn("https://api.target.com/", eps)   # the host URL folds to an endpoint (raw url)
+            self.assertEqual(by.get("/admin"), "scan-import")
+
 
 class LoadSourceSurfaces(unittest.TestCase):
     """White-box / source surface: load_source_surfaces reads app_model.json (entry points + privileged
