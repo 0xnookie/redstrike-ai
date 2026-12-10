@@ -242,6 +242,24 @@ class DepthSubstanceBar(unittest.TestCase):
         entry["evidence"] = "burp://sitemap/item/42"
         self.assertIsNone(c.attempted_substance_gap(entry, {"min_attempts": 3, "min_variants": 2}))
 
+    def test_evidence_must_be_a_pointer_not_prose(self):
+        # the evidence branch requires a real POINTER (path/URI/ref id), not a self-attested prose string:
+        # a bare "ran."/"done"/"n/a" is the shallow clear this bar exists to catch (prose -> the note branch).
+        for junk in ("ran.", "done", "n/a", "cleared", "ran the brute-force", "ok!"):
+            self.assertFalse(c._is_evidence_pointer(junk), junk)
+        for ptr in ("burp://sitemap/item/42", "nb://xss/2026-001", "/admin/panel",
+                    "recon/scan.json", "receipt:abc123"):
+            self.assertTrue(c._is_evidence_pointer(ptr), ptr)
+        # end to end: enough attempts+variants but a PROSE "evidence" string no longer clears the depth bar...
+        entry = {"id": "xss", "findings_count": 0, "attempts": 9, "variants_tried": ["a", "b", "c"],
+                 "evidence": "ran the checks"}
+        gap = c.attempted_substance_gap(entry, {"min_attempts": 3, "min_variants": 2})
+        self.assertIsNotNone(gap)
+        self.assertIn("evidence pointer", gap)
+        # ...while a real artifact pointer (or a real-length note) still clears it.
+        entry["evidence"] = "content-discovery/out/app/findings.json"
+        self.assertIsNone(c.attempted_substance_gap(entry, {"min_attempts": 3, "min_variants": 2}))
+
     def test_class_exempt_via_zero_thresholds(self):
         # a deterministic, config-level carve-out (not a per-mark bypass): {0,0} exempts the class.
         self.assertIsNone(c.attempted_substance_gap({"id": "x", "findings_count": 0},

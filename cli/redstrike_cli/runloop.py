@@ -111,6 +111,12 @@ RESUME_COOLOFF_CAP_SECONDS = 6 * 3600          # env REDSTRIKE_RESUME_COOLOFF_CA
 DEFAULT_MAX_INVOCATIONS = 10            # env REDSTRIKE_MAX_INVOCATIONS
 DEFAULT_MAX_WALL_SECONDS = 24 * 3600    # env REDSTRIKE_MAX_WALL_SECONDS (generous backstop)
 BUDGET_FLOOR = 0.25                     # stop once remaining global budget <= this
+BUDGET_RESERVE_FRAC = 0.12              # when remaining budget falls into the final reserve band (<= the larger
+                                       # of 2*BUDGET_FLOOR or this fraction of the total), the resume prompt
+                                       # carries a BUDGET-WALL landing clause: STOP opening new deep hunts, flush
+                                       # confirmed findings + write the report THIS leg so nothing found is
+                                       # stranded at the ceiling (ORDER/PRIORITY only — the gates still decide
+                                       # report-ready; never a skip or an asserted closure). See budget_pressure_clause.
 NO_PROGRESS_TOOLCALLS = 1              # (legacy) tool-call threshold — NO LONGER a progress signal on its own
                                        # (see made_progress: progress is LEDGER advancement, not raw tool calls)
 STALL_LIMIT = 3                        # consecutive LEDGER-no-advancement legs that trip the breaker. Raised
@@ -1353,6 +1359,34 @@ def host_focus_clause(eng_dir: Path, *, shard_idx: int | None = None, n_shards: 
             "skip): " + "; ".join(parts) + ".")
 
 
+def budget_pressure_clause(remaining, max_budget_usd) -> str:
+    """BUDGET-WALL LANDING seam. When the remaining global budget has fallen into the final reserve band
+    (<= the larger of 2*BUDGET_FLOOR or BUDGET_RESERVE_FRAC of the total), return a resume-prompt annotation
+    telling the leg to STOP opening new deep hunts / fresh classes and instead LAND the engagement this leg —
+    persist every confirmed-but-unwritten finding and bring it to report-ready (write the report) — so a run
+    that hits the budget ceiling still flushes its findings + report instead of stranding them one leg short.
+
+    ORDER/PRIORITY only, exactly like host_focus_clause: it NEVER tells the model to skip a routed class or to
+    assert closure the completeness gates have not granted — the gates still decide report-ready. Empty string
+    when budget is healthy, unknown, or non-positive (recall-safe: the normal continue-prompt is unchanged).
+    Pure (no I/O)."""
+    try:
+        rem = float(remaining)
+        total = float(max_budget_usd)
+    except (TypeError, ValueError):
+        return ""
+    if total <= 0 or rem <= 0:
+        return ""
+    reserve = max(2 * BUDGET_FLOOR, BUDGET_RESERVE_FRAC * total)
+    if rem > reserve:
+        return ""
+    return (f" BUDGET WALL (${rem:.2f} of ${total:.2f} left — final reserve): do NOT start a new deep hunt or a "
+            "fresh class this leg. LAND the engagement now — persist any confirmed-but-unwritten finding to its "
+            "findings.json, run the close/bookkeeping steps, and bring the engagement to report-ready (write the "
+            "report) so nothing already found is lost at the budget ceiling. ORDER/PRIORITY only: do NOT skip a "
+            "routed class or assert closure the completeness gates have not granted.")
+
+
 # --- CLASS-SHARD PARTITION + YIELD-WEIGHTED BUDGET (pure) ---------------------------------------------
 # These are the output-max findings-per-$ levers for the concurrent pool (drive_pool). All pure (no I/O,
 # no clock) so they are unit-tested directly and can never, by construction, drop a class from coverage.
@@ -2444,7 +2478,8 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
                 pass
             # host-scheduling seam (DELIVER 3): order/sample the hosts when a host_plan exists (empty clause
             # otherwise). ORDER + depth only — every host still owes its full class coverage.
-            prompt = continue_prompt(engagement_id, eng_dir) + host_focus_clause(eng_dir)
+            prompt = (continue_prompt(engagement_id, eng_dir) + host_focus_clause(eng_dir)
+                      + budget_pressure_clause(max_budget_usd - cumulative_cost, max_budget_usd))
         budgets.append(leg_budget)
         # KEYSTONE A: stamp the model this executor leg ACTUALLY dispatched into runtime/model_ledger.json
         # (best-effort; skips when the model can't be resolved). Every leg auto-populates the ledger so
@@ -2732,7 +2767,8 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
                 run_plan_steps(repo, eng_dir, emit=emit)
             except Exception:
                 pass
-            wave_prompt = continue_prompt(engagement_id, eng_dir)
+            wave_prompt = (continue_prompt(engagement_id, eng_dir)
+                           + budget_pressure_clause(max_budget_usd - cumulative_cost, max_budget_usd))
         else:
             wave_prompt = first_prompt
 
