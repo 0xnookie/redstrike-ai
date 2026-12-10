@@ -81,6 +81,14 @@ http://[::ffff:7f00:1]/             # IPv4-mapped, hex halves
 http://[0:0:0:0:0:ffff:127.0.0.1]/  # expanded IPv4-mapped
 http://[::ffff:169.254.169.254]/    # IPv4-mapped link-local (cloud metadata)
 http://[::ffff:a9fe:a9fe]/          # link-local, hex halves
+# IPv4-COMPATIBLE IPv6 (deprecated ::a.b.c.d WITHOUT the ffff) — a DIFFERENT literal than mapped; some stacks still parse/route it, and a deny-list that only blocks ::ffff: misses it:
+http://[::127.0.0.1]/               # IPv4-compatible loopback
+http://[::7f00:1]/                  # IPv4-compatible loopback, hex halves
+http://[::169.254.169.254]/         # IPv4-compatible link-local (cloud metadata)
+# NAT64 well-known prefix 64:ff9b::/96 (+ the 64:ff9b:1::/48 local-use variant) embeds a v4 address; where a NAT64/DNS64 gateway is reachable the egress reaches that v4 target past an IPv6 deny-list that never listed the prefix:
+http://[64:ff9b::127.0.0.1]/        # NAT64 -> 127.0.0.1
+http://[64:ff9b::a9fe:a9fe]/        # NAT64 -> 169.254.169.254 (metadata)
+http://[64:ff9b:1::a9fe:a9fe]/      # NAT64 local-use prefix variant
 http://[fd00:ec2::254]/             # AWS IMDS over IPv6
 http://[::1%2administrative]/       # zone-id suffix (percent-encode the %)
 # "zero"/wildcard shorthands the allowlist forgets:
