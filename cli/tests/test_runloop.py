@@ -1205,6 +1205,34 @@ class TestHostPlanGeneration(unittest.TestCase):
             self.assertIn("admin.acme.com", s1)          # deep[1::2]
 
 
+class TestBudgetPressureClause(unittest.TestCase):
+    """BUDGET-WALL LANDING seam: when remaining budget enters the final reserve band, the resume prompt
+    carries a 'land the engagement + write the report now' clause so a run that hits the ceiling flushes its
+    findings instead of stranding them — ORDER/PRIORITY only, never a skip or an asserted closure."""
+
+    def test_healthy_budget_emits_no_clause(self):
+        # 20 of 25 left: well above the reserve band (max(0.5, 0.12*25)=3.0) -> normal prompt, unchanged.
+        self.assertEqual(runloop.budget_pressure_clause(20.0, 25.0), "")
+
+    def test_low_budget_emits_landing_clause(self):
+        clause = runloop.budget_pressure_clause(2.0, 25.0)
+        self.assertIn("BUDGET WALL", clause)
+        self.assertIn("report-ready", clause)
+        # the clause must carry the never-skip / never-assert-closure guard (same discipline as host_focus).
+        self.assertIn("do NOT skip", clause)
+
+    def test_unknown_or_nonpositive_budget_is_recall_safe(self):
+        for rem, total in ((None, 25.0), (5.0, None), (5.0, 0.0), (0.0, 25.0), (-1.0, 25.0), ("x", 25.0)):
+            self.assertEqual(runloop.budget_pressure_clause(rem, total), "", (rem, total))
+
+    def test_reserve_band_is_the_larger_of_floor_or_fraction(self):
+        # small total: 2*BUDGET_FLOOR (0.5) dominates 0.12*total; 0.6 left on a 1.0 budget is still healthy.
+        self.assertEqual(runloop.budget_pressure_clause(0.6, 1.0), "")
+        self.assertNotEqual(runloop.budget_pressure_clause(0.4, 1.0), "")
+        # large total: the fraction dominates; 4 left on 50 (reserve=6.0) is inside the band.
+        self.assertNotEqual(runloop.budget_pressure_clause(4.0, 50.0), "")
+
+
 class TestNeedsEnablementContinuePrompt(unittest.TestCase):
     """DELIVER 2 (runloop side): a class blocked because an operator ENABLEMENT is missing is surfaced
     HONESTLY in the continue-prompt — queued for the operator, explicitly NOT 'run detection now' — so a
