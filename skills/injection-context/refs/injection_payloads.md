@@ -764,3 +764,49 @@ victim@t.example%0aSubject:Overwritten                                 # overrid
   with the recipient under test and secrets redacted. No mail to uninvolved third parties; one confirming send.
 - This is a CRLF-into-SMTP sink — de-dupe with the HTTP CRLF / `parameter-pollution` surface; the finding here is
   the EMAIL header manipulation + its impact (secret-mail exfil / phish), not a generic header split.
+
+---
+## Extended arsenal — Validate-before-normalize (Unicode normalization smuggling)
+
+# Root cause = ORDER OF OPERATIONS, not a WAF gap: input is VALIDATED as safe, then a LATER stage NFKC/NFKD
+# normalizes (or case-maps) it into dangerous ASCII the validator never saw. The payload passes the filter as a
+# benign Unicode string and only becomes a metachar/keyword AFTER the check. Generalizes well BEYOND WAF bypass:
+# any sink reached through a normalize-after-validate pipeline is in scope (XSS/SQLi/SSTI/path/LDAP/cmd/header).
+
+## Normalization pairs (the char passes validation; its NFKC/NFKD form arms the sink)
+| send (benign Unicode) | normalizes to | arms |
+|---|---|---|
+| `＄` U+FF04 fullwidth dollar | `$` | `${...}` SSTI / shell var |
+| `｛` `｝` U+FF5B/FF5D · `＜` `＞` U+FF1C/FF1E | `{` `}` · `<` `>` | `{{...}}` SSTI · `<script>` XSS |
+| `＇` U+FF07 · `＂` U+FF02 | `'` · `"` | SQLi / attribute breakout |
+| `／` U+FF0F · `．` U+FF0E · `＼` U+FF3C | `/` · `.` · `\` | `../` path traversal |
+| `ﬀ` U+FB00 · `ﬁ` U+FB01 (ligatures) | `ff` · `fi` | reconstruct a blocked keyword (`e` + `ﬀ` ... ) |
+| `ı` U+0131 dotless-i (uppercases to `I`) · `ſ` U+017F long-s | case-maps to `I` / `s` | keyword smuggling through a case-fold (`admın` -> `ADMIN`) |
+| `⁄` U+2044 fraction slash · fullwidth/mathematical alphanumerics (`𝐬𝐜𝐫𝐢𝐩𝐭`) | ASCII equivalents | selector/keyword smuggling after NFKC |
+
+## Benign canary methodology (prove the pipeline normalizes BEFORE arming a live metachar)
+1. **Fingerprint the transform first with an inert sentinel** — send a fullwidth-letter marker that normalizes to
+   a recognizable ASCII token and carries NO metachar: `ＱＱＱ` (U+FF31 x3) -> `QQQ`. Submit it where input is
+   validated, then observe the SINK — reflected HTML, the stored value on read-back, a log line, the DB value,
+   a generated filename/email. If `QQQ` (ASCII) surfaces where you sent `ＱＱＱ` (fullwidth), a normalize step
+   runs downstream of validation = the pipeline is smuggling-capable.
+2. **Then send a single normalizing metachar as a canary** (not a full exploit): e.g. `＇` where a `'` is
+   rejected, or `＄{7*7}` where `${` is filtered. Observe only whether the SINK received the NORMALIZED form
+   (a `'` now live in the SQL/HTML context, a `$`/`{{` now live in the template context) — the differential is
+   the proof the validator and the sink disagree on the byte.
+3. **Case-map variant:** send `ı`/`ſ`/`İ` into a field the app `.upper()`/`.lower()`-folds for an allow/deny
+   decision; confirm the folded form (`I`/`s`) lands in the compared value (`admın` passing an `== "admin"`
+   check after an uppercase round-trip).
+4. **Only after the canary confirms the disagreement**, hand off to the owning sink's confirmation + escalation:
+   the smuggled `'`/`${`/`../` is still an SQLi / SSTI / path-traversal / XSS finding — route to that class and
+   prove it with THAT class's benign oracle. This section is the *carrier*, not a new vuln class.
+
+## Notes
+- Applies at ANY normalize-after-validate boundary: an edge validator/WAF that checks raw bytes but a backend
+  that NFKC-normalizes; a gateway that allow-lists ASCII but a template/ORM/path layer that folds Unicode; a
+  username/email check that precedes a case-fold. De-dupe with the `waf-bypass` skill (which owns the pure-WAF
+  evasion angle) — the finding HERE is the validate-before-normalize ordering flaw reaching a real sink.
+- Try NFKC first (the common web default), then NFKD, then case-folding; combine with the existing per-sink
+  encoding tricks (URL/double-URL/hex) when a byte is stripped at one layer but normalized at the next.
+- Benign discipline: sentinel-first (`QQQ`), one normalizing canary char, redact, confirm the disagreement — do
+  not weaponize until the owning sink's agent runs its approved, benign proof.

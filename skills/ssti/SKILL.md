@@ -28,6 +28,7 @@ Prove SSTI via server-side expression evaluation; assess RCE escalation benignly
 
 ## Tools
 - interceptor, `injection-context/refs/injection_payloads.md`, `tplmap` (confirm manually)
+- **Blind / error-based ladder:** `refs/ssti_techniques.md` (confirm EVALUATION with no reflected output — evaluated-vs-literal error differential + conditional-error binary oracle)
 - **Fetch ladder:** `_contract/anti-automation-ladder.md`
 
 ## Inputs

@@ -248,3 +248,38 @@ HtTp://127.0.0.1/        http:\/\/127.0.0.1        http://127.0.0.1%2f..%2f
 # - host the payload behind YOUR redirect so the inspected value is a clean public URL
 ```
 Benign-proof, rate-limited, in-scope only. Redact any sensitive content a read returns.
+
+---
+## Un-blinding a BLIND SSRF (visibility oracles)
+When there is NO in-band reflection, the redirect-for-REACH gadget above (allowlist first hop → 30x →
+internal) gets the fetch to land, but it doesn't make the result OBSERVABLE. These turn a blind fetch into an
+observable one WITHOUT an OOB collaborator — pure timing/error/resource differentials.
+
+### Redirect-loop visibility oracle (no OOB collaborator)
+Point the SSRF at a URL that REDIRECTS IN A LOOP (or at a slow/erroring internal target) and read the TIMING /
+error / resource differential back from the app's own response:
+```
+GET https://TOKEN.oob.example/loop        # Location: /loop  (301→301→… until the fetcher's hop cap)
+GET https://TOKEN.oob.example/slow?ms=8000  # responds slowly → front-end latency tracks the fetch
+# Internal differentials (no redirector needed):
+http://127.0.0.1:CLOSED_PORT/   vs   http://127.0.0.1:OPEN_PORT/    # refuse-fast vs connect-slow
+http://INTERNAL_HOST/known-404  vs   http://INTERNAL_HOST/known-200 # error-page size/latency differs
+```
+- A fetcher with a redirect cap spends N hops → a MEASURABLE, repeatable delay vs a single-hop control.
+- A loop that the fetcher refuses (too many redirects) returns a DISTINCT error/latency → a binary oracle.
+- Diff each probe against a known-fast baseline (average ≥3 samples to beat jitter). The app's response time /
+  error class / 500-vs-200 becomes the read channel — enough to infer reach, open ports, and host liveness
+  while the SSRF stays technically blind.
+
+### HTTP/2 CONNECT internal port-scan (reach-only)
+If the sink proxies HTTP/2, abuse an `HTTP/2 CONNECT` tunnel to fast-scan internal ports/services through the
+proxy (TCP CONNECT per host:port; concurrency makes it far faster than sequential timing probes):
+```
+:method = CONNECT
+:authority = 127.0.0.1:PORT        # iterate 22 80 443 3306 5432 6379 8080 9200 2375 …
+# tunnel established → port OPEN ; connection refused/reset → CLOSED ; hang/timeout → FILTERED
+```
+Benign REACH-ONLY: establish the tunnel to prove the port is open, then STOP — do NOT speak the service
+protocol or act on what's behind it. Hand any reached internal service (redis/db/admin/metadata) to the
+OWNING class (protocol gadgets, cloud-metadata, the relevant injection/auth skill) rather than exploiting it
+here. Rate-limit, stay in scope, redact anything a banner leaks.

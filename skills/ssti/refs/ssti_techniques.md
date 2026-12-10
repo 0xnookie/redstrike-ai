@@ -1,0 +1,97 @@
+# SSTI error-based & conditional-blind detection ladder (shared by ssti)
+# No reflected output != no injection. Force DISTINGUISHABLE ERROR STATES so evaluation is observable
+# even when nothing renders. Benign-first: the error differential IS the proof (no data read, no exec).
+# Engine-identify-then-confirm, exactly as the reflected ladder; any RCE stays approval-gated + OOB/benign.
+
+## The gap — blind SSTI (confirm evaluation with zero visible output)
+Our primary oracle is reflected: `{{7*7}}`->`49`, `{{7*'7'}}`->`7777777`. That only fires when the rendered
+template value is echoed back. A large and increasingly dominant share of real SSTI is **blind** — the sink
+renders into an email, a PDF/report, a server-side-only log line, a filename, a header, a queued job, or a
+field whose rendered value is simply never returned in the response body. A `{{7*7}}` that comes back as the
+literal string (or not at all) is INDETERMINATE here, NOT "not SSTI". This ladder confirms server-side
+evaluation when the math oracle is invisible, by making the ENGINE's reaction (an error, or its absence) the
+observable — then hands a confirmed engine to the escalation ladders in `injection_payloads.md`.
+
+## Error-based detection — the evaluated-vs-literal error differential
+Principle: a token that is *syntactically a template expression but semantically broken* raises an engine
+error ONLY where it is actually fed to a template engine. Where the field is plain text, the same bytes are
+stored/echoed inertly (no error). Send a matched PAIR per candidate sink:
+- **Probe E (evaluated -> ERROR):** a malformed/evaluated-but-faulting expression -> template error -> a
+  distinguishable response (500 / error page / engine class name / length delta).
+- **Probe C (evaluated -> CLEAN):** a well-formed benign sibling -> renders empty/clean (no error).
+A field that errors on E but not on C is a template sink; a field that treats BOTH as inert text is not.
+De-dupe against a third **literal control** (`QQ7x7QQ`, no delimiters) to rule out an unrelated 500.
+
+### Per-engine error-trigger probes (fire E; confirm the engine by the error class it leaks)
+An error body that quotes the engine's own class/exception is itself a fingerprint — record it.
+
+| engine (lang) | Probe E (evaluated -> ERROR) | Probe C (evaluated -> clean) | error signature / tell |
+|---|---|---|---|
+| Jinja2 (Py) | `{{7*'7'}` (unbalanced) · `{{1/0}}` | `{{7*7}}` | `TemplateSyntaxError` / `ZeroDivisionError`, 500 |
+| Twig (PHP) | `{{1/0}}` · `{{7*'7'}` | `{{7*7}}` | `Twig\Error\RuntimeError` / DivisionByZero |
+| Freemarker (Java) | `${1/0}` · `${undefined_ref}` | `${7*7}` | arithmetic error / `InvalidReferenceException` |
+| Velocity (Java) | `#set($x=1/0)` · `$x.noSuchMethod()` | `#set($x=7*7)$x` | `MethodInvocationException` (refs are quiet -> force a method/arith fault) |
+| ERB (Ruby) | `<%= 1/0 %>` · `<%= %>` | `<%= 7*7 %>` | `ZeroDivisionError` / `SyntaxError` |
+| Smarty (PHP) | `{1/0}` · `{$x->}` | `{7*7}` | `SmartyCompilerException` / DivisionByZero |
+| Django DTL (Py) | `{% if 1 %}` (no `endif`) · `{% badtag %}` | `{{ 6\|add:7 }}` | `TemplateSyntaxError` **at PARSE** (DTL swallows render/invalid-var output -> use PARSE-time errors, not divide-by-zero) |
+| Handlebars (Node) | `{{#each}}` (no `{{/each}}`) · `{{>}}` | `{{this}}` | `Parse error: ...` |
+
+```
+# One-shot error polyglot (each delimiter carries a faulting form; a 500 + an engine class name narrows it):
+{{1/0}}${1/0}<%=1/0%>{1/0}#set($z=1/0)$z{%if 1%}
+#   pair with the CLEAN polyglot (injection_payloads.md one-shot) + a no-delimiter literal control.
+```
+Notes: DTL and other arithmetic-inert engines (Mustache/Handlebars/Go) do NOT fault on `1/0` — their error
+oracle is a PARSE error (an unbalanced/unknown tag) or a visible sentinel block, never a math fault. Velocity
+is silent on bad references by default, so force a *method-invocation* or *arithmetic* fault, not a bare `$ref`.
+
+## Conditional-error binary oracle (blind, one bit per request — a boolean-SQLi-style channel)
+Once a sink EVALUATES (error-differential above), make the error CONDITIONAL so its presence/absence encodes a
+bit. Arithmetic engines: `1/(cond)` faults iff `cond` is false (`True`->`1/1` clean · `False`->`1/0` ERROR).
+```
+# Prove the oracle BENIGNLY first (known-true vs known-false) — this is the confirmation evidence:
+Jinja2/Tornado   {{ 1/(1==1) }}  -> clean    vs   {{ 1/(1==2) }}  -> 500          # oracle proven
+Twig             {{ 1/(1==1) }}              vs   {{ 1/(1==2) }}
+ERB              <%= 1/(1==1 ? 1 : 0) %>     vs   <%= 1/(1==2 ? 1 : 0) %>
+Freemarker       <#if 1==1>ok<#else>${1/0}</#if>     # error only on the else branch
+Velocity         #if(1==1)ok#else#set($z=1/0)#end
+# Arithmetic-inert engines -> sentinel/parse differential instead of a divide fault:
+Django DTL       {% if <cond> %}QQ{% endif %}        # QQ present (if body is observable) OR a broken tag ↔ error
+Handlebars/Go    {{#if cond}}QQ{{/if}}  /  {{if .C}}QQ{{end}}
+```
+Blind extraction (keep it MINIMAL + benign — prove the channel on a non-secret, route real secrets to `secrets`):
+```
+# char-by-char via a gated fault; binary-search each position with an ordering comparison (~log2 per char):
+{{ 1/(VALUE[0] == 'a') }}        # 500 unless 1st char == 'a'   (equality walk)
+{{ 1/(VALUE[0] >  'm') }}        # 500/clean splits the alphabet -> binary search, ~5 requests/char
+{{ 1/((VALUE|length) > 8) }}     # bound the loop first (length), then extract
+```
+This is the SSTI analogue of boolean-blind SQLi: the *fault*, not the output, carries the bit. Confirm the
+injection point + infer a short marker/metadata value; never iterate real PII through the oracle.
+
+## Observation channels when the response body is blind
+The body need not change for the oracle to be readable. Rank by reliability:
+- **Status differential:** `500`/error page on Probe E vs `200` on Probe C — the cleanest signal.
+- **Error-page signature:** an engine class/exception string (`jinja2.`, `Twig\Error`, `freemarker.`,
+  `OgnlException`, `SmartyCompilerException`) in the body/headers — fingerprints AND confirms in one shot.
+- **Response-length / content delta:** a stack trace or truncated render shifts `Content-Length` even behind a
+  generic 500 page — diff lengths across E/C/control.
+- **Out-of-channel landing:** when the sink renders into email/PDF/report/log/filename, read the ARTIFACT, not
+  the HTTP response (receive the generated mail, fetch the rendered doc) — the evaluated value lives there.
+- **Timing:** a gated heavy expression (or an approved benign `sleep`) turns a bit into a latency delta when no
+  error page leaks — baseline N clean requests first; a clean >4s delta is the proof.
+
+## Discipline + routing (unchanged from the reflected ladder)
+- **Benign-first:** the error/condition differential is the benign proof of EVALUATION — no data dump, no exec.
+  Prove the conditional oracle on a known-true/known-false pair before touching any real value.
+- **Engine-identify-then-confirm:** use the error class (above) + the `injection_payloads.md` fingerprint
+  decision matrix to pin the engine; the engine decides the escalation ladder. A `7777777`-class differential
+  proves the ENGINE, not the framework (a Django app can be wired to a Jinja2 backend).
+- **Escalation stays gated:** confirming blind EVALUATION is this ladder's job; any RCE proof is approval-gated
+  and benign (OOB callback / `sleep`), never a destructive command — same bar as the reflected path. DTL blind
+  evaluation is INFO-DISCLOSURE unless the `sys.modules` public-chain / custom re-render tag / 2nd-sink test in
+  `injection_payloads.md` holds.
+- **Feeder cross-ref:** candidate template sinks (incl. blind ones — email/report/log carriers) come from the
+  `injection-context` feeder (`injection_context.json`, `sink_type: template`). Record a blind confirmation as
+  `{sink, probe_pair, channel, engine}` in `probes.jsonl` so the finding shows an evaluated-vs-literal
+  differential, not a bare 500. Fingerprint + RCE gadgets per engine live in `injection_payloads.md`.

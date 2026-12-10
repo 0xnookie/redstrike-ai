@@ -377,6 +377,8 @@ File-import rows (CSV/XLSX) re-queried server-side · webhook/callback payloads 
 Confirm a candidate first (error/boolean/time/OOB canary), then extract read-only and minimal. Tooling:
 `sqlmap -r req.txt --batch --risk=1 --technique=BEUST --dbms=<DBMS>` — verify MANUALLY, never dump real PII.
 
+> **ORM filter-operator oracle (NOT raw SQL):** a user-controlled filter/sort/include/field param that leaks adjacent columns/rows via ORM lookup operators (`__startswith`/`__gt`/`related__field`, Prisma/Sequelize nested `where`, Rails `order(params)`) is a blind boolean/row oracle on the LEGITIMATE query surface — it lives in `api-context/refs/api_techniques.md` ("ORM relationship-traversal filter-leak"). Route there first; only if the operator value breaks OUT into raw SQL does it become a sqli-blind/sqli-inband finding here.
+
 ## Extended arsenal — per-DBMS quick-reference matrix   (read-only confirm first · OOB = benign canary · stacked/OOB-exfil approval-gated)
 
 One lookup once `@@version`/`v$version` names the engine. Time-delay syntax is in the matrix above — this

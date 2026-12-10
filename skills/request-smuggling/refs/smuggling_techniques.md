@@ -204,3 +204,95 @@ a prefix persisting beyond your own next request; shared/pooled back-end connect
 queues; or any sign another client could be affected. Approval-gated, rate-limited, single-connection,
 self-canary only. The finding is the desync primitive proven SAFELY — not any captured traffic or altered
 victim request.
+
+---
+## Discrepancy-first desync + modern triggers (extended)
+These are still DETECTION methodologies: confirm via a discrepancy/timing differential + a self-canary on
+YOUR OWN connection. Never capture another user's request; detonation/chaining stays approval-gated.
+
+### Discrepancy-first methodology (V-H / H-V) — stop leading with timing alone
+Classify a header by COMPARING the responses to three forms of the SAME request, changing only that header:
+| Form | What it sends |
+|---|---|
+| NORMAL | the header as a server should accept it (e.g. `Transfer-Encoding: chunked`) |
+| MALFORMED | an obfuscated variant (space-before-colon, tab, bad token — see the mutation library above) |
+| OMITTED | the header absent entirely |
+
+The signal is the DIFFERENCE between the three responses, NOT any single status code. If the front-end and
+back-end treat the header differently, the triple diverges:
+- **Visible-Hidden (V-H):** the FRONT-END sees/acts on a header the BACK-END does not (front processes it,
+  back ignores it). The MALFORMED form that the front still honors but the back drops exposes the split.
+- **Hidden-Visible (H-V):** the reverse — the BACK-END acts on a header the front-end ignored. The OMITTED
+  vs MALFORMED pair isolates which side is blind.
+Run the triple per candidate header; a response-set that splits (one form differs from the other two in
+status/length/timing) marks a parser disagreement to confirm with a self-canary. This finds desyncs that a
+pure timing sweep misses (the discrepancy is in the BODY/length, not latency).
+
+### Expect / 100-continue desync
+An `Expect: 100-continue` makes a server emit an interim `100 Continue` BEFORE the final response — a SECOND
+header block on the connection. If front-end and back-end disagree on whether/when to emit or forward it, the
+extra block desyncs the stream. Probe ~4 variants (benign, self-canary only):
+```
+Expect: 100-continue
+Expect:\t100-continue            # tab after colon (malformed, one side still honors)
+Expect: 100-continue, 100-continue   # duplicated token
+Expect:                          # empty value
+```
+A server that emits an unexpected interim block (or one side swallows it) is the tell. Technique example in
+the wild: Akamai CVE-2025-32094 (interim-response handling → desync); cite the CVE id only, don't weaponize.
+
+### Early-response / deadlock-breaker gadget (unlocks 0.CL)
+0.CL (front-end ignores Content-Length) was long thought unexploitable: the back-end waits for a body the
+front-end won't send → deadlock. An endpoint that ANSWERS BEFORE READING THE BODY breaks the deadlock and
+unlocks 0.CL. Probe these early-response gadgets on the target:
+```
+GET /con                         # IIS reserved device name (answers early)
+OPTIONS *                        # asterisk-form OPTIONS, often answered without body read
+GET /<any 301/302 redirect path> # a redirect that responds before consuming the body
+GET /<static file / 405 method>  # some error/redirect handlers reply pre-body
+```
+If a candidate replies before the body is read, a following request can be framed against it → 0.CL confirmed
+by a self-canary on your own next request.
+
+### CL.0 and 0.CL (modern framing) + double-desync chain
+- **CL.0** — FRONT-END ignores `Content-Length`, back-end honors it: the body is read as the START of the
+  next request on that connection (covered above as the back-end-drops-body case; here framed as front-ignores).
+- **0.CL** — BACK-END ignores `Content-Length` (unlocked by an early-response gadget above).
+- **Double-desync chain:** a 0.CL primitive POISONS the connection and CONVERTS a following request into a
+  CL.0 — a prefix then lands ahead of a victim request. Catalogue the chain; confirm ONLY the first hop with a
+  self-canary on your own connection. The victim-landing step stays approval-gated and is NEVER run against
+  shared traffic.
+
+### 2026 triggers to probe (benign detection only)
+| Trigger | Idea (self-canary / timing only) |
+|---|---|
+| `Transfer-Encoding: gzip` on HTTP/1.0 | TE other than chunked on 1.0 → one side drops it → CL.0-style framing |
+| `Content-Type: multipart/byteranges` | used as a STANDALONE desync trigger (parser reframes the body) |
+| dual/duplicate `Content-Length` | two CL values disagree (see CL.CL) — probe as a modern re-check |
+| `Early-Data: 1` | 0-RTT/early-data handling differs front vs back → framing split |
+| `Upgrade: websocket` | a rejected/partial upgrade can leave the connection mis-framed |
+| `Max-Forwards: 0` on DELETE | proxy-hop short-circuit → front and back answer different requests |
+
+### Dangling-byte technique (cleaner, safer detection)
+Send a partial smuggled request that is missing EXACTLY ONE byte so the back-end keeps WAITING for it. This
+removes the stacked-response RACE and the need for victim timing: the connection simply holds open (or your
+own next request completes the frame), so detection is a clean, self-scoped state observation rather than a
+timing gamble. Supply the final byte on YOUR OWN follow-up to confirm; never leave a dangling frame on a
+shared/pooled connection.
+
+### Shared-parser confusion
+Some servers share request/response parsing code and apply RESPONSE-side rules to a REQUEST (e.g. response
+header folding, status-line tolerance, chunk rules meant for response bodies). Probe by feeding request bytes
+that are only valid under response-parsing rules and watching for a framing differential.
+
+### Protocol-ruler detection
+Use a back-end header-LENGTH LIMIT as a "ruler": send a header padded to just under, then just over, the
+back-end's limit and watch where it trips. If the trip point MOVES, the front-end transformed the bytes
+(added/stripped/rewrote) between the two hops — measuring the transformation without any desync payload.
+Shipped in `Param Miner`-class tooling.
+
+### Benign confirmation
+Confirm every variant above via the discrepancy triple (NORMAL/MALFORMED/OMITTED) and/or a timing differential
+PLUS a self-canary that affects ONLY your next request on the SAME connection. Never capture or alter another
+user's request. Detonation and any victim-landing chain (double-desync, cache poison, request tunnelling)
+stays approval-gated. Record `{class, technique, timing_delta_ms, confirmed, method}` per `desync_tests.jsonl`.
