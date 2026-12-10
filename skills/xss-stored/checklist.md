@@ -15,6 +15,7 @@
   - [ ] tracer/validation marker stays in the approved NON-executing set (inert tags + raw metacharacters) — NO `<script>`/event-handler/`javascript:` without a separate execution-proof approval on a non-public surface (refs/stored_payloads.md)
 - [ ] If the active write path is GATED (captcha/moderation/invite/expired session): passive-at-scale store-side scan of the EXISTING persisted corpus (read-only, zero writes) to observe storage/sanitizer treatment and confirm-or-refute (refs/stored_payloads.md)
 - [ ] Confirm which surface/viewer each tracer renders on
+- [ ] At any EXPORT/report sink (CSV/XLSX/report download), also test formula/CSV injection (CWE-1236) — a leading `=`/`+`/`-`/`@` evaluated on the victim's spreadsheet open; benign proof `=1+1`→`2`; this is a DISTINCT class from XSS — emit via `reporting`, not as an xss finding (refs/csv_formula_injection.md)
 - [ ] Classify context at the RENDER surface
   - [ ] output encoder / sanitizer canary recorded
 

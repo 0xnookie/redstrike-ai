@@ -11,6 +11,7 @@
 - [ ] Traffic intercepted; cert-pinning bypass attempted where present
 - [ ] Exported-component / deeplink invocation tested (benign effect)
 - [ ] WebView (JS bridge / file access) + root/jailbreak-detection bypass + backup/clipboard leakage checked
+- [ ] (Android) Task-hijacking (taskAffinity/StrandHogg), Fragment injection (`:android:show_fragment` / `PreferenceActivity`), and tapjacking/overlay (`filterTouchesWhenObscured`) checked — UI-task trust abuse, distinct from direct IPC (refs/mobile_attacks.md)
 - [ ] One issue confirmed benignly (read a marker secret / view traffic / invoke a component)
 - [ ] CVSS rated (mapped to OWASP MASVS)
 

@@ -10,6 +10,7 @@
 - [ ] Traversed to a benign marker outside base dir (encodings/bypasses)
 - [ ] Marker's real content confirmed returned
 - [ ] (Include) LFI wrappers / log-poison → benign OOB RCE — if approved
+- [ ] Rogue-DB-server file read considered: if the app connects to an attacker-influenceable DB host, a malicious MySQL server can use `LOAD DATA LOCAL INFILE` to read a file off the app server (no SQLi, no `../`); benign marker first — see file-context/refs/file_payloads.md
 - [ ] CVSS rated
 
 ## Emit
