@@ -515,6 +515,50 @@ RETEST_SAMPLE = (
 )
 
 
+class FenceBreakout(unittest.TestCase):
+    """A captured body containing a ``` line must NOT break out of its evidence panel and spill into
+    live Markdown (which would corrupt the client PDF's headings/tables/ToC)."""
+
+    def test_fenced_block_lengthens_fence_past_inner_backticks(self):
+        # content with a 3-backtick run → the wrapper opens with >= 4 backticks
+        body = "line1\n```\nnested fence line\n```\nline2"
+        out = rr.fenced_block(body, info="Captured response")
+        first = out.splitlines()[0]
+        self.assertTrue(first.startswith("````"), first)          # >=4 backticks
+        self.assertIn("Captured response", first)                 # info string on the fence line
+        self.assertIn("nested fence line", out)                   # inner content preserved
+
+    def test_fenced_block_plain_content_uses_three(self):
+        out = rr.fenced_block("just text\nno backticks", info="log")
+        self.assertEqual(out.splitlines()[0], "```log")
+
+    def test_parser_keeps_inner_backticks_inside_longer_fence(self):
+        # a 4-backtick fence must swallow an inner ``` line instead of closing on it
+        md = ("## Evidence\n\n"
+              "````text\n"
+              "HTTP/1.1 200 OK\n"
+              "```\n"                       # an inner triple-backtick line in the captured body
+              "still inside the panel\n"
+              "````\n\n"
+              "## Next Section\nbody\n")
+        model = rr.parse_markdown_report(md)
+        ev = next(s for s in model.sections if s.title == "Evidence")
+        code = next(b for b in ev.blocks if b.kind == "code")
+        joined = "\n".join(code.lines)
+        self.assertIn("```", joined)                              # inner fence stayed as content
+        self.assertIn("still inside the panel", joined)
+        # and the following section is still parsed as its own section (no spill / corruption)
+        self.assertTrue(any(s.title == "Next Section" for s in model.sections))
+
+    def test_parser_three_backtick_fence_still_closes_normally(self):
+        md = "## S\n\n```python\nprint(1)\n```\n\nafter\n"
+        model = rr.parse_markdown_report(md)
+        s = next(sec for sec in model.sections if sec.title == "S")
+        code = next(b for b in s.blocks if b.kind == "code")
+        self.assertEqual(code.lang, "python")
+        self.assertEqual([ln.strip() for ln in code.lines], ["print(1)"])
+
+
 class DocSpecRegistry(unittest.TestCase):
     def test_registry_shape(self):
         self.assertEqual(set(rr.DOC_SPECS), {"report", "roe", "attestation", "retest"})

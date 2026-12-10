@@ -1396,6 +1396,62 @@ def cmd_proxy(args, repo: Path) -> int:
     return 0
 
 
+# --- offline scanner-output import (self-contained; surface + unverified leads) ---------------------
+def _load_scan_import(repo: Path):
+    """Load scripts/scan_import.py by path (a repo script, not part of the installed CLI package).
+    Returns the module, or None when the repo doesn't carry it."""
+    import importlib.util
+    p = repo / "scripts" / "scan_import.py"
+    if not p.is_file():
+        return None
+    scripts_dir = str(p.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)  # so its `from atomicio import atomic_write` resolves
+    spec = importlib.util.spec_from_file_location("redstrike_scan_import", p)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_scan(args, repo: Path) -> int:
+    """`scan import <file> --engagement <dir>` — ingest a STATIC offline scanner run (nmap -oX / nuclei
+    -jsonl / httpx -json / ffuf JSON) into the engagement's recon-import/. Discovered endpoints/hosts fold
+    into the coverage ledger as tracked SURFACE (so the hunt must account for them); nuclei matches become
+    UNVERIFIED leads the normal gated executor + reviewer re-confirm — never a finding. Only typed fields
+    are read; target-authored free text is kept inert; URLs are redacted through the SAME choke point as
+    the proxy-context export."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    src = Path(args.file)
+    if not src.is_file():
+        print(ui.err(f"scan file not found: {src}"))
+        return 2
+    sim = _load_scan_import(repo)
+    if sim is None:
+        print(ui.err(f"scan_import.py not found at {repo / 'scripts' / 'scan_import.py'}"))
+        return 2
+    if not args.no_banner:
+        ui.print_banner(f"scan import · {eng_dir.name}")
+    try:
+        res = sim.import_scan(str(src), eng_dir, engagement_id=eng_dir.name)
+    except ValueError as e:
+        print(ui.err(f"could not import scan: {e}"))
+        return 2
+    except OSError as e:
+        print(ui.err(f"could not read/write scan: {e}"))
+        return 1
+    print(ui.ok(f"imported {res['format'].upper()} scan · {res['endpoints']} endpoint(s), {res['hosts']} host(s), "
+                f"{res['leads_added']} new lead(s) (of {res['leads_total']})"))
+    print(ui.kv("scan_surface", str(Path(res['surface_path'])) + "  (redacted · source=scan-import)"))
+    print(ui.kv("scan_leads", str(Path(res['leads_path'])) + "  (UNVERIFIED — re-confirmed by the gated pipeline)"))
+    print(ui.info("discovered endpoints are now coverage-tracked surface — run/resume the engagement to hunt them; "
+                  "scanner matches are leads to CONFIRM, never auto-promoted to findings"))
+    return 0
+
+
 def _load_program_intel(repo: Path):
     """Load scripts/program_intel.py by path (it is not part of the installed CLI package). Returns
     the module, or None when the repo doesn't carry it."""
@@ -2396,6 +2452,16 @@ def build_parser() -> argparse.ArgumentParser:
     px.add_argument("--engagement", required=True, metavar="ENG",
                     help="engagement id or path to merge the capture into")
 
+    scn = sub.add_parser(
+        "scan",
+        help="import a STATIC offline scanner run (nmap -oX / nuclei -jsonl / httpx -json / ffuf JSON) into "
+             "recon-import/ as redacted, coverage-tracked surface + UNVERIFIED leads")
+    scn.add_argument("action", choices=["import"],
+                     help="import: ingest an nmap/nuclei/httpx/ffuf output file (format autodetected)")
+    scn.add_argument("file", help="path to the scanner output file (format autodetected)")
+    scn.add_argument("--engagement", required=True, metavar="ENG",
+                     help="engagement id or path to merge the scan into")
+
     # steer (T1.4) — SELF-CONTAINED block; handler cmd_steer + the dispatch entry below.
     st = sub.add_parser(
         "steer",
@@ -2505,6 +2571,7 @@ _DISPATCH = {
     "accounts": cmd_accounts,
     "session": cmd_session,
     "proxy": cmd_proxy,
+    "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
     "steer": cmd_steer,

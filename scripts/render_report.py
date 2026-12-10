@@ -716,6 +716,34 @@ _FINDING_TITLE_RE = re.compile(
     r"^\[(critical|high|medium|low|info)\]\s*(.+?)\s*(?:\((RS-\d{4}-\d{3,})\))?\s*$", re.IGNORECASE)
 _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
+# A CommonMark fence opener: a run of >=3 backticks + an optional info string. The parser tracks the
+# run LENGTH so an opening ```` (4) is closed only by >=4 backticks — a captured response/PoC body
+# containing a ``` line can't close the panel early and spill into live Markdown.
+_FENCE_OPEN_RE = re.compile(r"^(`{3,})(.*)$")
+
+
+def _fence_closes(line: str, fence_len: int) -> bool:
+    """A CommonMark closing fence for an opener of `fence_len` backticks: a line that is a run of
+    >= fence_len backticks and nothing else (surrounding whitespace ignored)."""
+    s = line.strip()
+    return bool(s) and set(s) == {"`"} and len(s) >= fence_len
+
+
+def fenced_block(content: str, info: str = "") -> str:
+    """Wrap `content` in a BREAKOUT-SAFE Markdown code fence. The fence is a run of backticks one
+    longer than the longest backtick run anywhere in the content (min 3), so an embedded ``` (or any
+    backtick run — a captured request/response, tool output, PoC) can never close the block early and
+    turn the rest of the document into live Markdown (corrupted headings/tables/ToC in the client PDF).
+    Pairs with the variable-length fence parser above. Producer-side helper for any assembler that
+    embeds captured evidence into a report."""
+    content = "" if content is None else str(content)
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", content)), default=0)
+    fence = "`" * max(3, longest + 1)
+    info = (info or "").strip()
+    head = f"{fence}{info}" if info else fence
+    body = content if (content == "" or content.endswith("\n")) else content + "\n"
+    return f"{head}\n{body}{fence}\n"
+
 
 def _slugify(text: str, used: set) -> str:
     base = re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-") or "section"
@@ -747,12 +775,16 @@ def _parse_blocks(lines: list) -> list:
         if not stripped:
             i += 1
             continue
-        # fenced code
-        if stripped.startswith("```"):
-            lang = stripped[3:].strip()
+        # fenced code — CommonMark variable-length fence: an opening run of N>=3 backticks is closed
+        # ONLY by a line of >=N backticks, so a captured body containing a ``` line stays INSIDE the
+        # panel instead of closing it early and spilling into live Markdown (see fenced_block()).
+        m_fence = _FENCE_OPEN_RE.match(stripped)
+        if m_fence:
+            fence_len = len(m_fence.group(1))
+            lang = m_fence.group(2).strip()
             body = []
             i += 1
-            while i < n and not lines[i].strip().startswith("```"):
+            while i < n and not _fence_closes(lines[i], fence_len):
                 body.append(lines[i])
                 i += 1
             i += 1  # consume closing fence (or EOF)

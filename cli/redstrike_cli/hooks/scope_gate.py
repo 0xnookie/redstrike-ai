@@ -299,6 +299,45 @@ def _narrow_allows(head: str, cmd: str, globs) -> bool:
     return False
 
 
+# --- intrinsic hard-risk floor (gate-side, DECISION-bearing) -----------------
+# A BROAD pre-allow (e.g. `--allow 'Bash(*)'`) must not wave an intrinsically-DESTRUCTIVE or
+# shell-spawning command straight through to execution unattended. These shapes are the
+# "defer-to-operator even under a broad allow" class — a NARROW operator-named allow
+# (`Bash(dropdb *)`) still overrides (the documented escape hatch). This is self-contained
+# (stdlib only, no cross-module import — approvals.py imports THIS hook, so importing it back
+# would be circular). It mirrors the SHAPES of the display-only `annotate_risk` in approvals.py
+# but, unlike that warning-only tagger, this one DECIDES (defer). Floor only lifts an auto-PASS
+# to a defer — it never relaxes a deny and never blocks a narrow operator allow.
+_RISK_DESTRUCTIVE_RE = re.compile(
+    r"(?i)\brm\s+-[a-z]*[rf][a-z]*\b|\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b|\bTRUNCATE\b"
+    r"|\bDELETE\s+FROM\b|\bshutdown\b|\breboot\b|\bmkfs\b|\bdd\s+if=|>\s*/dev/sd"
+    r"|\b:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
+_RISK_PIPE_TO_SHELL_RE = re.compile(
+    r"\|\s*(?:sudo\s+)?(?:\S*/)?(?:ba|z|k|da)?sh\b"
+    r"|\|\s*(?:sudo\s+)?(?:python[0-9.]*|perl|ruby|node)\b")
+_RISK_REVSHELL_RE = re.compile(
+    r"(?i)/dev/tcp/|\bnc\b[^|;&\n]*\s-[a-z]*e\b|\bncat\b[^|;&\n]*\s-[a-z]*e\b"
+    r"|\bbash\b\s+-[a-z]*i\b[^|;&\n]*>&|\bsocat\b[^|;&\n]*exec")
+
+
+def hard_risk_tags(cmd: str) -> list:
+    """Intrinsic hard-risk SHAPES in a shell command that must DEFER even under a broad allow.
+    PURE/stdlib. Returns an order-stable tag list (e.g. ``["destructive-verb"]``); empty = nothing
+    stood out. DECISION-bearing (the caller defers on a non-empty result unless a narrow allow names
+    the command) — distinct from approvals.annotate_risk, which is display-only."""
+    s = cmd if isinstance(cmd, str) else ("" if cmd is None else str(cmd))
+    if not s:
+        return []
+    tags = []
+    if _RISK_DESTRUCTIVE_RE.search(s):
+        tags.append("destructive-verb")
+    if _RISK_PIPE_TO_SHELL_RE.search(s):
+        tags.append("pipe-to-shell")
+    if _RISK_REVSHELL_RE.search(s):
+        tags.append("reverse-shell")
+    return tags
+
+
 # --- host / scope matching --------------------------------------------------
 def normalize_host(h: str) -> str:
     h = h.strip().lower().rstrip(".")
@@ -608,6 +647,16 @@ def evaluate(
                     f"active-exploit step '{head}' needs operator approval: {cmd.strip()[:90]}", fp
                 )
             if _bash_allowed(cmd, bash_allow):
+                # HARD-RISK FLOOR: a broad `Bash(*)`-style allow must NOT wave an intrinsically
+                # destructive / shell-spawning command (rm -rf, DROP TABLE, curl|sh, reverse shell)
+                # straight to unattended execution. Defer it to the operator unless a NARROW
+                # operator-named allow explicitly covers it (the escape hatch). Lets the operator
+                # safely widen the auto-allow envelope without the broad allow becoming a blank cheque.
+                risk = hard_risk_tags(cmd)
+                if risk and not _narrow_allows(head, cmd, bash_allow):
+                    return _defer(
+                        f"intrinsically-destructive shell step ({', '.join(risk)}) needs operator "
+                        f"approval even under a broad allow: {cmd.strip()[:90]}", fp)
                 return _pass()  # operator pre-allowed this pattern via --allow
             return _defer(f"shell command needs operator approval: {cmd.strip()[:90]}", fp)
         return _pass()

@@ -589,6 +589,25 @@ def load_recon_surfaces(eng: Path) -> list:
         if "json" in mime or "graphql" in mime or method in ("POST", "PUT", "PATCH", "DELETE"):
             add("api-operation", f"{method} {endpoint}".strip(), "proxy-context")
 
+    # --- scan-import: deterministic offline-scanner ingest (recon-import/scan_surface.json) ---
+    # nmap/httpx/ffuf/nuclei sweeps folded in by scan_import.py. These are discovered endpoints/hosts a
+    # large offline run surfaced that the crawler may never reach — tracked here as surface so the coverage
+    # /recall gate must account for them (SURFACE only; the scanner's unverified match LEADS live in
+    # recon-import/scan_leads.jsonl and are re-confirmed by the normal gated executor + reviewer, never
+    # folded as a finding). Endpoint-value strings are already redacted by the importer.
+    si = _read_json(eng / "recon-import" / "scan_surface.json") or {}
+    for ep in si.get("endpoints", []) or []:
+        val = ep.get("url") if isinstance(ep, dict) else ep
+        if not val:
+            continue
+        path, qparams = _path_and_params(str(val))
+        endpoint = path or str(val)
+        add("endpoint", endpoint, "scan-import")
+        for pn in qparams:
+            add("param", _attr_param(pn, endpoint), "scan-import")
+    for h in si.get("hosts", []) or []:
+        add("endpoint", h.get("url") if isinstance(h, dict) else h, "scan-import")
+
     return items
 
 
