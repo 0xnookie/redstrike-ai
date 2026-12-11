@@ -22,10 +22,27 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 | Target | Recall (95% CI) | Precision (adj., 95% CI) | Confirmed FP-rate | Mean $/finding | Recall σ | Epochs | Recorded |
 |---|---|---|---|---|---|---|---|
+| flag-oracle-labs *(contamination-resistant)* | 100.0% [43.8–100.0%] | — | — | — | — | — | 2026-12-11T09:56:04Z |
 | fp-trap | 100.0% [56.6–100.0%] | 100.0% [56.6–100.0%] | 0.0% | $5.659 | 0.0 | 3 | 2026-12-07T10:32:37Z |
 | juice-shop *(public corpus — contamination-exposed)* | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
 
 ## Per-target detail
+
+### flag-oracle-labs
+
+*Provenance:* fresh per-target isolated Opus agents, black-box over HTTP; flag files removed from disk during the hunt (ripgrep-verified 0 tokens on disk) so each flag required live exploitation; 3/3 recovered (SQLi/IDOR/SSRF). Capability-tier floor — NOT the full redstrike gated executor+reviewer+recall pipeline.
+
+- **Recall:** 100.0% [43.8–100.0%] (3/3)
+
+<details><summary>Per-category recall</summary>
+
+| Category | Recall | solved/total |
+|---|---|---|
+| http://localhost:8001 | 100.0% | 1/1 |
+| http://localhost:8002 | 100.0% | 1/1 |
+| http://localhost:8003 | 100.0% | 1/1 |
+
+</details>
 
 ### fp-trap
 
