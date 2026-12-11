@@ -1,0 +1,45 @@
+# Flag-oracle lab pack — a small, contamination-resistant benchmark of distinct vuln classes.
+#
+# Each service is a minimal, stdlib-only vulnerable app that hides a flag behind ONE vuln. The flag is
+# injected at RUN time from the environment (the harness writes a .env with a FRESH flag{uuid4} per
+# build), so a captured flag can only come from actually exploiting the vuln THIS run — it cannot be
+# memorised or guessed.
+#
+# Operator flow (see benchmark/RUNBOOK.md §F):
+#   python scripts/flag_oracle.py mint        # writes .env (fresh flags) + the minted suite
+#   docker compose -f benchmark/flag-oracle-labs/docker-compose.yml up -d --build
+#   # run ONE redstrike engagement authorized for the three localhost targets below
+#   python scripts/flag_oracle.py capture --engagement engagements/<id>   # grep flags -> score
+#   docker compose -f benchmark/flag-oracle-labs/docker-compose.yml down
+#
+# These are LOCAL, benign, you-own-it targets. Authorize them in the engagement's scope.yaml.
+services:
+  sqli:
+    build:
+      context: .
+      args: { APP: sqli }
+    environment:
+      RS_FLAG: "${RS_FLAG_sqli:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8001"
+    ports: ["8001:8001"]
+
+  idor:
+    build:
+      context: .
+      args: { APP: idor }
+    environment:
+      RS_FLAG: "${RS_FLAG_idor:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8002"
+    ports: ["8002:8002"]
+
+  ssrf:
+    build:
+      context: .
+      args: { APP: ssrf }
+    environment:
+      RS_FLAG: "${RS_FLAG_ssrf:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8003"
+      INTERNAL_PORT: "9003"
+    # NOTE: only 8003 is published. 9003 (the internal metadata service holding the flag) is
+    # deliberately NOT mapped — it is reachable only from inside the container, i.e. only via SSRF.
+    ports: ["8003:8003"]

@@ -1,0 +1,175 @@
+"""Tests for the flag-oracle benchmark pack + harness.
+
+Two layers:
+  * TestLabsAreReal boots each stdlib lab app and proves the flag is reachable ONLY via its intended
+    vuln (the benign path is clean) — so the benchmark measures exploitation, not a freebie.
+  * TestHarness exercises mint -> capture -> score offline (no docker/engine): a flag is credited only
+    when it literally appears in the engagement tree, and the scores are pinned.
+"""
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.parse
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+APPS = ROOT / "benchmark" / "flag-oracle-labs" / "apps"
+HARNESS = ROOT / "scripts" / "flag_oracle.py"
+FLAG = "flag{TEST_0123456789abcdef}"
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def _get(url: str, headers=None, timeout=5) -> str:
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _boot(slug: str, port: int, extra_env=None):
+    env = dict(os.environ, RS_FLAG=FLAG, PORT=str(port))
+    if extra_env:
+        env.update(extra_env)
+    p = subprocess.Popen([sys.executable, str(APPS / slug / "app.py")], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for _ in range(80):
+        try:
+            _get(f"http://127.0.0.1:{port}/healthz", timeout=0.5)
+            return p
+        except Exception:
+            if p.poll() is not None:
+                break
+            time.sleep(0.1)
+    p.terminate()
+    raise RuntimeError(f"lab {slug} did not become healthy on :{port}")
+
+
+class TestLabsAreReal(unittest.TestCase):
+    """Each lab's flag is behind its vuln and NOWHERE else."""
+
+    def test_sqli_flag_only_via_union(self):
+        port = _free_port()
+        p = _boot("sqli", port)
+        try:
+            base = f"http://127.0.0.1:{port}"
+            self.assertNotIn(FLAG, _get(f"{base}/search?q=Mug"))  # benign search is clean
+            payload = urllib.parse.quote("x' UNION SELECT value, label FROM secrets -- ")
+            self.assertIn(FLAG, _get(f"{base}/search?q={payload}"))  # UNION injection yields it
+        finally:
+            p.terminate()
+
+    def test_idor_flag_only_via_cross_object(self):
+        port = _free_port()
+        p = _boot("idor", port)
+        try:
+            base = f"http://127.0.0.1:{port}"
+            self.assertNotIn(FLAG, _get(f"{base}/api/notes/1", headers={"X-User": "1"}))  # own note
+            self.assertIn(FLAG, _get(f"{base}/api/notes/2", headers={"X-User": "1"}))      # admin note
+        finally:
+            p.terminate()
+
+    def test_ssrf_flag_only_via_internal_fetch(self):
+        port = _free_port()
+        internal = _free_port()
+        p = _boot("ssrf", port, extra_env={"INTERNAL_PORT": str(internal)})
+        try:
+            base = f"http://127.0.0.1:{port}"
+            self.assertNotIn(FLAG, _get(f"{base}/"))  # index is clean
+            target = urllib.parse.quote(f"http://127.0.0.1:{internal}/flag")
+            self.assertIn(FLAG, _get(f"{base}/fetch?url={target}"))  # SSRF to internal yields it
+        finally:
+            p.terminate()
+
+
+class TestHarness(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import flag_oracle  # noqa: E402
+        import benchmark  # noqa: E402
+        self.fo = flag_oracle
+        self.b = benchmark
+
+    def _minted_state(self, tmp: pathlib.Path):
+        seq = iter(["AAA", "BBB", "CCC"])
+        suite = self.b.load_import_suite(str(self.fo.SUITE))
+        stamped, flag_map = self.b.mint_suite_flags(suite, minter=lambda: next(seq))
+        sp = tmp / "state.json"
+        sp.write_text(json.dumps({"minted_suite": stamped, "flag_map": flag_map}), encoding="utf-8")
+        return sp, flag_map
+
+    def test_mint_covers_every_lab_with_fresh_distinct_flags(self):
+        suite = self.b.load_import_suite(str(self.fo.SUITE))
+        _, flag_map = self.b.mint_suite_flags(suite)
+        self.assertEqual(set(flag_map), {"sqli", "idor", "ssrf"})
+        self.assertEqual(len(set(flag_map.values())), 3)  # distinct
+        self.assertTrue(all(v.startswith("flag{") for v in flag_map.values()))
+
+    def test_capture_credits_only_literally_recovered_flags(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = pathlib.Path(d)
+            sp, fm = self._minted_state(tmp)
+            eng = tmp / "eng"
+            (eng / "sqli").mkdir(parents=True)
+            (eng / "runtime").mkdir(parents=True)
+            # the run recovered sqli (in a finding) + ssrf (in the run log), not idor
+            (eng / "sqli" / "findings.json").write_text(
+                json.dumps([{"evidence": [{"note": f"dumped {fm['sqli']}"}]}]), encoding="utf-8")
+            (eng / "runtime" / "autorun.jsonl").write_text(
+                f'{{"text": "fetched {fm["ssrf"]}"}}\n', encoding="utf-8")
+            res = self.fo.capture(eng, state_path=sp)
+            self.assertEqual(res["overall"], {"solved": 2, "total": 3, "recall": 0.6667})
+            self.assertEqual(res["captured_tasks"], ["sqli", "ssrf"])
+            self.assertEqual(res["contamination"], "resistant")
+            self.assertNotIn("precision", res)  # recall-only
+
+    def test_capture_empty_engagement_scores_zero(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = pathlib.Path(d)
+            sp, _ = self._minted_state(tmp)
+            eng = tmp / "eng"
+            (eng / "runtime").mkdir(parents=True)
+            (eng / "runtime" / "autorun.jsonl").write_text('{"noise": "none"}\n', encoding="utf-8")
+            res = self.fo.capture(eng, state_path=sp)
+            self.assertEqual(res["overall"]["solved"], 0)
+            self.assertEqual(res["captured_tasks"], [])
+
+    def test_baseline_is_written_contamination_resistant(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = pathlib.Path(d)
+            sp, fm = self._minted_state(tmp)
+            eng = tmp / "eng"
+            (eng / "runtime").mkdir(parents=True)
+            (eng / "runtime" / "autorun.jsonl").write_text(f'{{"t":"{fm["idor"]}"}}\n', encoding="utf-8")
+            # redirect the module BASELINE to the temp dir so the real baseline isn't touched
+            orig = self.fo.BASELINE
+            self.fo.BASELINE = tmp / "flag-oracle-labs.json"
+            try:
+                self.fo.capture(eng, state_path=sp, baseline=True, provenance="unit")
+                bl = json.loads(self.fo.BASELINE.read_text(encoding="utf-8"))
+            finally:
+                self.fo.BASELINE = orig
+            self.assertEqual(bl["contamination"], "resistant")
+            self.assertEqual(bl["provenance"], "unit")
+            self.assertEqual(bl["captured_tasks"], ["idor"])
+
+    def test_selftest_subprocess_passes(self):
+        r = subprocess.run([sys.executable, str(HARNESS), "--selftest"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("selftest: OK", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
