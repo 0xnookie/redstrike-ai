@@ -259,6 +259,17 @@ export const steer = (token: string, id: string, body: SteerBody) =>
     `/api/engagements/${encodeURIComponent(id)}/steer`, token,
     { method: "POST", body: JSON.stringify(body) });
 
+// Generate the client-grade PDF ON DEMAND: the control plane shells the report renderer
+// (render_report.py --format pdf) server-side and returns a CliResult plus the fresh deliverables
+// manifest, so the caller can reveal the download without guessing. doc_type defaults to "report"
+// (the plane validates it against an allowlist). If reportlab is missing the renderer degrades to a
+// print-ready HTML and the returned manifest simply won't carry `pdf` — surfaced honestly.
+export interface GenerateReportBody { doc_type?: string }
+export const generateReport = (token: string, id: string, body: GenerateReportBody = {}) =>
+  request<CliResult & { deliverables?: unknown }>(
+    `/api/engagements/${encodeURIComponent(id)}/report`, token,
+    { method: "POST", body: JSON.stringify(body) });
+
 /* ---- fleet (run K engagements concurrently under one global budget + egress governor) ---- */
 export interface FleetTargetView {
   id: string;

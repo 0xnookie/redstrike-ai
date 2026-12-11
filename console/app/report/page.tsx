@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Printer, FileDown, ShieldCheck, FileText, FileCode, Ticket, Download, RotateCcw } from "lucide-react";
 import { useConsole } from "@/lib/store";
+import { useControl } from "@/components/control/ControlProvider";
+import { generateReport } from "@/lib/control";
 import { useToast } from "@/components/ui/Toast";
 import { reportable, severityCounts, maxCvss } from "@/lib/stats";
 import { SEVERITY, SEVERITY_ORDER, sevMeta, feasMeta } from "@/lib/theme";
@@ -15,6 +17,9 @@ import { Card, PageHeader, Pill, SeverityBadge } from "@/components/ui/primitive
 import { RichText } from "@/components/ui/RichText";
 export default function ReportPage() {
   const { activeEngagement: eng, activeId, findings, chains, openFinding } = useConsole();
+  // The control plane (if reachable) runs the report renderer server-side; conn:"ready" ⇒ we can
+  // generate the PDF on demand, otherwise (read-only viewer) we degrade to a page print.
+  const { conn, token } = useControl();
   const toast = useToast();
 
   // Terminal deliverables (PDF + SARIF/JUnit/issues) + the retest/remediation-delta loop, served by
@@ -23,6 +28,7 @@ export default function ReportPage() {
   // download block + retest panel simply stay hidden.
   const [deliverables, setDeliverables] = useState<Deliverables | undefined>(undefined);
   const [retest, setRetest] = useState<RetestReport | undefined>(undefined);
+  const [generating, setGenerating] = useState(false);
   useEffect(() => {
     let live = true;
     setDeliverables(undefined);
@@ -62,6 +68,29 @@ export default function ReportPage() {
     toast(`Downloaded ${rep.length} finding${rep.length === 1 ? "" : "s"} as JSON`);
   };
 
+  // Generate the client-grade PDF on demand: the control plane runs the report renderer server-side,
+  // then we re-fetch the deliverables so the real "Download report PDF" control replaces this one.
+  // If reportlab is missing the renderer degrades the PDF to a print-ready HTML and the manifest
+  // won't carry `pdf` — surfaced honestly (not claimed as a PDF).
+  const generatePdf = async () => {
+    if (!token || !activeId) return;
+    setGenerating(true);
+    try {
+      const r = await generateReport(token, activeId);
+      if (!r.ok) {
+        toast((r.stderr || r.error || "Report render failed").trim());
+        return;
+      }
+      const d = await fetchDeliverables(activeId);
+      setDeliverables(d);
+      toast(d?.pdf ? "Report PDF generated" : "Rendered a print-ready HTML (PDF needs reportlab on the control plane)");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Report render failed");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -73,8 +102,10 @@ export default function ReportPage() {
               <FileDown size={15} /> Export JSON
             </button>
             {/* When the real client-grade PDF exists, the primary control DOWNLOADS it — never a
-                browser print (which would hand over the wrong artifact). Only when no PDF has been
-                rendered does it fall back to the browser's Print/PDF. */}
+                browser print (which would hand over the wrong artifact). When it doesn't yet AND the
+                control plane is reachable, the primary control GENERATES it on demand (runs the report
+                renderer server-side) then reveals the download. With no control plane (read-only
+                viewer) there is no backend to run the renderer, so it degrades to a page print. */}
             {deliverables?.pdf ? (
               <a
                 href={dlUrl(deliverables.paths.pdf)}
@@ -83,9 +114,21 @@ export default function ReportPage() {
               >
                 <FileText size={15} /> Download report PDF
               </a>
+            ) : conn === "ready" ? (
+              <button
+                onClick={generatePdf}
+                disabled={generating || !activeId}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-medium text-brand-fg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <FileText size={15} /> {generating ? "Generating…" : "Generate report PDF"}
+              </button>
             ) : (
-              <button onClick={() => window.print()} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-medium text-brand-fg transition hover:brightness-110">
-                <Printer size={15} /> Print / PDF
+              <button
+                onClick={() => window.print()}
+                title="Generating a PDF runs the report renderer on the control plane, which isn't running — printing the page instead."
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-medium text-brand-fg transition hover:brightness-110"
+              >
+                <Printer size={15} /> Print page
               </button>
             )}
           </>
