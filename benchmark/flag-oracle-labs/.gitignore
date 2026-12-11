@@ -1,0 +1,3 @@
+# The minted flags file is per-run scratch (fresh secrets each `flag_oracle.py mint`) — never commit it.
+# Everything else in this directory (the apps, Dockerfile, compose, README) IS committed source.
+.env

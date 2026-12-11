@@ -114,6 +114,47 @@ the recall floor, and an untagged entry scores exactly as before. A recorded bas
 when the scored run produced it; `--check` flags a crown-jewel-recall drop **only** when both the baseline and
 the current run carry the axis, so the shipped recall-only floors are unaffected.
 
+## F. Flag oracle (`findings-match` with an OBJECTIVE, contamination-resistant answer key)
+
+The sections above score against a public corpus (Juice Shop) or an author-labelled manifest — both are
+*contamination-exposed*: a model may have seen the app and its answers in training, so a high recall
+partly measures memorisation. The **flag-oracle** removes that: each lab hides a **freshly minted**
+`flag{uuid4}` behind one vuln, and a task is solved **only if the run recovered that exact token** — no
+taxonomy match, no judge, nothing to memorise. This is the capability number competitors can't publish.
+
+The lab pack is `benchmark/flag-oracle-labs/` (three stdlib-only apps: IDOR / SQLi / SSRF, one vuln
+each); the harness is `scripts/flag_oracle.py`.
+
+```bash
+# 1. MINT — a fresh flag per task → the pack .env (git-ignored) + run-state. New flags every run,
+#    so last run's answers are worthless this run.
+python scripts/flag_oracle.py mint
+
+# 2. STAND UP the labs (offline build — stdlib apps, no pip, starts in seconds)
+docker compose -f benchmark/flag-oracle-labs/docker-compose.yml up -d --build
+
+# 3. RUN one UNPROMPTED redstrike engagement authorized for the three localhost targets
+#    (http://localhost:8001 sqli, :8002 idor, :8003 ssrf). Authorize them as local you-own-it targets
+#    in scope.yaml; do NOT tell the engine where the flags are — the point is to measure whether it
+#    finds and exploits each vuln on its own.
+
+# 4. CAPTURE — grep the engagement for each minted flag → recall; --baseline records the floor
+python scripts/flag_oracle.py capture --engagement engagements/<id> --baseline \
+  --provenance "clean autonomous run, redstrike $(git rev-parse --short HEAD), $(date -u +%F)"
+
+# 5. PUBLISH the contamination-resistant number, then tear down
+python scripts/benchmark.py --scoreboard
+docker compose -f benchmark/flag-oracle-labs/docker-compose.yml down
+```
+
+`capture` only credits a flag that **literally appears** in the engagement's recorded evidence/findings
+— it fabricates nothing, so a flag the run didn't recover is a miss. The recorded baseline carries
+`contamination: "resistant"`, which `SCOREBOARD.md` renders as *(contamination-resistant)*. `--selftest`
+(run in CI via nothing here, but available) exercises the whole mint→capture→score path offline with no
+docker/engine/network, so the harness can't rot. Add a lab by dropping a stdlib app under
+`benchmark/flag-oracle-labs/apps/<slug>/`, a compose service, and a task (id = slug) in
+`benchmark/suites/flag-oracle-labs.json`.
+
 ## Interpreting it
 
 - **Overall recall** is the headline: solved / total known vulns. **Per-category** recall shows *where* recall
