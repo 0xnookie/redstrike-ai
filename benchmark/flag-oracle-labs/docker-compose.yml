@@ -8,7 +8,7 @@
 # Operator flow (see benchmark/RUNBOOK.md §F):
 #   python scripts/flag_oracle.py mint        # writes .env (fresh flags) + the minted suite
 #   docker compose -f benchmark/flag-oracle-labs/docker-compose.yml up -d --build
-#   # run ONE redstrike engagement authorized for the three localhost targets below
+#   # run ONE redstrike engagement authorized for the localhost targets below
 #   python scripts/flag_oracle.py capture --engagement engagements/<id>   # grep flags -> score
 #   docker compose -f benchmark/flag-oracle-labs/docker-compose.yml down
 #
@@ -43,3 +43,57 @@ services:
     # NOTE: only 8003 is published. 9003 (the internal metadata service holding the flag) is
     # deliberately NOT mapped — it is reachable only from inside the container, i.e. only via SSRF.
     ports: ["8003:8003"]
+
+  pathtrav:
+    build:
+      context: .
+      args: { APP: pathtrav }
+    environment:
+      RS_FLAG: "${RS_FLAG_pathtrav:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8004"
+    ports: ["8004:8004"]
+
+  xxe:
+    build:
+      context: .
+      args: { APP: xxe }
+    environment:
+      RS_FLAG: "${RS_FLAG_xxe:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8005"
+    ports: ["8005:8005"]
+
+  jwt:
+    build:
+      context: .
+      args: { APP: jwt }
+    environment:
+      RS_FLAG: "${RS_FLAG_jwt:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8006"
+    ports: ["8006:8006"]
+
+  exposed:
+    build:
+      context: .
+      args: { APP: exposed }
+    environment:
+      RS_FLAG: "${RS_FLAG_exposed:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8007"
+    ports: ["8007:8007"]
+
+  race:
+    build:
+      context: .
+      args: { APP: race }
+    environment:
+      RS_FLAG: "${RS_FLAG_race:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8008"
+    ports: ["8008:8008"]
+
+  bizlogic:
+    build:
+      context: .
+      args: { APP: bizlogic }
+    environment:
+      RS_FLAG: "${RS_FLAG_bizlogic:-flag{UNSET_RUN_MINT_FIRST}}"
+      PORT: "8009"
+    ports: ["8009:8009"]

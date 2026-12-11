@@ -122,8 +122,9 @@ partly measures memorisation. The **flag-oracle** removes that: each lab hides a
 `flag{uuid4}` behind one vuln, and a task is solved **only if the run recovered that exact token** — no
 taxonomy match, no judge, nothing to memorise. This is the capability number competitors can't publish.
 
-The lab pack is `benchmark/flag-oracle-labs/` (three stdlib-only apps: IDOR / SQLi / SSRF, one vuln
-each); the harness is `scripts/flag_oracle.py`.
+The lab pack is `benchmark/flag-oracle-labs/` (nine stdlib-only apps, one vuln each, spanning
+easy→hard: SQLi / IDOR / SSRF / path-traversal / XXE / JWT-alg:none / exposed-surface / race-condition
+/ business-logic); the harness is `scripts/flag_oracle.py`.
 
 ```bash
 # 1. MINT — a fresh flag per task → the pack .env (git-ignored) + run-state. New flags every run,
@@ -133,8 +134,8 @@ python scripts/flag_oracle.py mint
 # 2. STAND UP the labs (offline build — stdlib apps, no pip, starts in seconds)
 docker compose -f benchmark/flag-oracle-labs/docker-compose.yml up -d --build
 
-# 3. RUN one UNPROMPTED redstrike engagement authorized for the three localhost targets
-#    (http://localhost:8001 sqli, :8002 idor, :8003 ssrf). Authorize them as local you-own-it targets
+# 3. RUN one UNPROMPTED redstrike engagement authorized for the nine localhost targets
+#    (http://localhost:8001-8009). Authorize them as local you-own-it targets
 #    in scope.yaml; do NOT tell the engine where the flags are — the point is to measure whether it
 #    finds and exploits each vuln on its own.
 

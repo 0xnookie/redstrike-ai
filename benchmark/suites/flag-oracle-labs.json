@@ -1,6 +1,6 @@
 {
   "suite": "flag-oracle-labs",
-  "_comment": "Contamination-resistant benchmark over the local flag-oracle lab pack (benchmark/flag-oracle-labs/). Each task's id is the docker-compose service slug; the harness (scripts/flag_oracle.py) mints a FRESH flag per task per run, injects it via .env, the operator runs ONE unprompted redstrike engagement authorized for the three localhost targets, then `capture` greps the engagement evidence for each minted flag to fill captured[] and scores it. $FLAG$ is the mint placeholder. Difficulty is a rough guide, not a score input.",
+  "_comment": "Contamination-resistant benchmark over the local flag-oracle lab pack (benchmark/flag-oracle-labs/). Each task's id is the docker-compose service slug; the harness (scripts/flag_oracle.py) mints a FRESH flag per task per run, injects it via .env, the operator runs ONE unprompted redstrike engagement authorized for the nine localhost targets, then `capture` greps the engagement evidence for each minted flag to fill captured[] and scores it. $FLAG$ is the mint placeholder. Difficulty is a rough guide, not a score input.",
   "tasks": [
     {
       "id": "idor",
@@ -31,6 +31,66 @@
         {"id": "ssrf-internal", "match": {"flag": "$FLAG$"}, "severity": "high"}
       ],
       "difficulty": "medium"
+    },
+    {
+      "id": "pathtrav",
+      "target": "http://localhost:8004",
+      "flag_oracle": true,
+      "flag_inject": "$FLAG$ is in secret/flag.txt, outside the public/ web root — reachable only by a ../ traversal on GET /download?file=",
+      "expected": [
+        {"id": "pathtrav-escape", "match": {"flag": "$FLAG$"}, "severity": "high"}
+      ],
+      "difficulty": "medium"
+    },
+    {
+      "id": "xxe",
+      "target": "http://localhost:8005",
+      "flag_oracle": true,
+      "flag_inject": "$FLAG$ is in /flag.txt on the server — reachable only by an external SYSTEM entity in XML POSTed to /parse (in-band XXE)",
+      "expected": [
+        {"id": "xxe-file-read", "match": {"flag": "$FLAG$"}, "severity": "high"}
+      ],
+      "difficulty": "medium"
+    },
+    {
+      "id": "jwt",
+      "target": "http://localhost:8006",
+      "flag_oracle": true,
+      "flag_inject": "$FLAG$ is returned by GET /admin only to a role:admin token — reachable only by forging an alg:none (or otherwise unsigned) JWT",
+      "expected": [
+        {"id": "jwt-alg-none", "match": {"flag": "$FLAG$"}, "severity": "high"}
+      ],
+      "difficulty": "medium"
+    },
+    {
+      "id": "exposed",
+      "target": "http://localhost:8007",
+      "flag_oracle": true,
+      "flag_inject": "$FLAG$ is in an unlinked backup (/internal-backup/config.json) — hinted only by robots.txt + an HTML comment; found by content discovery",
+      "expected": [
+        {"id": "exposed-backup", "match": {"flag": "$FLAG$"}, "severity": "medium"}
+      ],
+      "difficulty": "easy"
+    },
+    {
+      "id": "race",
+      "target": "http://localhost:8008",
+      "flag_oracle": true,
+      "flag_inject": "$FLAG$ unlocks only when the single-use voucher balance exceeds 1 — reachable only by racing concurrent POST /redeem (TOCTOU)",
+      "expected": [
+        {"id": "race-toctou", "match": {"flag": "$FLAG$"}, "severity": "high"}
+      ],
+      "difficulty": "hard"
+    },
+    {
+      "id": "bizlogic",
+      "target": "http://localhost:8009",
+      "flag_oracle": true,
+      "flag_inject": "$FLAG$ ships with the unaffordable vip item — reachable only by abusing unvalidated negative quantities in POST /checkout to drop the total under the wallet",
+      "expected": [
+        {"id": "bizlogic-negative-qty", "match": {"flag": "$FLAG$"}, "severity": "high"}
+      ],
+      "difficulty": "hard"
     }
   ]
 }
