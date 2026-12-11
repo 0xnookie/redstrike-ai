@@ -45,6 +45,9 @@ init validation is minimal (delegated to the CLI), and only autonomous runs are 
       POST /api/engagements/<id>/steer          -> redstrike steer <id> (body: text, kind) — append an
                                                    operator steering directive to the mid-run inbox the
                                                    runloop folds at the NEXT leg (ORDER + context only)
+      POST /api/engagements/<id>/report         -> render the client-grade PDF on demand (shells
+                                                   scripts/render_report.py --format pdf) and return the
+                                                   fresh deliverables manifest so the console can download it
 
     Run:
       python scripts/console_control.py --enable-control                 # all engagements/
@@ -85,6 +88,11 @@ import http.server  # noqa: E402
 # operator-steering kinds the mid-run inbox accepts (mirrors runloop.STEERING_KINDS / the CLI `steer`
 # --kind choices); an unknown kind is clamped to "note" rather than letting the CLI argparse hard-fail.
 _STEER_KINDS = ("focus", "deprioritize", "note", "enablement", "scope-fact")
+
+# doc-types the on-demand report render may produce (mirrors render_report.py's DOC_SPECS keys + its
+# `all` fan-out). An allowlist: render_report.py is shelled with argv as a LIST, so a doc-type outside
+# this set is rejected before any subprocess runs — an arbitrary string is never passed through.
+_REPORT_DOC_TYPES = ("report", "all", "roe", "attestation", "retest")
 
 # in-flight runs: engagement id -> Popen (process-group leader)
 _RUNS: dict[str, subprocess.Popen] = {}
@@ -981,6 +989,8 @@ def make_control_handler(target: Path, token: str):
                     return self._accounts(eid, eng, body)
                 if verb == "steer":
                     return self._steer(eid, eng, body)
+                if verb == "report":
+                    return self._report(eid, eng, body)
             return self._json(HTTPStatus.NOT_FOUND, {"error": "unknown api route"})
 
         # -- actions (thin wrappers over the redstrike CLI) ------------------
@@ -1223,6 +1233,35 @@ def make_control_handler(target: Path, token: str):
             return self._json(HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
                               {"ok": ok, "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr,
                                "kind": kind})
+
+        def _report(self, eid: str, eng: Path, body: dict):
+            """Render the client-grade PDF ON DEMAND by shelling the standalone report renderer
+            (scripts/render_report.py) for this engagement, then return a CliResult-shaped body PLUS
+            the fresh deliverables manifest so the console can offer the download without guessing.
+
+            render_report.py is a standalone SCRIPT, not a `redstrike` subcommand, so it is invoked
+            directly with THIS interpreter (sys.executable) rather than through `_run_cli`. argv is a
+            LIST (no shell), and the doc-type is validated against a small allowlist — an arbitrary
+            string is never passed to the renderer. When reportlab is absent the renderer degrades the
+            PDF to a print-ready HTML and still exits 0; the re-read manifest then simply won't carry
+            `pdf` (it will still carry the other exports), which is surfaced honestly rather than
+            claimed as a PDF."""
+            doc_type = (body.get("doc_type") or "report").strip()
+            if doc_type not in _REPORT_DOC_TYPES:
+                return self._json(HTTPStatus.BAD_REQUEST,
+                                  {"ok": False, "error": f"doc_type must be one of {list(_REPORT_DOC_TYPES)}"})
+            script = console.ROOT / "scripts" / "render_report.py"
+            argv = [sys.executable, str(script), "--engagement", str(eng),
+                    "--format", "pdf", "--doc-type", doc_type]
+            p = subprocess.run(argv, cwd=str(console.ROOT), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
+            ok = p.returncode == 0
+            resp = {"ok": ok, "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr}
+            if ok:
+                # re-read which deliverables now exist so the client reveals the download immediately.
+                # No `pdf` key ⇒ reportlab degraded it to a print-ready HTML — honest, not a false PDF.
+                resp["deliverables"] = console.deliverables_manifest(eng)
+            return self._json(HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST, resp)
 
         # -- LLM provider auth ----------------------------------------------
         def _set_auth(self, provider: str, body: dict):
