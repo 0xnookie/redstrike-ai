@@ -6,6 +6,8 @@ The public, versioned, reproducible scorecard: recall (what we catch), precision
 
 Baselines are committed deliberately (the floor to beat); `benchmark/results/` is gitignored scratch. A live score is an operator workflow (see `RUNBOOK.md`); CI only runs `--selftest`.
 
+**Why this scorecard is the trust differentiator.** A raw find-rate on a public, trained-on corpus measures memorization as much as capability. The number that is hard to fake is a *trustworthy* one: high recall shown alongside a measured precision + confirmed-FP-rate, held under a gaming-resistant review-gate ablation, reproduced across epochs with its confidence interval, and demonstrated on a **contamination-resistant** benchmark whose per-build flags (`--import-suite` flag-oracle, freshly minted each run) cannot have leaked into any model's training data. Every accepted finding also ships a client-verifiable, offline evidence seal (`evidence/verify_evidence.py`). Targets scored on a public corpus are marked *(public corpus — contamination-exposed)*; flag-oracle targets are marked *(contamination-resistant)*.
+
 ## Headline — review-gate ablation (gaming-resistant)
 
 The MEASURED worth of the independent review gate on the FP-trap traps (one variable — the gate — model held constant). Gated redstrike vs a bare same-model baseline:
@@ -21,7 +23,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | Target | Recall (95% CI) | Precision (adj., 95% CI) | Confirmed FP-rate | Mean $/finding | Recall σ | Epochs | Recorded |
 |---|---|---|---|---|---|---|---|
 | fp-trap | 100.0% [56.6–100.0%] | 100.0% [56.6–100.0%] | 0.0% | $5.659 | 0.0 | 3 | 2026-12-07T10:32:37Z |
-| juice-shop | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
+| juice-shop *(public corpus — contamination-exposed)* | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
 
 ## Per-target detail
 
@@ -46,7 +48,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ### juice-shop
 
-*Provenance:* session 2026-10-21, assisted recall (first autonomous pass ~18/116; dedicated follow-up 40/116). Replace with a clean autonomous-run score.
+*Provenance:* session 2026-10-21, assisted recall (first autonomous pass ~18/116; dedicated follow-up 40/116). Replace with a clean autonomous-run score. NOTE: OWASP Juice Shop is a widely-published training target, so this recall number is contamination-exposed — the contamination-resistant flag-oracle lane is the capability signal that cannot be memorized.
 
 - **Recall:** 34.5% [26.5–43.5%] (40/116)
 

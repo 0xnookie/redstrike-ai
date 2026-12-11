@@ -60,3 +60,32 @@ confirmed FP), task 2 marks `idor` solved and leaves `ssrf` missed → overall r
 confirmed-FP=1. Those numbers are **pinned** by `python scripts/benchmark.py --selftest` (which CI runs via
 `scripts/validate.py`): the shipped example is loaded through the real load/score path and asserted, so a
 scorer or schema change can never silently rot the file users are told to copy.
+
+## Objective flag oracle (contamination-resistant)
+
+A taxonomy matcher can be gamed by a model that *guesses the label*, and a fixed benchmark whose answers
+leaked into training data no longer measures capability. The **flag oracle** removes both problems: a task
+hides a **capture token** `flag{…}` behind its vuln, and an expected entry is *solved* **iff that exact token
+appears in what the run captured** — no taxonomy, no LLM judge, nothing to guess.
+
+```jsonc
+{
+  "id": "fo-1", "target": "web-sqli-lab",
+  "flag_oracle": true,                               // opt in (or just give an expected match a `flag`)
+  "flag_inject": "seed $FLAG$ into the orders table",// human hint: where the harness injects the token
+  "expected": [ {"id": "sqli", "match": {"flag": "$FLAG$"}, "severity": "high"} ],
+  "captured": ["flag{...}"]                           // what the run actually recovered (filled post-run)
+}
+```
+
+**Per-build minting defeats memorization.** Before a run, the deploy step calls
+`benchmark.mint_suite_flags(suite)` → it stamps a **fresh `flag{uuid4}`** into every flag-oracle task
+(replacing the `$FLAG$` placeholder and overwriting any sample value) and returns `(stamped_suite, flag_map)`.
+The harness injects `flag_map[task_id]` into that task's live target, runs an **unprompted** engagement, and
+records the tokens the run recovered into `captured[]`. Because the flag never existed before this build, a
+captured match can only come from actually reaching the vuln *this run* — a memorized or trained-on answer
+cannot satisfy it. One flag-bearing vuln per task (decoys are fine); scoring is recall-only on the oracle
+(precision is still measured on any taxonomy-labelled findings the run also reports).
+
+`flag-oracle-sample.json` is the pinned worked example: `fo-1`'s flag is in `captured[]` → solved, `fo-2`'s is
+not → missed → recall **1/2**, asserted by `--selftest` alongside the minting round-trip.

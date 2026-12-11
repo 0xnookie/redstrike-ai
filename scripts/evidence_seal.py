@@ -50,6 +50,8 @@ except ImportError:  # pragma: no cover - only under path-based loading without 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_REL = "evidence/manifest.json"
+VERIFIER_REL = "evidence/verify_evidence.py"      # the standalone client-runnable verifier shipped in the bundle
+VERIFY_DOC_REL = "evidence/VERIFY.md"             # client instructions for independent offline verification
 AUDIT_REL = "runtime/audit.jsonl"
 
 # Evidence/PoC artifacts live under any directory named `evidence` or `poc` (engagement root,
@@ -117,6 +119,8 @@ def collect_artifacts(engagement_dir) -> list[Path]:
             fp = (root_p / name).resolve()
             if fp == manifest:
                 continue
+            if _rel(eng, fp) in (VERIFIER_REL, VERIFY_DOC_REL):
+                continue  # the shipped client verifier + its doc are tooling, not sealed evidence (no self-seal)
             out.append(fp)
     return sorted(out)
 
@@ -204,6 +208,111 @@ def write_manifest(engagement_dir, manifest: dict) -> Path:
     out = eng / MANIFEST_REL
     atomic_write(out, json.dumps(manifest, indent=2) + "\n")
     return out
+
+
+# --- client-runnable, offline evidence verifier (ships INSIDE the deliverable) ----------------------
+# A self-contained, stdlib-ONLY verifier written next to the manifest so a client/triager can
+# INDEPENDENTLY confirm the delivered evidence was not altered since sealing -- without Redstrike, any
+# network, or any third-party package. It recomputes each artifact's sha256 and the same path-sorted root
+# digest build_time_anchor() produced; the computation here MUST stay byte-identical to that function.
+_CLIENT_VERIFIER_SRC = '''#!/usr/bin/env python3
+"""Standalone, dependency-free evidence verifier for a Redstrike engagement deliverable.
+
+Recomputes the SHA-256 of every artifact listed in evidence/manifest.json and the single root digest that
+binds them, so a client or triager can INDEPENDENTLY confirm the delivered evidence has not been altered
+since it was sealed -- without Redstrike, any network connection, or any third-party library (Python 3
+standard library only).
+
+Run from the engagement root:    python evidence/verify_evidence.py
+or from inside this folder:      python verify_evidence.py
+Optionally pass the engagement root as the first argument to override auto-detection.
+
+Exit 0 + "EVIDENCE INTACT" = every artifact still matches its sealed fingerprint and the root digest is
+consistent. A non-zero exit lists every ALTERED or MISSING artifact (TAMPER DETECTED).
+"""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    manifest_path = here / "manifest.json"
+    if not manifest_path.is_file():
+        manifest_path = here / "evidence" / "manifest.json"
+    if not manifest_path.is_file():
+        print("[!] manifest.json not found next to this script")
+        return 2
+    root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else manifest_path.parent.parent
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    artifacts = manifest.get("artifacts") or []
+    altered, missing = [], []
+    for a in artifacts:
+        fp = root / a["path"]
+        if not fp.is_file():
+            missing.append(a["path"])
+            continue
+        if _sha256(fp) != a.get("sha256"):
+            altered.append(a["path"])
+    canon = json.dumps(
+        [{"path": a["path"], "sha256": a["sha256"]} for a in sorted(artifacts, key=lambda e: e["path"])],
+        sort_keys=True, separators=(",", ":"),
+    )
+    digest = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    anchored = (manifest.get("time_anchor") or {}).get("manifest_digest")
+    digest_ok = digest == anchored
+    ok = not altered and not missing and digest_ok
+    print("manifest:", manifest_path)
+    print("sealed at:", (manifest.get("time_anchor") or {}).get("anchored_at", "?"),
+          "| repo commit:", (manifest.get("time_anchor") or {}).get("repo_commit", "?"))
+    print("artifacts checked: %d | altered: %d | missing: %d | root digest: %s"
+          % (len(artifacts), len(altered), len(missing), "OK" if digest_ok else "MISMATCH"))
+    for p in altered:
+        print("  ALTERED ", p)
+    for p in missing:
+        print("  MISSING ", p)
+    print("RESULT:", "EVIDENCE INTACT" if ok else "TAMPER DETECTED")
+    return 0 if ok else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+_VERIFY_DOC = '''# Independent evidence verification
+
+This folder is a **tamper-evident evidence bundle**. Every artifact listed in `manifest.json` is
+fingerprinted with SHA-256, and the whole set is bound by a single root digest
+(`time_anchor.manifest_digest`) dated at seal time and tied to the engagement's code revision.
+
+To confirm independently that **nothing has been altered** since the engagement was sealed, run — from the
+engagement root:
+
+    python evidence/verify_evidence.py
+
+The verifier uses **only the Python 3 standard library** — no Redstrike, no network, no third-party
+packages — so you can trust it without trusting (or installing) the tool that produced the report. Exit
+code `0` and `EVIDENCE INTACT` means every artifact still matches its sealed fingerprint and the root digest
+is consistent. A non-zero exit lists any `ALTERED` or `MISSING` artifact.
+'''
+
+
+def write_client_verifier(engagement_dir) -> dict:
+    """Write the standalone client verifier + its instructions next to the manifest, so the sealed evidence
+    is independently verifiable by the buyer offline. Returns the two relative paths written."""
+    eng = Path(engagement_dir).resolve()
+    atomic_write(eng / VERIFIER_REL, _CLIENT_VERIFIER_SRC)
+    atomic_write(eng / VERIFY_DOC_REL, _VERIFY_DOC)
+    return {"verifier": VERIFIER_REL, "doc": VERIFY_DOC_REL}
 
 
 # --- finding evidence[].sha256 population -----------------------------------
@@ -324,6 +433,7 @@ def seal(engagement_dir, now: _dt.datetime | None = None) -> dict:
     now = now or _now()
     manifest = build_manifest(eng, now=now)
     mpath = write_manifest(eng, manifest)
+    verifier = write_client_verifier(eng)   # ship the standalone offline verifier + instructions in the bundle
     pop = populate_finding_hashes(eng, now=now)
     _append_audit(
         eng,
@@ -341,6 +451,7 @@ def seal(engagement_dir, now: _dt.datetime | None = None) -> dict:
         "manifest_digest": manifest["time_anchor"]["manifest_digest"],
         "repo_commit": manifest["time_anchor"]["repo_commit"],
         "finding_hashes": pop,
+        "client_verifier": verifier["verifier"],
     }
 
 
@@ -466,6 +577,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"sealed {res['artifact_count']} artifact(s) -> {res['manifest']}")
         print(f"digest={res['manifest_digest']}  repo_commit={res['repo_commit']}")
         print(f"evidence sha256: {fh['populated']} populated, {fh['unresolved']} unresolved")
+        print(f"client verifier shipped -> {res['client_verifier']} "
+              f"(buyer runs it offline, stdlib-only, to confirm the bundle is untampered)")
     return 0
 
 
