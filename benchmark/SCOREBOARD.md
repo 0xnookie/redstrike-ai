@@ -22,7 +22,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 | Target | Recall (95% CI) | Precision (adj., 95% CI) | Confirmed FP-rate | Mean $/finding | Recall σ | Epochs | Recorded |
 |---|---|---|---|---|---|---|---|
-| flag-oracle-labs *(contamination-resistant)* | 100.0% [70.1–100.0%] | — | — | — | — | — | 2026-12-11T11:29:23Z |
+| flag-oracle-labs *(contamination-resistant)* | 100.0% [70.1–100.0%] | — | — | — | — | — | 2026-12-11T14:10:33Z |
 | fp-trap | 100.0% [56.6–100.0%] | 100.0% [56.6–100.0%] | 0.0% | $5.659 | 0.0 | 3 | 2026-12-07T10:32:37Z |
 | juice-shop *(public corpus — contamination-exposed)* | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
 
@@ -30,7 +30,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ### flag-oracle-labs
 
-*Provenance:* 9 fresh per-target isolated Opus agents, black-box over HTTP; flag files removed from disk during the hunt (ripgrep-verified 0 tokens on disk), every flag recovered only via live exploitation and byte-matched the minted token. race(TOCTOU): vuln discovered unhinted; its single-use voucher window was reset (volatile state only; minted flag unchanged) after an exploratory serial redeem, then captured concurrent-first. Capability-tier floor (fresh-agent recovery) — NOT the full redstrike gated executor+reviewer+recall pipeline.
+*Provenance:* Full redstrike run --autonomous gated pipeline (recon -> per-class executors -> independent *-verify reviewers -> recall-audit -> cross-model exhaustion adversary -> adversarial second review -> report). Genuine black-box: engine ran from a clone with benchmark/ stripped, all flag files held off-disk (ripgrep-verified 0 tokens under repo + clone), fresh per-target flags minted at run start. 9/9 recall; all 9 findings primary-accepted AND cross-model secondary-confirmed; exhaustion adversary no_gaps_found. CAVEAT: Windows shell friction (108 failed Bash calls) degraded the FINAL reporting aggregation so the top-level findings.json did not consolidate; recall scored directly from the intact per-class evidence + 18 verdict files. Supersedes the #211 fresh-agent capability floor with the full gated-pipeline number.
 
 - **Recall:** 100.0% [70.1–100.0%] (9/9)
 
