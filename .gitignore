@@ -55,7 +55,10 @@ env/
 .mypy_cache/
 
 # ---- Recall benchmark ----
-benchmark/results/          # scored run outputs (scratch); commit a baseline deliberately, not every score
+# Scored run outputs + rolling score series are scratch; commit a baseline deliberately,
+# not every score. (gitignore treats '#' as a comment only at line start, never inline.)
+benchmark/results/
+benchmark/score_series.jsonl
 
 # ---- Engagement scratch / output (SENSITIVE — keep local, deliver out-of-band) ----
 # Stray recon / findings / PoC output that lands at the repo ROOT instead of under
