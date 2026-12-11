@@ -133,6 +133,58 @@ class TestSeal(_Eng):
         self.assertTrue(HEX64.match(rec["sha256"]))
 
 
+class TestClientVerifier(_Eng):
+    """The standalone, stdlib-only verifier shipped INSIDE the sealed bundle so a client can confirm
+    offline that the evidence was not altered -- without Redstrike, the network, or any dependency."""
+
+    def test_seal_ships_verifier_and_doc(self):
+        eng = self._eng()
+        res = evidence_seal.seal(eng)
+        self.assertTrue((eng / "evidence" / "verify_evidence.py").is_file())
+        self.assertTrue((eng / "evidence" / "VERIFY.md").is_file())
+        self.assertEqual(res["client_verifier"], "evidence/verify_evidence.py")
+
+    def test_verifier_is_not_itself_sealed(self):
+        # the verifier + its doc are tooling, not evidence: they must never enter the manifest (no self-seal)
+        eng = self._eng()
+        evidence_seal.seal(eng)
+        rels = {evidence_seal._rel(eng, p) for p in evidence_seal.collect_artifacts(eng)}
+        self.assertNotIn("evidence/verify_evidence.py", rels)
+        self.assertNotIn("evidence/VERIFY.md", rels)
+        manifest = json.loads((eng / "evidence" / "manifest.json").read_text(encoding="utf-8"))
+        paths = {a["path"] for a in manifest["artifacts"]}
+        self.assertNotIn("evidence/verify_evidence.py", paths)
+
+    def test_standalone_verifier_passes_on_intact_bundle(self):
+        eng = self._eng()
+        evidence_seal.seal(eng)
+        vp = eng / "evidence" / "verify_evidence.py"
+        r = subprocess.run([sys.executable, str(vp)], cwd=str(eng), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("EVIDENCE INTACT", r.stdout)
+
+    def test_standalone_verifier_detects_tamper(self):
+        eng = self._eng()
+        evidence_seal.seal(eng)
+        # alter a sealed artifact after sealing
+        (eng / "evidence" / "RS-2026-001" / "req.http").write_text("TAMPERED\n", encoding="utf-8")
+        vp = eng / "evidence" / "verify_evidence.py"
+        r = subprocess.run([sys.executable, str(vp)], cwd=str(eng), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("TAMPER DETECTED", r.stdout)
+        self.assertIn("ALTERED", r.stdout)
+
+    def test_standalone_verifier_is_dependency_free(self):
+        # the shipped source must import only the stdlib, so a client can trust it without installing anything
+        eng = self._eng()
+        evidence_seal.seal(eng)
+        src = (eng / "evidence" / "verify_evidence.py").read_text(encoding="utf-8")
+        self.assertNotIn("import evidence_seal", src)
+        self.assertNotIn("from atomicio", src)
+        for mod in ("hashlib", "json", "sys"):
+            self.assertIn("import %s" % mod, src)
+
+
 class TestVerify(_Eng):
     def test_verify_clean(self):
         eng = self._eng()

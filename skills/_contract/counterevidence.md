@@ -60,3 +60,15 @@ succeeds → the difference is attributable to the bug, not to noise.
   `review.rejection_class: open-proof-gap` when unsure — the engagement gate surfaces the open-proof-gap
   count so it stays visible. **Never a silent `rejected` as false-positive** (`verify-base.md` recall audit) —
   and an unsupported one no longer *can* stand silently: the gate converts it to an open-proof-gap.
+
+## Measure the impact; don't adjective it
+An impact stated as a number with a denominator is far harder to inflate than one stated as a word. When the
+demonstration produced a count, record it on the finding: `measured_impact: {numerator, denominator, unit,
+blocked_by}` — e.g. *3 of 20 payload variants returned another tenant's rows; 17 rejected* (`numerator:3,
+denominator:20, unit:"payload-variants"`), with `blocked_by` naming the control that capped it (rate-limit,
+unseeded DB) when the demonstrated number is below the potential. Also stamp `proof_basis`: `executed-live`
+(the real in-scope target this engagement), `executed-lab` (a reconstructed/benchmark copy), or
+`static-unexecuted` (argued from code/config/version with no dynamic proof — which cannot be `confirmed` on
+dynamic grounds). Both fields are OPTIONAL and additive: the `*-verify` reviewer READS them to calibrate
+confidence and sharpen the write-up, but never blocks a finding for omitting them. A measured ratio + an
+honest proof-basis is exactly the receipts-not-adjectives discipline the benchmark scorecard reports at scale.

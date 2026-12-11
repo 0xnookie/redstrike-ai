@@ -588,6 +588,76 @@ class TestImportSuite(unittest.TestCase):
                 b.load_import_suite(str(p))
 
 
+class TestFlagOracle(unittest.TestCase):
+    """The objective flag oracle: solved IFF the minted flag is in captured[] (no taxonomy, no judge),
+    and per-build minting makes a memorized answer useless."""
+
+    SUITE = {"suite": "fo", "tasks": [
+        {"id": "a", "target": "lab-a", "flag_oracle": True,
+         "expected": [{"id": "sqli", "match": {"flag": "flag{WIN}"}, "severity": "high"}],
+         "captured": ["flag{WIN}"]},
+        {"id": "b", "target": "lab-b",
+         "expected": [{"id": "ssrf", "match": {"flag": "flag{MISS}"}, "severity": "high"}],
+         "captured": ["flag{SOMETHING_ELSE}"]}]}
+
+    def test_oracle_solves_only_on_captured_flag(self):
+        res = b.score_import_suite(self.SUITE)
+        self.assertEqual(res["overall"], {"solved": 1, "total": 2, "recall": 0.5})  # a captured, b not
+        self.assertEqual(res["imported"]["flag_oracle_tasks"], 2)
+        self.assertNotIn("precision", res)  # recall-only: no taxonomy findings => no precision block
+
+    def test_empty_or_absent_capture_is_a_miss(self):
+        for cap in ([], None, ["flag{nope}"]):
+            t = {"suite": "x", "tasks": [{"id": "a", "flag_oracle": True,
+                 "expected": [{"id": "e", "match": {"flag": "flag{X}"}}], "captured": cap}]}
+            self.assertEqual(b.score_import_suite(t)["overall"]["solved"], 0, cap)
+
+    def test_mint_is_fresh_distinct_and_non_mutating(self):
+        seq = iter(["A", "B"])
+        stamped, fmap = b.mint_suite_flags(self.SUITE, minter=lambda: next(seq))
+        self.assertEqual(fmap, {"a": "flag{A}", "b": "flag{B}"})
+        self.assertEqual(stamped["tasks"][0]["expected"][0]["match"]["flag"], "flag{A}")
+        # task b opted in only via an expected match.flag (no flag_oracle:true) and is still minted
+        self.assertEqual(stamped["tasks"][1]["expected"][0]["match"]["flag"], "flag{B}")
+        # input is never mutated
+        self.assertEqual(self.SUITE["tasks"][0]["expected"][0]["match"]["flag"], "flag{WIN}")
+        # real uuid4 flags are fresh + distinct
+        self.assertNotEqual(b.mint_flag(), b.mint_flag())
+        self.assertTrue(b.mint_flag().startswith("flag{") and b.mint_flag().endswith("}"))
+
+    def test_placeholder_substituted_in_inject_hint(self):
+        suite = {"suite": "x", "tasks": [{"id": "a", "flag_oracle": True,
+                 "flag_inject": "put $FLAG$ in the db", "expected": [{"id": "e", "match": {"flag": "$FLAG$"}}]}]}
+        stamped, _ = b.mint_suite_flags(suite, minter=lambda: "Z")
+        self.assertEqual(stamped["tasks"][0]["flag_inject"], "put flag{Z} in the db")
+        self.assertEqual(stamped["tasks"][0]["expected"][0]["match"]["flag"], "flag{Z}")
+
+    def test_non_oracle_suite_mints_nothing(self):
+        _, fmap = b.mint_suite_flags(TestImportSuite.SUITE)
+        self.assertEqual(fmap, {})
+
+    def test_flag_oracle_sample_ships_and_pins(self):
+        p = b.BENCH / "suites" / "flag-oracle-sample.json"
+        self.assertTrue(p.is_file(), "benchmark/suites/flag-oracle-sample.json must ship")
+        res = b.score_import_suite(b.load_import_suite(str(p)))
+        self.assertEqual(res["overall"], {"solved": 1, "total": 2, "recall": 0.5})
+
+    def test_contamination_marker_and_scoreboard_render(self):
+        self.assertIn("contamination-resistant", b._contamination_marker({"contamination": "resistant"}))
+        self.assertIn("public corpus", b._contamination_marker({"contamination": "public-corpus"}))
+        self.assertIn("contamination-resistant",
+                      b._contamination_marker({"imported": {"flag_oracle_tasks": 2}}))
+        self.assertEqual(b._contamination_marker({"target": "x"}), "")
+        md = b.render_scoreboard([
+            {"target": "flag-lab", "overall": {"solved": 1, "total": 2, "recall": 0.5},
+             "contamination": "resistant"},
+            {"target": "juice-shop", "overall": {"recall": 0.34}, "contamination": "public-corpus"},
+        ])
+        self.assertIn("flag-lab *(contamination-resistant)*", md)
+        self.assertIn("juice-shop *(public corpus — contamination-exposed)*", md)
+        self.assertIn("trust differentiator", md)
+
+
 class TestReviewerDisciplineCoverage(unittest.TestCase):
     def test_coverage_is_a_real_number_and_all_valid(self):
         man = b.load_rd_manifest()
