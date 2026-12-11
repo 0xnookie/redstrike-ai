@@ -9,6 +9,8 @@ import argparse
 import json
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,11 +32,17 @@ def _is_repo(p: Path) -> bool:
     return (p / "skills" / "_contract" / "verify_completion.py").is_file()
 
 
+def bootstrap_cache() -> Path:
+    """Where `redstrike bootstrap` clones the skills payload so a pipx-installed launcher (which ships
+    no repo) can find it. Lives beside the existing global config (~/.redstrike/)."""
+    return Path.home() / ".redstrike" / "repo"
+
+
 def repo_root(override: str | None = None) -> Path | None:
-    """Locate the redstrike-ai repo: explicit flag > env > cwd-walk > in-repo package.
+    """Locate the redstrike-ai repo: explicit flag > env > cwd-walk > in-repo package > bootstrap cache.
 
     Returns None when installed out-of-tree and none of those resolve (the caller then
-    asks for --repo / REDSTRIKE_REPO) — never a bogus venv/site-packages path.
+    asks for --repo / REDSTRIKE_REPO / `redstrike bootstrap`) — never a bogus venv/site-packages path.
     """
     if override:
         return Path(override).resolve()
@@ -46,7 +54,10 @@ def repo_root(override: str | None = None) -> Path | None:
         if _is_repo(p):
             return p
     cand = Path(__file__).resolve().parents[2]  # editable / in-repo (PYTHONPATH=cli)
-    return cand if _is_repo(cand) else None
+    if _is_repo(cand):
+        return cand
+    cache = bootstrap_cache()  # a `redstrike bootstrap` clone (pipx/PyPI install, no repo on disk)
+    return cache.resolve() if _is_repo(cache) else None
 
 
 def _operator() -> str:
@@ -183,6 +194,53 @@ def cmd_install(args, repo: Path) -> int:
     print()
     print(ui.info("re-check with: redstrike doctor"))
     return rc
+
+
+_DEFAULT_REPO_URL = "https://github.com/0xnookie/redstrike-ai"
+
+
+def cmd_bootstrap(args, repo: Path | None) -> int:
+    """Fetch the skills payload a pipx/PyPI-installed launcher ships WITHOUT, cloning it to the cache
+    `repo_root` resolves by default (~/.redstrike/repo). Clones on first run, fast-forwards after.
+
+    `redstrike` is a thin launcher: the engine (Claude Code) runs the repo's skills/scripts, so an
+    out-of-tree install needs the repo on disk. This is that one-time step — no secret, just a clone."""
+    if not args.no_banner:
+        ui.print_banner("bootstrap the redstrike skills payload")
+    git = shutil.which("git")
+    if not git:
+        print(ui.err("git not found — install git, or clone the repo and pass --repo / set REDSTRIKE_REPO"))
+        return 127
+    url = args.repo_url or os.environ.get("REDSTRIKE_REPO_URL") or _DEFAULT_REPO_URL
+    target = bootstrap_cache()
+    already = _is_repo(target)
+    if already and not args.force:
+        print(ui.info(f"updating existing clone at {target}"))
+        cmd = [git, "-C", str(target), "pull", "--ff-only"]
+    else:
+        if target.exists() and args.force:
+            shutil.rmtree(target, ignore_errors=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [git, "clone", "--depth", "1"]
+        if args.ref:
+            cmd += ["--branch", args.ref]
+        cmd += [url, str(target)]
+        print(ui.info(f"cloning {url} -> {target}"))
+    try:
+        rc = subprocess.run(cmd).returncode
+    except OSError as e:
+        print(ui.err(f"git failed: {e}"))
+        return 1
+    if rc != 0:
+        print(ui.err(f"git exited {rc}"))
+        return rc
+    if not _is_repo(target):
+        print(ui.err(f"clone did not produce a redstrike-ai repo at {target} (missing skills/_contract)"))
+        return 1
+    print()
+    print(ui.info(f"payload ready at {target} — `redstrike` now resolves it automatically"))
+    print(ui.info("next: redstrike doctor"))
+    return 0
 
 
 def _collect_init_fields(args) -> dict:
@@ -2205,6 +2263,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --json: also write this engagement's runtime/tooling.json")
     d.add_argument("categories", nargs="*", help="specific tool categories (e.g. web recon ad)")
 
+    bs = sub.add_parser("bootstrap",
+                        help="fetch the skills payload (git clone to ~/.redstrike/repo) for a pipx/PyPI install")
+    bs.add_argument("--repo-url", help=f"repo to clone (default: $REDSTRIKE_REPO_URL or {_DEFAULT_REPO_URL})")
+    bs.add_argument("--ref", help="branch or tag to clone (default: the repo's default branch)")
+    bs.add_argument("--force", action="store_true", help="re-clone even if a cached clone already exists")
+
     ins = sub.add_parser("install", help="install the offensive tool roster (wraps scripts/install.sh)")
     ins.add_argument("--core", action="store_true", help="core set: glue+recon+web+password+intercept (default)")
     ins.add_argument("--all", action="store_true", dest="all_cats", help="every category (large)")
@@ -2556,6 +2620,7 @@ def build_parser() -> argparse.ArgumentParser:
 _DISPATCH = {
     "version": cmd_version,
     "doctor": cmd_doctor,
+    "bootstrap": cmd_bootstrap,
     "install": cmd_install,
     "init": cmd_init,
     "audit": cmd_audit,
@@ -2581,7 +2646,7 @@ _DISPATCH = {
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).
 # `models` / `config` manage the global provider selection (~/.redstrike) — no engagement/repo needed.
-_NO_REPO_COMMANDS = frozenset({"version", "scope", "models", "config"})
+_NO_REPO_COMMANDS = frozenset({"version", "scope", "models", "config", "bootstrap"})
 
 
 def main(argv: list[str] | None = None) -> int:
