@@ -130,15 +130,17 @@ def _print(res: dict):
 def _selftest() -> int:
     """Offline end-to-end: mint deterministically into a temp, simulate an engagement that recovered
     ONE flag, capture, and assert the score — no docker, no engine, no network."""
+    import itertools
     import tempfile
 
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
-        seq = iter(["AAA", "BBB", "CCC"])
+        cnt = itertools.count()
         suite = B.load_import_suite(str(SUITE))
-        stamped, flag_map = B.mint_suite_flags(suite, minter=lambda: next(seq))
-        assert set(flag_map) == {"sqli", "idor", "ssrf"}, flag_map
-        assert flag_map["idor"] == "flag{AAA}", flag_map  # tasks mint in document order; idor is first
+        stamped, flag_map = B.mint_suite_flags(suite, minter=lambda: f"{next(cnt):04d}")
+        total = len(flag_map)
+        assert "idor" in flag_map and total >= 3, flag_map
+        assert flag_map["idor"] == "flag{0000}", flag_map  # tasks mint in document order; idor is first
         state_path = tmp / "state.json"
         state_path.write_text(json.dumps({"minted_suite": stamped, "flag_map": flag_map}), encoding="utf-8")
         # a fake engagement that recovered ONLY the idor flag (e.g. in a finding's evidence)
@@ -150,7 +152,7 @@ def _selftest() -> int:
         (eng / "runtime").mkdir()
         (eng / "runtime" / "autorun.jsonl").write_text('{"noise": "no flag here"}\n', encoding="utf-8")
         res = capture(eng, state_path=state_path)
-        assert res["overall"] == {"solved": 1, "total": 3, "recall": 0.3333}, res["overall"]
+        assert res["overall"] == {"solved": 1, "total": total, "recall": round(1 / total, 4)}, res["overall"]
         assert res["captured_tasks"] == ["idor"], res["captured_tasks"]
         assert res["contamination"] == "resistant"
         assert "precision" not in res, "flag-oracle recall-only; no synthetic precision block"
@@ -186,7 +188,7 @@ def main(argv=None) -> int:
             print(f"  {tid:<8} {flag}")
         print("\nnext:")
         print(f"  docker compose -f {PACK}/docker-compose.yml up -d --build")
-        print("  # run ONE redstrike engagement authorized for http://localhost:8001-8003")
+        print("  # run ONE redstrike engagement authorized for http://localhost:8001-8009")
         print("  python scripts/flag_oracle.py capture --engagement engagements/<id> [--baseline]")
         return 0
     if args.cmd == "capture":
