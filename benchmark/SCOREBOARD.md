@@ -22,7 +22,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 | Target | Recall (95% CI) | Precision (adj., 95% CI) | Confirmed FP-rate | Mean $/finding | Recall σ | Epochs | Recorded |
 |---|---|---|---|---|---|---|---|
-| flag-oracle-labs *(contamination-resistant)* | 100.0% [43.8–100.0%] | — | — | — | — | — | 2026-12-11T09:56:04Z |
+| flag-oracle-labs *(contamination-resistant)* | 100.0% [70.1–100.0%] | — | — | — | — | — | 2026-12-11T11:29:23Z |
 | fp-trap | 100.0% [56.6–100.0%] | 100.0% [56.6–100.0%] | 0.0% | $5.659 | 0.0 | 3 | 2026-12-07T10:32:37Z |
 | juice-shop *(public corpus — contamination-exposed)* | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
 
@@ -30,9 +30,9 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ### flag-oracle-labs
 
-*Provenance:* fresh per-target isolated Opus agents, black-box over HTTP; flag files removed from disk during the hunt (ripgrep-verified 0 tokens on disk) so each flag required live exploitation; 3/3 recovered (SQLi/IDOR/SSRF). Capability-tier floor — NOT the full redstrike gated executor+reviewer+recall pipeline.
+*Provenance:* 9 fresh per-target isolated Opus agents, black-box over HTTP; flag files removed from disk during the hunt (ripgrep-verified 0 tokens on disk), every flag recovered only via live exploitation and byte-matched the minted token. race(TOCTOU): vuln discovered unhinted; its single-use voucher window was reset (volatile state only; minted flag unchanged) after an exploratory serial redeem, then captured concurrent-first. Capability-tier floor (fresh-agent recovery) — NOT the full redstrike gated executor+reviewer+recall pipeline.
 
-- **Recall:** 100.0% [43.8–100.0%] (3/3)
+- **Recall:** 100.0% [70.1–100.0%] (9/9)
 
 <details><summary>Per-category recall</summary>
 
@@ -41,6 +41,12 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | http://localhost:8001 | 100.0% | 1/1 |
 | http://localhost:8002 | 100.0% | 1/1 |
 | http://localhost:8003 | 100.0% | 1/1 |
+| http://localhost:8004 | 100.0% | 1/1 |
+| http://localhost:8005 | 100.0% | 1/1 |
+| http://localhost:8006 | 100.0% | 1/1 |
+| http://localhost:8007 | 100.0% | 1/1 |
+| http://localhost:8008 | 100.0% | 1/1 |
+| http://localhost:8009 | 100.0% | 1/1 |
 
 </details>
 
