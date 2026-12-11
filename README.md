@@ -291,6 +291,20 @@ Prefer a command you launch over an in-chat prompt? The **`redstrike` CLI** (in 
 Claude Code preloaded with the skills + subagents. Interactive and human-gated by default, with an
 opt-in autonomous (headless) mode.
 
+**Install it (stdlib-only, isolated) with [pipx](https://pipx.pypa.io):**
+
+```bash
+pipx install git+https://github.com/0xnookie/redstrike-ai   # global, isolated `redstrike` command
+redstrike bootstrap                                         # fetch the skills payload → ~/.redstrike/repo
+redstrike doctor                                            # verify engine (`claude` on PATH) + toolchain
+```
+
+The launcher is a thin, dependency-free client; the skills are the engine's *payload*, so a one-time
+`redstrike bootstrap` clones them to `~/.redstrike/repo`, which the CLI then resolves automatically
+(inside a repo checkout it autodetects; otherwise pass `--repo` / set `$REDSTRIKE_REPO`). Update the
+payload any time with `redstrike bootstrap` (fast-forward) or `--force` (re-clone). Or install from a
+clone:
+
 ```bash
 ./cli/install.sh              # one command (Linux/macOS/WSL) → global `redstrike`; needs `claude` on PATH
 

@@ -1,0 +1,72 @@
+# Canonical, publishable packaging for the `redstrike` launcher.
+#
+# `redstrike` is a thin, stdlib-only launcher that runs Claude Code as a scoped, gated pentest engine.
+# This root pyproject makes it installable straight from the repo URL — the most frictionless path:
+#
+#   pipx install git+https://github.com/0xnookie/redstrike-ai     # the `redstrike` command, isolated
+#   redstrike bootstrap                                           # fetch the skills payload (one time)
+#   redstrike doctor                                              # verify engine + toolchain
+#
+# The launcher ships no skills (they are the engine's payload); `redstrike bootstrap` clones the repo to
+# ~/.redstrike/repo, which the launcher then resolves automatically. In a repo checkout it autodetects.
+# (cli/pyproject.toml is the same package for editable dev / `pip install ./cli`.)
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redstrike-cli"
+dynamic = ["version"]
+description = "Redstrike — run Claude Code as a scoped, gated, attributable pentest engine."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "0xnookie", email = "76009792+0xnookie@users.noreply.github.com" }]
+keywords = ["security", "pentest", "offensive-security", "claude", "agent", "bug-bounty", "appsec"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+]
+# Stdlib-only by design (matches scripts/validate.py, cvss.py, verify_completion.py): the completion
+# gate ships a built-in JSON-Schema-subset validator with no dependency. PyYAML (exact scope.yaml
+# parsing) and jsonschema (authoritative full-spec validation) are used when present and fall back to
+# bundled readers otherwise — the `validate` extra adds both.
+dependencies = []
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6"]
+rich = ["rich>=13"]
+validate = ["PyYAML>=6", "jsonschema>=4"]
+dev = ["PyYAML>=6", "jsonschema>=4", "ruff>=0.5"]
+
+[project.urls]
+Homepage = "https://github.com/0xnookie/redstrike-ai"
+Repository = "https://github.com/0xnookie/redstrike-ai"
+Issues = "https://github.com/0xnookie/redstrike-ai/issues"
+
+[project.scripts]
+redstrike = "redstrike_cli.__main__:main"
+
+# The launcher package lives under cli/; build it from there without moving it.
+[tool.setuptools]
+package-dir = { "" = "cli" }
+
+[tool.setuptools.packages.find]
+where = ["cli"]
+include = ["redstrike_cli*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "redstrike_cli.__version__" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
