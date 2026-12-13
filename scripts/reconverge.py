@@ -348,7 +348,7 @@ def split_observations(records, vocab, kinds, followup_routes=None):
 
 
 # --- write-time inbox validator (QW-2): reject prose at the moment an executor appends --------------- #
-# The root cause of the inbox.rejected.jsonl pollution (20min retro, incident 3): executors stuffed
+# The root cause of the inbox.rejected.jsonl pollution (example retro, incident 3): executors stuffed
 # CLEAN/residual PROSE into the inbox -- free text in `signals` (not the closed vocab) and NOTE-shaped
 # surface kinds (`note`/`behavior`/`path`) -- because the inbox had no write-time schema AND a class-clean
 # note had no legitimate home. `split_observations` already HARD-fails the report on exactly these at the

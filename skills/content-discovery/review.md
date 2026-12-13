@@ -8,6 +8,7 @@
   - [ ] B.1 `endpoints.txt` non-zero
 - [ ] C — Params
   - [ ] C.1 `params.txt` non-zero
+  - [ ] C.2 `redirect_candidates.json` valid JSON (redirect leads harvested by NAME *or* URL-ish VALUE; optional — absent only when the crawl yielded zero URLs)
 - [ ] D — Custom wordlist
   - [ ] D.1 `custom_wordlist.txt` non-zero
 - [ ] E — Consolidated
@@ -96,6 +97,7 @@ A YAML spec is parsed when PyYAML is present (else a minimal stdlib subset); emi
     { "id": "A.1", "path": "crawl.txt", "type": "text" },
     { "id": "B.1", "path": "endpoints.txt", "type": "text" },
     { "id": "C.1", "path": "params.txt", "type": "text" },
+    { "id": "C.2", "path": "redirect_candidates.json", "type": "json", "required": false },
     { "id": "D.1", "path": "custom_wordlist.txt", "type": "text" },
     { "id": "E.1", "path": "content.json", "type": "json" },
     { "id": "F.1", "path": "summary.md", "type": "text" },

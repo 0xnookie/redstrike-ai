@@ -481,7 +481,7 @@ class TestPortScopedDomain(unittest.TestCase):
     otherwise the whole host is silently out of scope and every active command is denied."""
 
     PORT_SCOPE = {
-        "in_scope": {"domains": ["pentest-ground.com:4280"], "cidrs": [], "urls": []},
+        "in_scope": {"domains": ["acme.com:4280"], "cidrs": [], "urls": []},
         "out_of_scope": {"domains": [], "cidrs": []},
     }
 
@@ -489,17 +489,48 @@ class TestPortScopedDomain(unittest.TestCase):
         return sg.evaluate(tool, inp, self.PORT_SCOPE, PROT, CWD)["decision"]
 
     def test_classify_host_in_scope(self):
-        self.assertEqual(sg.classify("pentest-ground.com", self.PORT_SCOPE), "in")
-        self.assertEqual(sg.classify("pentest-ground.com:4280", self.PORT_SCOPE), "in")
+        self.assertEqual(sg.classify("acme.com", self.PORT_SCOPE), "in")
+        self.assertEqual(sg.classify("acme.com:4280", self.PORT_SCOPE), "in")
 
     def test_bash_against_port_scoped_host_passes(self):
-        self.assertEqual(self.pdec("Bash", {"command": "curl -sS http://pentest-ground.com:4280/"}), "pass")
+        self.assertEqual(self.pdec("Bash", {"command": "curl -sS http://acme.com:4280/"}), "pass")
 
     def test_webfetch_against_port_scoped_host_passes(self):
-        self.assertEqual(self.pdec("WebFetch", {"url": "http://pentest-ground.com:4280/"}), "pass")
+        self.assertEqual(self.pdec("WebFetch", {"url": "http://acme.com:4280/"}), "pass")
 
     def test_other_host_still_unknown(self):
         self.assertEqual(sg.classify("elsewhere.com", self.PORT_SCOPE), "unknown")
+
+
+class TestWildcardExcludeDoesNotShadowExactInclude(unittest.TestCase):
+    """REGRESSION: a brief that lists exact in-scope hosts AND excludes the parent `*.` wildcard
+    (the common "only these subdomains are in scope" idiom) must keep the listed hosts in scope.
+    The old blanket "explicit excludes win" matched a listed host against the wildcard exclude
+    first and silently put EVERY explicitly in-scope host out of scope, so every active command
+    against the real targets was denied and operators fell back to un-audited raw curl."""
+
+    WILD_SCOPE = {
+        "in_scope": {"domains": ["www.example.com", "api.example.com"], "cidrs": [], "urls": []},
+        "out_of_scope": {"domains": ["*.example.com", "admin.example.com"], "cidrs": []},
+    }
+
+    def test_exact_include_beats_wildcard_exclude(self):
+        self.assertEqual(sg.classify("www.example.com", self.WILD_SCOPE), "in")
+        self.assertEqual(sg.classify("api.example.com", self.WILD_SCOPE), "in")
+
+    def test_exact_exclude_still_wins(self):
+        self.assertEqual(sg.classify("admin.example.com", self.WILD_SCOPE), "out")
+
+    def test_unlisted_subdomain_still_caught_by_wildcard(self):
+        self.assertEqual(sg.classify("tracker.example.com", self.WILD_SCOPE), "out")
+
+    def test_more_specific_cidr_exclude_wins_but_wider_include_holds(self):
+        scope = {
+            "in_scope": {"domains": [], "cidrs": ["203.0.113.0/24"], "urls": []},
+            "out_of_scope": {"domains": [], "cidrs": ["203.0.113.200/29"]},
+        }
+        self.assertEqual(sg.classify("203.0.113.10", scope), "in")    # covered only by the /24
+        self.assertEqual(sg.classify("203.0.113.201", scope), "out")  # /29 exclude is more specific
 
 
 class TestRsHttpInvocation(unittest.TestCase):

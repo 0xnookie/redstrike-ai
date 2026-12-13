@@ -411,6 +411,16 @@ def _attr_param(name, endpoint) -> str:
     return f"{nm}@{path}" if path else nm
 
 
+def _host_only(s) -> str:
+    """Lowercased host[:port] from a URL / 'host/path' / bare-host string; '' when none is present (a
+    bare '/path' has no host). Used to de-scope the RAW crawl union against the known in-scope host set."""
+    t = str(s or "").strip()
+    if not t:
+        return ""
+    parts = urlsplit(t if ("://" in t or t.startswith("//")) else "//" + t)
+    return (parts.netloc or "").lower()
+
+
 # A content-kind discovery (sitemap/robots/API schema) is NOT a testable surface element, so it never
 # enters the ledger; instead it ROUTES BACK to content-discovery for URL/object-ref extraction (fix #5).
 FOLLOWUP_ROUTES = {"content": "content-discovery"}
@@ -447,6 +457,7 @@ def load_recon_surfaces(eng: Path) -> list:
     that were declared but never populated (sink/header/form/upload/auth-flow). Params carry their
     endpoint attribution (`name@/path`) so the same name on two endpoints is two distinct elements."""
     items = []
+    inscope_hosts: set = set()  # authoritative in-scope hosts, to de-scope the RAW crawl union below
 
     def add(kind, value, by):
         if value is None:
@@ -460,8 +471,10 @@ def load_recon_surfaces(eng: Path) -> list:
     for h in hd.get("live_hosts", []) or []:
         if isinstance(h, dict) and h.get("url"):
             add("endpoint", h["url"], "host-discovery")
+            inscope_hosts.add(_host_only(h["url"]))
         elif isinstance(h, str):
             add("endpoint", h, "host-discovery")
+            inscope_hosts.add(_host_only(h))
     for ep in hd.get("api_endpoints", []) or []:
         add("api-operation", ep.get("path") if isinstance(ep, dict) else ep, "host-discovery")
 
@@ -484,6 +497,9 @@ def load_recon_surfaces(eng: Path) -> list:
                     continue
                 path, qparams = _path_and_params(line)
                 add("endpoint", path or line, "content-discovery")
+                h = _host_only(line)
+                if h:
+                    inscope_hosts.add(h)
                 for pn in qparams:
                     add("param", _attr_param(pn, path or line), "content-discovery")
         for pf in cd.glob("params*.txt"):
@@ -505,6 +521,38 @@ def load_recon_surfaces(eng: Path) -> list:
         for cls, sinks in (cj.get("notable_sinks") or {}).items():
             for s in sinks or []:
                 add("sink", f"{s} [{cls}]", "content-discovery")
+
+        # --- RAW crawl union (crawl.txt / historical URLs / operator-surfaced leads): the LOSSLESS source,
+        # and the authoritative ledger enumeration. The hand-consolidated endpoints.txt / params.txt above
+        # can silently DROP a param — path-templating collapsed '/go/launch?url=...' to
+        # '/go/{action}' and dropped the query, so the redirect param `url` never reached the ledger attributed
+        # to its route. The recall guarantee is only as strong as its least-lossy source, so enumerate
+        # endpoint + every ATTRIBUTED query param straight from the raw crawl (not the consolidated files),
+        # de-scoped against the known in-scope hosts: a hosted line must match, a bare '/path' is in-scope by
+        # construction. `redirect_leads.txt` is the first-class drop file for a URL recon's own crawl never
+        # reached (e.g. an operator-pasted Katana line) — it enters here as surface too. Only param-bearing
+        # lines are read, so the set is bounded; dedup collapses the overlap with the consolidated files,
+        # leaving exactly the params consolidation dropped. Protects EVERY param-consuming class, not just
+        # open-redirect. (The value-aware classification + `param:redirect` signal live in
+        # redirect_candidates.py, which packages the SAME leads as the open-redirect skill's rich input.) ---
+        for crawl_name in ("crawl.txt", "redirect_leads.txt", "urls.txt", "historical.txt", "gau.txt", "wayback.txt"):
+            cf = cd / crawl_name
+            if not cf.is_file():
+                continue
+            for line in cf.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                h = _host_only(line)
+                if h and inscope_hosts and h not in inscope_hosts:
+                    continue  # out-of-scope crawl line (e.g. gau pulled a foreign host)
+                path, qparams = _path_and_params(line)
+                if not qparams:
+                    continue  # bare endpoints are covered by endpoints.txt; rescue DROPPED params only
+                ep = path or line
+                add("endpoint", ep, "content-discovery:crawl")
+                for pn in qparams:
+                    add("param", _attr_param(pn, ep), "content-discovery:crawl")
 
     # --- js-analysis: the REAL out/<site>/findings/*.jsonl tree (endpoints/params/gadgets) ---
     for base in (eng / "js-analysis", eng):

@@ -93,7 +93,7 @@ export function AssetDetail({ host, onClose }: { host: string | null; onClose: (
       .filter((f) => !f.composite && assetHosts(f.asset).includes(host))
       .sort((a, b) => (SEVERITY[b.severity]?.rank ?? 0) - (SEVERITY[a.severity]?.rank ?? 0));
     const apis = apiEndpoints.filter((e) => e.host === host || (e.url && hostOf(e.url) === host));
-    // js-analysis subdirs are subdomain labels (mein → mein.wien.gv.at)
+    // js-analysis subdirs are subdomain labels (sub → sub.example.com)
     const label = host.split(".")[0];
     const js = jsFiles.filter((j) => j.dir && (host === j.dir || label === j.dir || host.startsWith(j.dir + ".")));
     // match target-wide CVE intel to THIS host by its detected tech/server string

@@ -25,10 +25,10 @@ import finding_emit as fe  # noqa: E402
 
 
 def _bad_finding():
-    """The 20min bola-bfla incident shape: invented slug id, TitleCase severity, a prose-STRING evidence,
+    """The example bola-bfla incident shape: invented slug id, TitleCase severity, a prose-STRING evidence,
     and a stray non-schema property -- the ~8-axis violation the parent hand-fixed one gate-round at a time."""
-    return {"id": "RS-20min-bfla-extcomment-author-spoof", "title": "author spoof",
-            "asset": "https://api.20min.ch/comments", "category": {"cwe": "CWE-285"},
+    return {"id": "RS-example-bfla-extcomment-author-spoof", "title": "author spoof",
+            "asset": "https://api.example.com/comments", "category": {"cwe": "CWE-285"},
             "severity": "Low", "confidence": "confirmed", "status": "open",
             "evidence": "we posted a comment as another author (see log)", "reproduction": ["POST /comments"],
             "endpoint": "/comments", "method": "POST"}

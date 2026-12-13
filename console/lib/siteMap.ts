@@ -82,7 +82,7 @@ function hostnameNoPort(h: string): string {
 }
 
 /** Split a raw target/url/asset token into { host, path }. Tolerates scheme-less
- *  tokens ("pentest-ground.com:5013/graphql") and bare hosts ("api.acme.io"). */
+ *  tokens ("acme.com:5013/graphql") and bare hosts ("api.acme.io"). */
 function splitTarget(raw: string): { host: string; path: string | null } | null {
   const t = (raw || "").trim();
   if (!t) return null;

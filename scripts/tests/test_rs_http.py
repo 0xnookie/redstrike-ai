@@ -583,6 +583,21 @@ class TestScopeLoading(unittest.TestCase):
         self.assertEqual(rs_http.classify("admin.example.com", scope), "out")
         self.assertEqual(rs_http.classify("app.example.com", scope), "in")
 
+    def test_exact_in_scope_survives_covering_wildcard_exclude(self):
+        # REGRESSION: a brief that lists exact in-scope hosts AND excludes the parent wildcard
+        # (the "only these subdomains" idiom) must keep the listed hosts in scope — the old
+        # blanket "excludes win" refused every explicitly in-scope target.
+        scope = {
+            "in_scope": {"domains": ["www.example.com", "api.example.com"], "cidrs": [], "urls": []},
+            "out_of_scope": {"domains": ["*.example.com", "admin.example.com"], "cidrs": []},
+            "rules": {"rate_limit_rps": 5},
+        }
+        self.assertEqual(rs_http.classify("www.example.com", scope), "in")
+        self.assertEqual(rs_http.classify("api.example.com", scope), "in")
+        self.assertEqual(rs_http.classify("admin.example.com", scope), "out")   # exact exclude wins
+        self.assertEqual(rs_http.classify("tracker.example.com", scope), "out")  # unlisted -> wildcard
+        self.assertTrue(rs_http.scope_verdict("https://www.example.com/x", scope)[0])
+
     def test_falls_back_to_scope_json(self):
         tmp, eng = _eng()
         self.addCleanup(tmp.cleanup)

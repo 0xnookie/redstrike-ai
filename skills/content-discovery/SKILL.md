@@ -63,9 +63,18 @@ lower-noise sources come first (they matter double under a stealth/rate cap):
 4. **Build custom wordlist** (osint terms + crawl path-segments + js strings + a base list) · `cewl` + synth · `custom_wordlist.txt`
 5. Directory/file brute-force (custom + standard list, rate-limited) · `ffuf`/`feroxbuster` · `endpoints.txt`
 6. Parameter discovery (from crawl + active mining) · `arjun`/`x8` + `grep` · `params.txt`
-7. Consolidate · synth · `content.json`
-8. Emit summary · synth · `summary.md`
-9. /REVIEW SKILL · `review.md`
+7. **Harvest redirect candidates** (params flagged by NAME *or* URL-ish VALUE, re-joined to their route) · `scripts/redirect_candidates.py --engagement <dir>` · `redirect_candidates.json`
+8. Consolidate · synth · `content.json`
+9. Emit summary · synth · `summary.md`
+10. /REVIEW SKILL · `review.md`
+
+> **KEEP `crawl.txt` RAW.** It is the lossless source the surface ledger (`surface.py --plan`) reads to
+> guarantee no discovered param escapes coverage. NEVER pre-template paths (`/go/launch` →
+> `/go/{action}`) or strip query strings/values in `crawl.txt` — do that only in the *consolidated*
+> `endpoints.txt`/`content.json`. A param's VALUE (an absolute URL) is itself a lead and must survive.
+> **Operator-surfaced leads:** any URL you find out-of-band (a pasted Katana/Burp line recon's own crawl
+> never reached) goes one-per-line in `content-discovery/redirect_leads.txt` — it is harvested and enters
+> the surface ledger as first-class surface, so it can never be silently lost.
 
 ## Tools
 - `katana`/`hakrawler`/`gospider` (crawl), `gau`/`waymore` (historical), `cewl` + synth (wordlist), `ffuf`/`feroxbuster`/`gobuster`/`dirsearch`/`dirb` (brute-force), `arjun`/`paramspider`/`x8` (params), `wafw00f` (WAF fingerprint)
@@ -78,7 +87,7 @@ lower-noise sources come first (they matter double under a stealth/rate cap):
 - `refs/content_discovery_refs.md`
 
 ## Outputs
-`crawl.txt` · `endpoints.txt` · `params.txt` · `custom_wordlist.txt` · `content.json` · `summary.md` · `logs/` ·
+`crawl.txt` (RAW, lossless) · `redirect_candidates.json` · `endpoints.txt` · `params.txt` · `custom_wordlist.txt` · `content.json` · `summary.md` · `logs/` ·
 `recon_depth.json` (per-host discovery rungs + authed-surface rungs) · `api_specs/` (discovered OpenAPI/GraphQL
 spec(s) → `scripts/surface.py --plan` explodes every operation × method × parameter into the surface ledger)
 

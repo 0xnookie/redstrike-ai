@@ -69,7 +69,7 @@ approval grant satisfies the write-safety check:
 2. **If none exists, STOP for explicit operator confirm.** A production-write / destructive grant with no
    revert route is REFUSED until the operator records `irreversible_ack: true` on the grant — an explicit
    acknowledgement that the write is non-reversible and the test residue is accepted. (This is what the
-   un-deletable 20min test comment lacked: a production-write grant with no revert route rode through
+   un-deletable example test comment lacked: a production-write grant with no revert route rode through
    unchecked.)
 3. **PREFER a read-only readback.** The refusal message points back here: a GET readback that already
    confirms the finding keeps it provable without leaving uncleanable state — reach for `irreversible_ack`

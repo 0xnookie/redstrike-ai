@@ -1,7 +1,7 @@
 // Turn the flat asset list into a domain hierarchy for the asset mindmap.
 //
 // Hosts are inserted into a reverse-DNS trie (so a.b.example.com nests under b →
-// example.com), single-child non-host chains are path-compressed (at→gv→wien.gv.at
+// example.com), single-child non-host chains are path-compressed (x→y→x.y.example.com
 // becomes one node), risk/findings/host counts are aggregated up every branch, and
 // large flat groups of plain untested hosts are folded into alphabetical buckets so
 // the tree stays navigable. Risky / has-findings hosts are kept OUT of buckets so
@@ -81,7 +81,7 @@ export function buildAssetTree(
       id: nid(),
       label: isRoot ? (cur.full || orgName || "scope") : cur.label,
       full: cur.full,
-      // isRoot wins: the apex can itself be a live host (e.g. wien.gv.at), but it must
+      // isRoot wins: the apex can itself be a live host (e.g. example.com), but it must
       // still render + behave as the tree root, not a leaf.
       kind: isRoot ? "root" : cur.asset ? "host" : "domain",
       asset: cur.asset,
