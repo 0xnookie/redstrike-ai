@@ -156,7 +156,7 @@ class TestJwtExpPreflight(unittest.TestCase):
         jwt = _mint_jwt(2_000_000_000)
         self.assertEqual(lr.decode_jwt_exp(jwt), 2_000_000_000)
         # a JWT embedded in a cookie blob (Authorization=...) is still found
-        blob = f"20min-Session=opaquevalue; Authorization={jwt}"
+        blob = f"example-Session=opaquevalue; Authorization={jwt}"
         self.assertEqual(lr.decode_jwt_exp(blob), 2_000_000_000)
 
     def test_decode_jwt_exp_rejects_garbage(self):

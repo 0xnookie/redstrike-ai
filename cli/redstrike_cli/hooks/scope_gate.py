@@ -389,32 +389,73 @@ def is_ignorable(token: str) -> bool:
     return host.endswith(_IGNORABLE_TLDS)
 
 
+def _domain_spec(host: str, pattern: str):
+    """Specificity of a scope `pattern` matching `host`, or None if it does not match.
+    An exact host match outranks a ``*.`` wildcard match; among wildcards a longer base
+    (more labels) is more specific. Returns a comparable tuple — higher == more specific."""
+    host = normalize_host(host)
+    pattern = normalize_host(pattern)
+    if pattern.startswith("*."):
+        base = pattern[2:]
+        if host == base or host.endswith("." + base):
+            return (1, len(base))
+        return None
+    return (2, len(pattern)) if host == pattern else None
+
+
+def _best_domain_spec(host: str, patterns):
+    best = None
+    for p in patterns or []:
+        s = _domain_spec(host, p)
+        if s is not None and (best is None or s > best):
+            best = s
+    return best
+
+
+def _best_cidr_prefix(ip, cidrs):
+    """Longest (most specific) matching CIDR prefix length covering `ip`, or None."""
+    best = None
+    for c in cidrs or []:
+        try:
+            net = ipaddress.ip_network(c, strict=False)
+        except ValueError:
+            continue
+        if ip in net and (best is None or net.prefixlen > best):
+            best = net.prefixlen
+    return best
+
+
 def classify(token: str, scope: dict) -> str:
-    """Return 'out', 'in', or 'unknown' for a host or IP token."""
+    """Return 'out', 'in', or 'unknown' for a host or IP token.
+
+    Precedence is MOST-SPECIFIC-MATCH-WINS, ties resolved to 'out' (fail-safe). An exact
+    exclude still beats a wildcard include (admin.example.com out of *.example.com), AND an
+    explicitly listed exact host beats a broad wildcard exclude (a listed www.example.com stays
+    in scope even when the brief also excludes *.example.com). The old blanket "excludes always
+    win" silently put EVERY explicitly in-scope host out of scope whenever the brief also carried
+    a covering wildcard exclude — a very common way to author "only the listed subdomains" — so
+    the sanctioned tooling refused the real targets and operators fell back to un-audited curl."""
     ins = scope.get("in_scope", {}) or {}
     out = scope.get("out_of_scope", {}) or {}
     ip = _as_ip(token)
     host = normalize_host(token)
-    # explicit excludes win
     if ip is not None:
-        if ip_in_cidrs(ip, out.get("cidrs", []) or []):
+        out_p = _best_cidr_prefix(ip, out.get("cidrs", []) or [])
+        in_p = _best_cidr_prefix(ip, ins.get("cidrs", []) or [])
+        if out_p is not None and (in_p is None or out_p >= in_p):
             return "out"
-    else:
-        if any(domain_matches(host, p) for p in (out.get("domains", []) or [])):
-            return "out"
-    # in scope
-    if ip is not None:
-        if ip_in_cidrs(ip, ins.get("cidrs", []) or []):
-            return "in"
-    else:
-        if any(domain_matches(host, p) for p in (ins.get("domains", []) or [])):
-            return "in"
-        # hosts embedded in in_scope.urls count too
-        for u in ins.get("urls", []) or []:
+        return "in" if in_p is not None else "unknown"
+    out_spec = _best_domain_spec(host, out.get("domains", []) or [])
+    in_spec = _best_domain_spec(host, ins.get("domains", []) or [])
+    if in_spec is None:
+        for u in ins.get("urls", []) or []:        # hosts embedded in in_scope.urls count too
             uh = _host_of_url(u)
-            if uh and domain_matches(host, uh):
-                return "in"
-    return "unknown"
+            s = _domain_spec(host, uh) if uh else None
+            if s is not None and (in_spec is None or s > in_spec):
+                in_spec = s
+    if out_spec is not None and (in_spec is None or out_spec >= in_spec):
+        return "out"
+    return "in" if in_spec is not None else "unknown"
 
 
 def _host_of_url(url: str) -> str | None:

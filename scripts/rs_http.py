@@ -216,30 +216,67 @@ def host_of_url(url: str):
         return None
 
 
+def _domain_spec(host: str, pattern: str):
+    """Specificity of a scope `pattern` matching `host`, or None if it does not match.
+    An exact host match outranks a ``*.`` wildcard; among wildcards a longer base is more
+    specific. Returns a comparable tuple — higher == more specific."""
+    host, pattern = normalize_host(host), normalize_host(pattern)
+    if pattern.startswith("*."):
+        base = pattern[2:]
+        if host == base or host.endswith("." + base):
+            return (1, len(base))
+        return None
+    return (2, len(pattern)) if host == pattern else None
+
+
+def _best_domain_spec(host: str, patterns):
+    best = None
+    for p in patterns or []:
+        s = _domain_spec(host, p)
+        if s is not None and (best is None or s > best):
+            best = s
+    return best
+
+
+def _best_cidr_prefix(ip, cidrs):
+    """Longest (most specific) matching CIDR prefix length covering `ip`, or None."""
+    best = None
+    for c in cidrs or []:
+        try:
+            net = ipaddress.ip_network(c, strict=False)
+        except ValueError:
+            continue
+        if ip in net and (best is None or net.prefixlen > best):
+            best = net.prefixlen
+    return best
+
+
 def classify(token: str, scope: dict) -> str:
-    """'out' (explicitly excluded), 'in' (matched by in_scope), or 'unknown'. Explicit excludes win."""
+    """'out', 'in', or 'unknown'. MOST-SPECIFIC-MATCH-WINS, ties -> 'out' (fail-safe): an exact
+    exclude beats a wildcard include AND an exact include beats a broad wildcard exclude. Mirrors
+    scope_gate.classify. A blanket 'excludes win' silently put every explicitly in-scope host out
+    of scope whenever the brief also carried a covering `*.` wildcard exclude."""
     ins = scope.get("in_scope", {}) or {}
     out = scope.get("out_of_scope", {}) or {}
     ip = _as_ip(token)
     host = normalize_host(token)
-    # explicit excludes win
     if ip is not None:
-        if ip_in_cidrs(ip, out.get("cidrs", [])):
+        out_p = _best_cidr_prefix(ip, out.get("cidrs", []) or [])
+        in_p = _best_cidr_prefix(ip, ins.get("cidrs", []) or [])
+        if out_p is not None and (in_p is None or out_p >= in_p):
             return "out"
-    elif any(domain_matches(host, p) for p in (out.get("domains", []) or [])):
-        return "out"
-    # in scope
-    if ip is not None:
-        if ip_in_cidrs(ip, ins.get("cidrs", [])):
-            return "in"
-    else:
-        if any(domain_matches(host, p) for p in (ins.get("domains", []) or [])):
-            return "in"
+        return "in" if in_p is not None else "unknown"
+    out_spec = _best_domain_spec(host, out.get("domains", []) or [])
+    in_spec = _best_domain_spec(host, ins.get("domains", []) or [])
+    if in_spec is None:
         for u in ins.get("urls", []) or []:        # hosts embedded in in_scope.urls count too
             uh = host_of_url(u)
-            if uh and domain_matches(host, uh):
-                return "in"
-    return "unknown"
+            s = _domain_spec(host, uh) if uh else None
+            if s is not None and (in_spec is None or s > in_spec):
+                in_spec = s
+    if out_spec is not None and (in_spec is None or out_spec >= in_spec):
+        return "out"
+    return "in" if in_spec is not None else "unknown"
 
 
 def scope_verdict(url: str, scope: dict) -> tuple[bool, str]:
@@ -495,7 +532,7 @@ def _grant_write_safety_ok(grant: dict) -> tuple[bool, str]:
     """D5(a) HARD pre-write safety check: (ok, reason) for whether a covering grant may actually carry a
     mutating write. Encodes "probe for a delete route FIRST; if none, STOP for explicit operator confirm;
     PREFER a read-only readback to prove a write" (redstrike-nonreversible-write-approval / write-vs-probe.md)
-    as a mechanical gate — the 20min incident left an un-deletable test comment because a production-write
+    as a mechanical gate — the example incident left an un-deletable test comment because a production-write
     grant with no recorded revert route passed unchecked.
 
     Rules (a grant has a RECORDED REVERT ROUTE iff it carries `delete_path` or `cleanup_method`):
@@ -1262,6 +1299,14 @@ def selftest() -> int:
     assert classify("portal.acme.io", scope) == "in"          # host from in_scope.urls
     assert scope_verdict("https://admin.example.com/x", scope)[0] is False
     assert scope_verdict("https://app.example.com/x", scope)[0] is True
+    # REGRESSION: an explicitly listed exact in-scope host must survive a covering `*.` wildcard
+    # exclude (the old "excludes always win" put every listed host out of scope).
+    wild = {"in_scope": {"domains": ["www.example.com", "api.example.com"], "cidrs": [], "urls": []},
+            "out_of_scope": {"domains": ["*.example.com", "admin.example.com"], "cidrs": []}}
+    assert classify("www.example.com", wild) == "in"        # exact include beats *.example.com exclude
+    assert classify("api.example.com", wild) == "in"
+    assert classify("admin.example.com", wild) == "out"     # exact exclude still wins
+    assert classify("tracker.example.com", wild) == "out"   # unlisted sub caught by *.example.com
     # rps resolution + throttle
     assert resolve_rps(scope) == 5.0
     assert resolve_rps({"rules": {}}) == DEFAULT_RPS

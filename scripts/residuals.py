@@ -19,7 +19,7 @@ target-side artifact and never mask a gap):
      pipeline already records -- the `cleanup{removed:true}` block on a finding and the `cleanup.md` the
      upload-rce / persistence skills write -- and SURFACES any un-cleaned residual LOUDLY (stderr +
      runtime/error.log + runtime/residuals_summary.json + a report appendix). An un-reverted NON-reversible
-     write (the recorded 20min un-deletable test comment) is a FLAGGED residual -- reported, not silently
+     write (the recorded example un-deletable test comment) is a FLAGGED residual -- reported, not silently
      omitted. The reaper SURFACES; it NEVER auto-deletes a real target-side artifact (that stays on the
      per-finding cleanup path).
 

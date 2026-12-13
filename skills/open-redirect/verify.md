@@ -17,6 +17,14 @@ attacker-controlled EXTERNAL origin — re-run with curl/browser and inspect whe
 - [ ] **Not a self-only / unreachable path.** Delivery = victim opens the crafted link (valid).
 - [ ] **In scope.**
 
+## Negative-verdict discipline (catch the false NEGATIVE, not just the false positive)
+An empty `findings.json` is a PASS only if the dismissal was earned. Before accepting "no open redirect":
+- [ ] Every URL-valued / reflected candidate that returned **no `Location` header** has a browser/DOM
+      result in `logs/` — a `curl -I`-only NOT_VULN on a param reflected into the body/JS is INVALID
+      (the sink is likely `window.location.*`). Bounce for a `chrome-devtools-mcp` check.
+- [ ] No templated route (`/x/{seg}`) was dismissed from a single synthetic segment value — the REAL
+      crawl segment values were tested with the redirect param.
+
 ## CVSS integrity
 Baseline open redirect ~`AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:N/A:N` (Low). Any High/Critical requires the
 chained-impact evidence (token theft shown, SSRF reaching internal, XSS executing). Reject inflation.

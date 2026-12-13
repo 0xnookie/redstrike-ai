@@ -180,7 +180,7 @@ def _discover_findings(eng: Path) -> list:
 
 
 # --- orphan findings-file detection (QW-3) --------------------------------------------------------------- #
-# The real incident (20min-2026-11-25, bola-bfla): an executor wrote `bola-bfla/findings_authed_bfla.json`
+# The real incident (example-2026-11-25, bola-bfla): an executor wrote `bola-bfla/findings_authed_bfla.json`
 # (a non-default name chosen to avoid clobbering the unauth pass). But close.py / verify_completion / dedup /
 # reporting all discover findings by the EXACT name `findings.json` — so the non-canonical file was invisible
 # and close.py recorded a FALSE `findings=0 / clean-tested`, contradicting the real accepted finding. We do

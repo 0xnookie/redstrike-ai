@@ -2,10 +2,14 @@
 # `- [ ]` = NOT done, MUST be re-run · `- [x]` = done.
 
 ## Collect
-- [ ] Redirect params collected (js-analysis groups + observed)
+- [ ] `redirect_candidates.py` run — leads harvested from raw crawl by NAME *and* URL-ish VALUE
+- [ ] Operator-surfaced leads folded in (`content-discovery/redirect_leads.txt`, pasted Katana URLs)
+- [ ] Redirect params collected (candidates + crawl-with-values + js-analysis groups + observed)
+- [ ] Templated routes (`/x/{seg}`) expanded to their REAL crawl segment values (no synthetic-value generalization)
 
 ## Probe
 - [ ] Mechanism per param (Location 3xx / JS location / meta refresh)
+- [ ] Reflection-without-`Location` escalated to a browser/DOM check (never a curl-only NOT_VULN)
 - [ ] Payloads tested
   - [ ] scheme-relative // and absolute
   - [ ] allowlist bypass (pre/post-domain, @, \, #, unicode, CRLF)

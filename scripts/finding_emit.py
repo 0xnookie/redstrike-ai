@@ -2,9 +2,9 @@
 """
 finding_emit.py -- the SINGLE owner of finding emission (shift-left, QW-1).
 
-WHY THIS EXISTS (20min-2026-11-25 retro, incident 1):
+WHY THIS EXISTS (example-2026-11-25 retro, incident 1):
   An executor hand-authored a finding that violated skills/_contract/finding.schema.json on ~8 axes at
-  once -- an invented slug id (`RS-20min-bfla-extcomment-author-spoof`), TitleCase `severity:"Low"`, ~11
+  once -- an invented slug id (`RS-example-bfla-extcomment-author-spoof`), TitleCase `severity:"Low"`, ~11
   non-schema props (`class`, `endpoint`, `method`, `severity_rationale`, ...), and `evidence` as a prose
   STRING instead of a list of {type,ref}. The only validator is verify_completion.py, which runs DOWNSTREAM
   (at the completion gate, after a report exists) and prints a TRUNCATED [:4] slice of errors per run -- so
@@ -360,7 +360,7 @@ def selftest() -> int:
         ok, _lines, n = validate_file_obj(skeleton(year=2026))
         assert ok and n == 0, (_lines, n)
         # a bad finding flags id / severity-case / extra-prop / string-evidence, ALL of them (not truncated).
-        bad = {"id": "RS-20min-x", "title": "t", "asset": "a", "category": {"cwe": "CWE-1"},
+        bad = {"id": "RS-example-x", "title": "t", "asset": "a", "category": {"cwe": "CWE-1"},
                "severity": "Low", "confidence": "confirmed", "status": "open",
                "evidence": "prose string", "reproduction": ["x"], "endpoint": "/e", "method": "GET"}
         viols = validate_finding(bad)
