@@ -36,6 +36,54 @@ from pathlib import Path
 
 from . import audit as auditmod
 
+# --- scripts/ module access (recon_norm + recall_audit) ----------------------
+# diagnostics.py lives in cli/redstrike_cli/; the recon normalizer + the recall-audit engine live in
+# scripts/. We PATH-load them (cached) so the recon host-keying + the recon-completeness rollup route
+# through the ONE canonical normalizer (recon_norm) and reuse the recall-audit provenance engine rather
+# than re-rolling either. Best-effort — a loader hiccup degrades to a safe fallback, never crashes.
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]  # cli/redstrike_cli/diagnostics.py -> repo root
+
+
+_RECON_NORM = None
+_RECALL_AUDIT = None
+
+
+def _recon_norm():
+    """The canonical recon normalizer module (scripts/recon_norm.py), path-loaded + cached."""
+    global _RECON_NORM
+    if _RECON_NORM is None:
+        import importlib.util
+        import sys as _sys
+        p = _repo_root() / "scripts" / "recon_norm.py"
+        spec = importlib.util.spec_from_file_location("rs_recon_norm_diag", p)
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules["rs_recon_norm_diag"] = mod
+        spec.loader.exec_module(mod)
+        _RECON_NORM = mod
+    return _RECON_NORM
+
+
+def _recall_audit():
+    """The recall-audit engine module (scripts/recall_audit.py), path-loaded + cached. scripts/ goes on
+    sys.path first so recall_audit's own sibling imports (escalation / value_rank / recon_norm) resolve."""
+    global _RECALL_AUDIT
+    if _RECALL_AUDIT is None:
+        import importlib.util
+        import sys as _sys
+        root = _repo_root()
+        scripts = str(root / "scripts")
+        if scripts not in _sys.path:
+            _sys.path.insert(0, scripts)
+        p = root / "scripts" / "recall_audit.py"
+        spec = importlib.util.spec_from_file_location("rs_recall_audit_diag", p)
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules["rs_recall_audit_diag"] = mod
+        spec.loader.exec_module(mod)
+        _RECALL_AUDIT = mod
+    return _RECALL_AUDIT
+
+
 # --- schema version ----------------------------------------------------------
 # Bumped to 2 when the optional per-run ``tooling_health`` block was added (toolchain preflight →
 # runtime/tooling.json). Written into the diagnostics document as the drift guard the schema reserves.
@@ -436,6 +484,10 @@ def classify_outcome(summary: dict, coverage_ledger: dict | None,
 
 # --- recon / phase / gate summaries (pure) -----------------------------------
 def _live_hosts(host_discovery: dict | None) -> int:
+    """Count of DISTINCT live hosts, keyed by the canonical host NAME (recon_norm.host_name — the ONE
+    normalizer) so the same host recorded two ways (bare / full URL / host:port) counts once; a host
+    with ``live: false`` is excluded. A live entry with no resolvable name still counts as one host.
+    0 when absent/unreadable. Routes host-keying through recon_norm, not a local copy (H-F)."""
     if not isinstance(host_discovery, dict):
         return 0
     arr = host_discovery.get("live_hosts")
@@ -443,7 +495,28 @@ def _live_hosts(host_discovery: dict | None) -> int:
         arr = host_discovery.get("hosts")
     if not isinstance(arr, list):
         return 0
-    return sum(1 for h in arr if isinstance(h, dict) and h.get("live", True) is not False)
+    try:
+        host_name = _recon_norm().host_name
+    except Exception:
+        host_name = None
+    names: set = set()
+    nameless = 0
+    for h in arr:
+        if isinstance(h, dict):
+            if h.get("live", True) is False:
+                continue
+            raw = h.get("host") or h.get("hostname") or h.get("url") or h.get("address")
+        elif isinstance(h, str):
+            raw = h
+        else:
+            continue
+        if raw is None or not str(raw).strip():
+            if isinstance(h, dict):
+                nameless += 1  # a live host with no recorded name is still one live host
+            continue
+        key = (host_name(raw) if host_name else "") or str(raw).strip()
+        names.add(key)
+    return len(names) + nameless
 
 
 def empty_recon(surface_ledger: dict | None, signals: dict | None,
@@ -493,18 +566,140 @@ def _surface_status(surface_ledger: dict | None) -> str:
     return f"{tested} tested"
 
 
+# --- recon-completeness rollup (T2.3) ----------------------------------------
+# The LOCKED shape the console reads (do not deviate). Computed from the SAME C-Tier1 provenance the
+# recall-audit source-provenance floor consumes (osint / host-discovery source_provenance), the
+# content-discovery recon_depth map, and the live-host set — reusing the recall_audit engine so this
+# never re-rolls the "did this source RUN" rule. It turns the console's bare green into "recon N%
+# complete; these sources NOT run" instead of a false 100% on a thin, partially-failed recon.
+_RECON_COMPLETENESS_UNAVAILABLE = {
+    "pct": 0.0, "headline": "recon completeness unavailable",
+    "sources_not_run": [], "feeders": {},
+}
+
+
+def recon_completeness(eng=None, *, osint: dict | None = None, host_discovery: dict | None = None,
+                       recon_depth: dict | None = None, hosts_live=None,
+                       degraded_tools=None, apex_registered: bool = True) -> dict:
+    """The recon-COMPLETENESS rollup (LOCKED shape). Either resolve the inputs from an engagement dir
+    (``eng``) via the recall-audit loaders, or inject them for unit-testing. ``pct`` is a weighted
+    fraction of (declared+run OSINT/host-discovery sources + content-discovery recon rungs mapped);
+    absent provenance yields a LOW pct + the full not-run list, never a false 100%. Best-effort —
+    never raises on malformed inputs."""
+    ra = None
+    eng_p = Path(eng) if eng is not None else None
+    # resolve inputs from disk only when none were injected (pure-inputs mode skips all I/O).
+    if eng is not None and all(x is None for x in (osint, host_discovery, recon_depth, hosts_live)):
+        try:
+            ra = _recall_audit()
+            osint_doc = ra._load_osint(eng_p)
+            hd_doc = ra._load_host_discovery_doc(eng_p)
+            osp = ra._source_provenance(ra._load_provenance_file(eng_p, "osint")) \
+                or ra._source_provenance(osint_doc)
+            hsp = ra._source_provenance(ra._load_provenance_file(eng_p, "host-discovery")) \
+                or ra._source_provenance(hd_doc)
+            o = osp.get("osint") if isinstance(osp.get("osint"), dict) else osp
+            h = hsp.get("host_discovery") if isinstance(hsp.get("host_discovery"), dict) else hsp
+            osint = o if isinstance(o, dict) else {}
+            host_discovery = h if isinstance(h, dict) else {}
+            recon_depth = ra._load_recon_depth(eng_p)
+            hosts_live = ra._live_host_names(eng_p)
+            degraded_tools = ra._degraded_tools(eng_p)
+            for d in (osp, hsp, osint_doc, hd_doc):
+                if isinstance(d, dict) and isinstance(d.get("apex_registered"), bool):
+                    apex_registered = d.get("apex_registered")
+                    break
+        except Exception:
+            ra = None
+    if ra is None:
+        try:
+            ra = _recall_audit()
+        except Exception:
+            return dict(_RECON_COMPLETENESS_UNAVAILABLE)
+
+    osint = osint if isinstance(osint, dict) else {}
+    host_discovery = host_discovery if isinstance(host_discovery, dict) else {}
+    hosts_live = list(hosts_live or [])
+    degraded = set(degraded_tools or ())
+    host_name = ra._recon_host_norm  # canonical host NAME key (routes to recon_norm.host_name)
+
+    # per-source run status: reuse the recall-audit provenance engine (one source of "did it run").
+    gaps = ra.source_provenance_gaps(osint, host_discovery, apex_registered=apex_registered,
+                                     degraded_tools=degraded, eng=eng_p)
+    _NOTRUN = {"recon-source-incomplete", "source-tool-degraded"}
+
+    def _feeder(label, source_set, declared_dict):
+        not_run, suspicious = [], []
+        for src in sorted(source_set):
+            gt = {g["type"] for g in gaps if g.get("feeder") == label and g.get("source") == src}
+            if gt & _NOTRUN:
+                not_run.append(src)
+            if "suspicious-empty-source" in gt:
+                suspicious.append(src)
+        total = len(source_set)
+        return {"declared": bool(declared_dict), "sources_total": total,
+                "sources_run": total - len(not_run), "not_run": not_run,
+                "suspicious_empty": suspicious}, not_run
+
+    osint_f, osint_nr = _feeder("osint", ra.OSINT_SOURCES, osint)
+    hd_f, hd_nr = _feeder("host-discovery", ra.HOSTDISC_SOURCES, host_discovery)
+
+    # content-discovery: per-host recon-rung mapping (the depth floor), keyed by canonical host name.
+    rungs = list(ra.RECON_RUNGS)
+    declared = {}
+    for hh in (recon_depth or {}).get("hosts") or []:
+        if isinstance(hh, dict) and (hh.get("host") or hh.get("name")):
+            declared[host_name(hh.get("host") or hh.get("name"))] = (
+                hh.get("rungs") if isinstance(hh.get("rungs"), dict) else {})
+    seen: set = set()
+    hosts_total = hosts_mapped = rungs_run = rungs_total = 0
+    for host in hosts_live:
+        key = host_name(host)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        hosts_total += 1
+        rungs_total += len(rungs)
+        rdecl = declared.get(key)
+        if rdecl is None:
+            continue
+        ran = sum(1 for r in rungs if ra._rung_satisfied(rdecl.get(r), eng_p))
+        rungs_run += ran
+        if ran == len(rungs):
+            hosts_mapped += 1
+    content_f = {"hosts_total": hosts_total, "hosts_mapped": hosts_mapped,
+                 "rungs_run": rungs_run, "rungs_total": rungs_total}
+
+    total_units = osint_f["sources_total"] + hd_f["sources_total"] + rungs_total
+    run_units = osint_f["sources_run"] + hd_f["sources_run"] + rungs_run
+    pct = round(100.0 * run_units / total_units, 1) if total_units else 0.0
+    sources_not_run = [f"osint.{s}" for s in osint_nr] + [f"host-discovery.{s}" for s in hd_nr]
+    return {
+        "pct": pct,
+        "headline": f"recon {pct}% complete; {len(sources_not_run)} source(s) not run",
+        "sources_not_run": sources_not_run,
+        "feeders": {"osint": osint_f, "host-discovery": hd_f, "content-discovery": content_f},
+    }
+
+
 def gate_summary(coverage_ledger: dict | None, surface_ledger: dict | None,
-                 findings_count: int, recall_audit: dict | None = None) -> dict:
+                 findings_count: int, recall_audit: dict | None = None,
+                 recon_completeness: dict | None = None) -> dict:
     if isinstance(recall_audit, dict):
         recall = str(recall_audit.get("status") or recall_audit.get("verdict") or "present")
     else:
         recall = "n/a"
-    return {
+    out = {
         "coverage": _coverage_status(coverage_ledger),
         "surface": _surface_status(surface_ledger),
         "recall": recall,
         "findings": int(findings_count),
     }
+    # recon_completeness (T2.3) is appended ONLY when provided, so a hand-built record (the dataclass
+    # default / an interactive close) keeps the original 4-key shape (backward-compatible).
+    if recon_completeness is not None:
+        out["recon_completeness"] = recon_completeness
+    return out
 
 
 # --- accepted-findings count -------------------------------------------------
@@ -609,23 +804,21 @@ def _load_json(path: Path):
 
 def _recon_provenance_gaps(eng_dir) -> list:
     """Best-effort per-source recon-provenance gaps (recall_audit.source_provenance_gaps) for the partial-
-    recon-failure classification (G1). Imports scripts/recall_audit.py by PATH so nothing on sys.path shadows
-    it; [] on any failure (a provenance read must never crash a diagnostics assembly)."""
+    recon-failure classification (G1). Reuses the cached recall-audit loader; [] on any failure (a
+    provenance read must never crash a diagnostics assembly)."""
     try:
-        import importlib.util
-        import sys as _sys
-        root = Path(__file__).resolve().parents[2]  # cli/redstrike_cli/diagnostics.py -> repo root
-        p = root / "scripts" / "recall_audit.py"
-        if not p.is_file():
-            return []
-        _sys.path.insert(0, str(root / "scripts"))  # recall_audit imports escalation / value_rank
-        spec = importlib.util.spec_from_file_location("rs_recall_audit_diag", p)
-        mod = importlib.util.module_from_spec(spec)
-        _sys.modules["rs_recall_audit_diag"] = mod
-        spec.loader.exec_module(mod)
-        return mod._source_provenance_for_engagement(Path(eng_dir))
+        return _recall_audit()._source_provenance_for_engagement(Path(eng_dir))
     except Exception:
         return []
+
+
+def _recon_completeness_safe(eng_dir) -> dict:
+    """recon_completeness for an engagement dir, guaranteed to return the LOCKED shape — never raises,
+    so it can feed gate_summary unconditionally (console always gets the block)."""
+    try:
+        return recon_completeness(eng_dir)
+    except Exception:
+        return dict(_RECON_COMPLETENESS_UNAVAILABLE)
 
 
 def assemble(eng_dir, *, session: str, mode: str, started: str, ended: str,
@@ -669,7 +862,8 @@ def assemble(eng_dir, *, session: str, mode: str, started: str, ended: str,
         transport_health=transport_health,
         empty_recon=empty,
         phase_tally=phase_tally(coverage_ledger),
-        gate_summary=gate_summary(coverage_ledger, surface_ledger, findings_count, recall_audit),
+        gate_summary=gate_summary(coverage_ledger, surface_ledger, findings_count, recall_audit,
+                                  _recon_completeness_safe(eng_dir)),
         tooling_health=tooling_health,
     )
 

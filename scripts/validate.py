@@ -796,11 +796,18 @@ _run_module_selftest("scripts/dangling_dns.py", "dangling_dns")
 # 8c — escalation ladder self-test (empty-class escalation decisions stay deterministic)
 _run_module_selftest("scripts/escalation.py", "escalation")
 
+# 8e0 — recon_norm self-test (the ONE canonical recon normalizer: host_key / host_name / node_key /
+# url_path / param_key — the single source of truth the four gate-spine normalizers route through)
+_run_module_selftest("scripts/recon_norm.py", "recon_norm")
+
 # 8e — surface-coverage ledger self-test (route/validate/plan stay deterministic)
 _run_module_selftest("scripts/surface.py", "surface")
 
 # 8f — reconverge self-test (finding->recon re-convergence fixpoint stays deterministic + terminates)
 _run_module_selftest("scripts/reconverge.py", "reconverge")
+
+# 8f2 — recon_converge self-test (intra-recon feeder->feeder seeding fixpoint stays deterministic)
+_run_module_selftest("scripts/recon_converge.py", "recon_converge")
 
 # 8f3 — surface_diff self-test (recon-surface diff across runs: auth-gate flips + new-surface routing)
 _run_module_selftest("scripts/surface_diff.py", "surface_diff")
@@ -1822,6 +1829,64 @@ def check_loop_reason_drift():
 
 
 check_loop_reason_drift()
+
+
+# 23b — recon-normalizer drift-lint (T2.1): the recon host/URL-path/param keying is now defined ONCE in
+# scripts/recon_norm.py (the canonical rule). The four gate-spine modules that USED to each roll their own
+# divergent host-normalizer (surface._host_only kept the port; surface_diff._norm_host stripped the default;
+# recall_audit._recon_host_norm stripped all ports; diagnostics._live_hosts didn't normalize) MUST now route
+# through recon_norm — that drift was the recall bug (H-F). Mirrors the KIND_ROUTES route-target drift guard:
+# assert each module imports/references recon_norm AND that its named normalizer function delegates (is a thin
+# alias) rather than re-rolling the logic. This keeps the ONE canonical rule from rotting back into four.
+RECON_NORM_GATE_SPINE = {
+    "scripts/surface.py": ["_host_only"],
+    "scripts/surface_diff.py": ["_norm_host"],
+    "scripts/recall_audit.py": ["_recon_host_norm"],
+    "cli/redstrike_cli/diagnostics.py": ["_live_hosts"],
+}
+
+
+def check_recon_norm_drift():
+    import ast
+    checked["recon_norm_drift"] = 0
+    canon = ROOT / "scripts" / "recon_norm.py"
+    if not canon.is_file():
+        err("recon_norm drift-lint: scripts/recon_norm.py (the ONE canonical normalizer) is missing")
+        return
+    for rel, fns in RECON_NORM_GATE_SPINE.items():
+        p = ROOT / rel
+        if not p.is_file():
+            err(f"recon_norm drift-lint: {rel} missing (gate-spine normalizer host)")
+            continue
+        src = p.read_text(encoding="utf-8", errors="replace")
+        # (a) the module must reference recon_norm at all (it imports + delegates to it). `_recon_norm`
+        #     (the diagnostics path-load wrapper) contains the substring, so both import styles pass.
+        if "recon_norm" not in src:
+            err(f"recon_norm drift-lint: {rel} never references recon_norm — route its host-normalization "
+                "through the ONE canonical normalizer (scripts/recon_norm.py).")
+            continue
+        try:
+            tree = ast.parse(src)
+        except SyntaxError as e:
+            err(f"recon_norm drift-lint: cannot parse {rel}: {e}")
+            continue
+        found = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in fns:
+                found.add(node.name)
+                body = ast.get_source_segment(src, node) or ""
+                if "recon_norm" not in body:
+                    err(f"recon_norm drift-lint: {rel}::{node.name} re-rolls its own host normalizer instead "
+                        "of routing through recon_norm — the four gate-spine normalizers MUST share the one "
+                        "canonical rule (H-F). Make it a thin alias to recon_norm.")
+                else:
+                    checked["recon_norm_drift"] += 1
+        for missing in sorted(set(fns) - found):
+            err(f"recon_norm drift-lint: {rel} no longer defines {missing} — the drift-lint watch-list is "
+                "stale (a gate-spine normalizer was renamed; update RECON_NORM_GATE_SPINE in validate.py).")
+
+
+check_recon_norm_drift()
 
 
 # 24 — reviewer-count reconcile: the per-class `*-verify` reviewer population (the reviewer-discipline
