@@ -3,7 +3,7 @@
 // severity, verdict, coverage, status — so the console reads like a real pentest
 // console: calm monochrome shell, meaningful color where it carries information.
 
-import type { Severity, Verdict, Confidence, ChainFeasibility, AgentStatus, EngagementStatus, TransportClass } from "./types";
+import type { Severity, Verdict, Confidence, ChainFeasibility, AgentStatus, EngagementStatus, TransportClass, CoverageStatus } from "./types";
 
 /** foreground at a given alpha — for neutral, theme-adaptive accents. */
 export const ink = (a: number) => `rgb(var(--fg) / ${a})`;
@@ -51,6 +51,20 @@ export const ENGAGEMENT_STATUS: Record<EngagementStatus, { label: string; color:
   completed: { label: "Completed", color: "#22c55e" },
   scoping: { label: "Scoping", color: "#9ca3af" },
 };
+
+/** task-board status → tone (used by the Tasks view's StatusBadge). Keyed by CoverageStatus:
+ *  the task `status` reuses that enum (pending | attempted | blocked | skipped | n/a | pipeline). */
+export const TASK_STATUS: Record<CoverageStatus, { label: string; color: string }> = {
+  pending: { label: "Pending", color: "#3b82f6" },
+  attempted: { label: "Attempted", color: "#22c55e" },
+  blocked: { label: "Blocked", color: "#f59e0b" },
+  skipped: { label: "Skipped", color: "#94a3b8" },
+  "n/a": { label: "Out of phase", color: "#64748b" },
+  pipeline: { label: "Pipeline", color: "#a78bfa" },
+};
+export function taskStatusMeta(s?: string) {
+  return TASK_STATUS[s as CoverageStatus] ?? fallbackMeta(s);
+}
 
 /** coverage of an asset (used by the asset map + assets table). */
 export const COVERAGE = {

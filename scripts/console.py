@@ -69,6 +69,11 @@ WANTED = {
     "notebook.json": ["notebook.json"],
     "diagnostics.json": ["diagnostics.json"],
     "reasoning_trace.json": ["reasoning_trace.json"],
+    # runtime projections the console's Traffic (folded HTTP history) + Tasks (hunt task board)
+    # views read; written under runtime/ by scripts/traffic.py + scripts/tasks.py, served flat
+    # (shallowest basename) exactly like diagnostics.json.
+    "traffic.json": ["traffic.json"],
+    "tasks.json": ["tasks.json"],
     # white-box (source-audit) surfaces the console's Source Map / Source Assets views read.
     # surface_ledger.json sits at the engagement root; source_context.json is nested under
     # source-audit/ — its canonical key carries that served sub-path so resolve() maps
@@ -247,6 +252,10 @@ _SV_CONFIG = {
     "reasoning_trace.json": ("reasoning_trace.schema.json", True),
     "scope.json": ("scope.schema.json", True),
     "js_recon.json": ("js_findings.schema.json", False),
+    # traffic folds into the SAME canonical exchange shape http_history serves; tasks has its own
+    # authored schema. Both lenient (benign extra/optional keys never flag; a wrong type still does).
+    "traffic.json": ("http_history.schema.json", True),
+    "tasks.json": ("tasks.schema.json", True),
 }
 
 # js_recon stream key -> the $defs entry in js_findings.schema.json each row validates against.

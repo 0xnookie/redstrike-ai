@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/tasks.schema.json",
+  "title": "Redstrike Hunt Task Board",
+  "description": "The console Tasks view's runtime/tasks.json: a deterministic, read-only JOIN (scripts/tasks.py) of an engagement's coverage ledger (per-category run state + depth), surface ledger (discovered surfaces routed to each category), model ledger (who ran each category), the latest diagnostics run record, and the live operator-approval / attack-chain / final-exhaustion queues. One task row per coverage category plus the three cross-cutting lanes and roll-up totals. Adds no finding and sends no request; every underlying input is optional, so a field is empty/null when its source is absent. Served LENIENTLY by the console (only the type/enum of present fields is enforced), but authored strict so the producer's shape stays locked.",
+  "type": "object",
+  "required": ["version", "engagement", "generated_at", "run_status", "tasks", "lanes", "totals"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "description": "schema version of this tasks.json shape." },
+    "engagement": { "type": "string" },
+    "generated_at": { "type": "string", "description": "ISO-8601 Z timestamp of the aggregation." },
+    "run_status": { "$ref": "#/$defs/run_status" },
+    "tasks": { "type": "array", "items": { "$ref": "#/$defs/task" }, "description": "one row per coverage category." },
+    "lanes": { "$ref": "#/$defs/lanes" },
+    "totals": { "$ref": "#/$defs/totals" }
+  },
+  "$defs": {
+    "run_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "outcome", "started", "ended", "findings_count", "degraded_reason", "tool_failures"],
+      "description": "The latest run from runtime/diagnostics.json runs[].",
+      "properties": {
+        "mode": { "type": ["string", "null"] },
+        "outcome": { "type": ["string", "null"] },
+        "started": { "type": ["string", "null"] },
+        "ended": { "type": ["string", "null"] },
+        "findings_count": { "type": "integer", "minimum": 0 },
+        "degraded_reason": { "type": ["string", "null"] },
+        "tool_failures": { "type": "integer", "minimum": 0, "description": "count of tool_failures[] in the run." }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "phase", "status", "attempts", "reason", "findings", "models", "review", "surfaces", "lane"],
+      "description": "One coverage category and its joined state.",
+      "properties": {
+        "id": { "type": "string", "description": "coverage category id." },
+        "name": { "type": "string" },
+        "phase": { "type": "string" },
+        "status": {
+          "enum": ["pending", "attempted", "blocked", "skipped", "n/a", "pipeline"],
+          "description": "the category's coverage status (scripts/coverage.py)."
+        },
+        "attempts": { "type": "integer", "minimum": 0, "description": "distinct probe attempts recorded for this category." },
+        "reason": { "type": ["string", "null"] },
+        "findings": { "$ref": "#/$defs/finding_counts" },
+        "models": { "type": "array", "items": { "$ref": "#/$defs/model" } },
+        "review": { "$ref": "#/$defs/review_counts" },
+        "surfaces": { "type": "array", "items": { "$ref": "#/$defs/surface" } },
+        "lane": {
+          "type": ["string", "null"],
+          "description": "a cross-cutting lane this category is parked in; 'awaiting-chain' when a finding of this category sits in the chain queue, else null."
+        }
+      }
+    },
+    "finding_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "critical", "high", "medium", "low"],
+      "description": "Per-category finding tally by severity (total includes info/unknown; the four buckets do not).",
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "critical": { "type": "integer", "minimum": 0 },
+        "high": { "type": "integer", "minimum": 0 },
+        "medium": { "type": "integer", "minimum": 0 },
+        "low": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "model", "ts"],
+      "description": "A model-ledger entry attributed to this category.",
+      "properties": {
+        "role": { "type": "string" },
+        "model": { "type": "string" },
+        "ts": { "type": "string" }
+      }
+    },
+    "review_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accepted", "rejected", "pending"],
+      "description": "Per-category reviewer-verdict tally (accepted/rejected; everything else is pending).",
+      "properties": {
+        "accepted": { "type": "integer", "minimum": 0 },
+        "rejected": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "surface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "value", "status"],
+      "description": "A surface-ledger entry whose routed_to[] includes this category.",
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string" },
+        "value": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    },
+    "lanes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["awaiting_approval", "awaiting_chain", "final_gate"],
+      "description": "The three cross-cutting queues, independent of any one category.",
+      "properties": {
+        "awaiting_approval": { "type": "array", "items": { "$ref": "#/$defs/approval" } },
+        "awaiting_chain": { "type": "array", "items": { "$ref": "#/$defs/chain" } },
+        "final_gate": { "$ref": "#/$defs/final_gate" }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fingerprint", "tool_name", "summary", "deferred_at"],
+      "description": "A deferred action awaiting operator approval (runtime/approvals_pending.json).",
+      "properties": {
+        "fingerprint": { "type": "string" },
+        "tool_name": { "type": "string" },
+        "summary": { "type": "string" },
+        "deferred_at": { "type": "string" }
+      }
+    },
+    "chain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "class", "title", "asset"],
+      "description": "A finding parked in the attack-chain queue (runtime/chain-pending.json).",
+      "properties": {
+        "id": { "type": "string" },
+        "class": { "type": "string" },
+        "title": { "type": "string" },
+        "asset": { "type": "string" }
+      }
+    },
+    "final_gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict", "reviewed_at", "gaps"],
+      "description": "The engagement-level exhaustion review (runtime/exhaustion_review.json).",
+      "properties": {
+        "verdict": { "type": ["string", "null"] },
+        "reviewed_at": { "type": ["string", "null"] },
+        "gaps": { "type": "integer", "minimum": 0, "description": "count of gaps[] the final reviewer found." }
+      }
+    },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tasks", "open", "attempted", "blocked", "findings"],
+      "description": "Roll-up counts across all task rows.",
+      "properties": {
+        "tasks": { "type": "integer", "minimum": 0 },
+        "open": { "type": "integer", "minimum": 0, "description": "count of status=='pending' rows." },
+        "attempted": { "type": "integer", "minimum": 0 },
+        "blocked": { "type": "integer", "minimum": 0 },
+        "findings": { "type": "integer", "minimum": 0, "description": "sum of per-category findings.total." }
+      }
+    }
+  }
+}

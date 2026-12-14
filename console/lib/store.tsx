@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ConsoleData, Engagement, Finding, AttackChain, Service, Asset, TestRun, CveFeed, CoverageLedger, CveIntel, CveIntelEntry, EngagementStatus, ApiEndpoint, JsFile, JsRecon, ContentMap, HttpHistory, Notebook, Severity, Confidence, SurfaceLedger, SourceContext } from "./types";
+import type { ConsoleData, Engagement, Finding, AttackChain, Service, Asset, TestRun, CveFeed, CoverageLedger, CveIntel, CveIntelEntry, EngagementStatus, ApiEndpoint, JsFile, JsRecon, ContentMap, HttpHistory, TaskBoard, Notebook, Severity, Confidence, SurfaceLedger, SourceContext } from "./types";
 import {
   emptyData, agentRoster, buildServices, buildAssets, overlayAssetFindings,
   deriveAgentStats, deriveActivity, deriveAssetsFromScope, hostRoot,
@@ -14,7 +14,7 @@ import { resolveStatus, type ControlRuns } from "./engagementStatus";
 type Mode = "empty" | "live";
 
 // Each engagement's own findings/chains/services/assets, loaded on demand.
-interface Dataset { findings: Finding[]; chains: AttackChain[]; services: Service[]; assets: Asset[]; apiEndpoints: ApiEndpoint[]; jsFiles: JsFile[]; jsRecon?: JsRecon; coverage?: CoverageLedger; cveIntel?: CveIntel; content?: ContentMap; history?: HttpHistory; notebook?: Notebook; hostRaw?: any; surfaceLedger?: SurfaceLedger; sourceContext?: SourceContext; }
+interface Dataset { findings: Finding[]; chains: AttackChain[]; services: Service[]; assets: Asset[]; apiEndpoints: ApiEndpoint[]; jsFiles: JsFile[]; jsRecon?: JsRecon; coverage?: CoverageLedger; cveIntel?: CveIntel; content?: ContentMap; history?: HttpHistory; traffic?: HttpHistory; tasks?: TaskBoard; notebook?: Notebook; hostRaw?: any; surfaceLedger?: SurfaceLedger; sourceContext?: SourceContext; }
 const EMPTY_DS: Dataset = { findings: [], chains: [], services: [], assets: [], apiEndpoints: [], jsFiles: [] };
 
 const ACTIVE_KEY = "redstrike.activeEngagement";
@@ -39,7 +39,7 @@ const FRESH_FLASH_MS = 2_600;
 const ENG_FILES = [
   "findings_consolidated.json", "host_discovery.json", "attack_chains.json", "coverage_ledger.json",
   "cve_intel.json", "js_analysis.json", "content.json", "http_history.json", "notebook.json", "js_recon.json",
-  "surface_ledger.json", "source-audit/source_context.json",
+  "surface_ledger.json", "source-audit/source_context.json", "traffic.json", "tasks.json",
 ] as const;
 
 /** A response's change signature: status + byte length (the server sends no Last-Modified). */
@@ -90,6 +90,10 @@ interface ConsoleCtx {
   cveIntel: CveIntel | undefined;
   content: ContentMap | undefined;
   history: HttpHistory | undefined;
+  /** the real folded proxy/http log (same shape as history; history is the proxy-export fallback) */
+  traffic: HttpHistory | undefined;
+  /** the engagement task board (tasks.json) */
+  tasks: TaskBoard | undefined;
   notebook: Notebook | undefined;
   hostRaw: any;
   /** white-box source-audit artifacts (undefined on black-box web engagements) */
@@ -216,7 +220,7 @@ const normCveEntries = (arr: any): CveIntelEntry[] | undefined =>
   Array.isArray(arr) ? arr.map(normCveEntry).filter((e): e is CveIntelEntry => e !== null) : undefined;
 
 /** Assemble a dataset from an engagement's parsed canonical files. */
-function datasetFromFiles(cons: any, host: any, chainsFile: any, cover?: any, intel?: any, js?: any, contentFile?: any, historyFile?: any, notebookFile?: any, jsReconFile?: any, surfaceFile?: any, sourceCtxFile?: any): Dataset {
+function datasetFromFiles(cons: any, host: any, chainsFile: any, cover?: any, intel?: any, js?: any, contentFile?: any, historyFile?: any, notebookFile?: any, jsReconFile?: any, surfaceFile?: any, sourceCtxFile?: any, trafficFile?: any, tasksFile?: any): Dataset {
   let findings: Finding[] = [];
   let chains: AttackChain[] = [];
   if (Array.isArray(cons)) {
@@ -253,18 +257,21 @@ function datasetFromFiles(cons: any, host: any, chainsFile: any, cover?: any, in
   const jsRecon = isJsRecon(jsReconFile) ? (jsReconFile as JsRecon) : undefined;
   const content = isContentMap(contentFile) ? (contentFile as ContentMap) : undefined;
   const history = normHistory(historyFile);
+  // traffic reuses the http_history shape (the real folded proxy log); tasks is the task board.
+  const traffic = normHistory(trafficFile);
+  const tasks = isTaskBoard(tasksFile) ? (tasksFile as TaskBoard) : undefined;
   const notebook = isNotebook(notebookFile) ? (notebookFile as Notebook) : undefined;
   const surfaceLedger = isSurfaceLedger(surfaceFile) ? (surfaceFile as SurfaceLedger) : undefined;
   const sourceContext = isSourceContext(sourceCtxFile) ? (sourceCtxFile as SourceContext) : undefined;
   // keep the raw host_discovery object (hostRaw) too: the Site Map builder reads
   // web_routes_seen + api_endpoints (type/confirmed) + live_hosts, which the derived
   // services/assets above intentionally drop.
-  return { findings, chains, services, assets, apiEndpoints, jsFiles, jsRecon, coverage, cveIntel, content, history, notebook, hostRaw: host, surfaceLedger, sourceContext };
+  return { findings, chains, services, assets, apiEndpoints, jsFiles, jsRecon, coverage, cveIntel, content, history, traffic, tasks, notebook, hostRaw: host, surfaceLedger, sourceContext };
 }
 
 /** Assemble a dataset from the raw files array (ENG_FILES order). */
 function datasetFromRaw(r: any[]): Dataset {
-  return datasetFromFiles(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11]);
+  return datasetFromFiles(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13]);
 }
 
 /** Does a parsed object look like notebook.json (leads / recon_intel / roe / test_accounts)? */
@@ -278,6 +285,12 @@ function isNotebook(o: any): boolean {
 /** Does a parsed object look like the JS Recon payload (js_recon.json)? */
 function isJsRecon(o: any): boolean {
   return !!o && typeof o === "object" && !Array.isArray(o) && Array.isArray(o.sites);
+}
+
+/** Does a parsed object look like the task board (tasks.json)? `{tasks:[…], lanes:{…}}`. */
+function isTaskBoard(o: any): boolean {
+  return !!o && typeof o === "object" && !Array.isArray(o) &&
+    Array.isArray(o.tasks) && !!o.lanes && typeof o.lanes === "object" && !Array.isArray(o.lanes);
 }
 
 /** Does a parsed object look like a surface_ledger.json (web OR source)? `{surfaces:[…]}`. */
@@ -411,6 +424,8 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
   const cveIntel = active.cveIntel;
   const content = active.content;
   const history = active.history;
+  const traffic = active.traffic;
+  const tasks = active.tasks;
   const notebook = active.notebook;
   const hostRaw = active.hostRaw;
   const surfaceLedger = active.surfaceLedger;
@@ -571,6 +586,19 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
       if (isJsRecon(o)) {
         patchActive({ jsRecon: o as unknown as JsRecon });
         return "js_recon";
+      }
+      if (isTaskBoard(o)) {
+        patchActive({ tasks: o as unknown as TaskBoard });
+        return "tasks";
+      }
+      // traffic shares the http_history `{exchanges[], source}` shape, so a manual drop can't be
+      // told apart from a proxy-export fallback by shape alone — key the Traffic routing off the
+      // filename (traffic.json). Anything else exchanges-shaped stays the http_history fallback,
+      // which keeps the Site Map's captured-exchange drop working unchanged.
+      const trafficHist = normHistory(o);
+      if (trafficHist && /traffic/i.test(_name)) {
+        patchActive({ traffic: trafficHist });
+        return "traffic";
       }
       const hist = normHistory(o);
       if (hist) {
@@ -776,7 +804,7 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
   const value: ConsoleCtx = {
     mode, engagements: shownEngagements, activeEngagement, activeId, setActiveId,
     findings, chains, agents, activity, assets, services, apiEndpoints, jsFiles, jsRecon, tests, coverage, cveIntel,
-    content, history, notebook, hostRaw, surfaceLedger, sourceContext,
+    content, history, traffic, tasks, notebook, hostRaw, surfaceLedger, sourceContext,
     cveFeed, cveLive, loadFiles, clearData, reloadEngagements, reloadActive,
     selectedFinding, openFinding, closeFinding,
     selectedHost, openHost, closeHost,
