@@ -8,7 +8,7 @@ import {
 } from "@/lib/engagementGraph";
 import { SEVERITY, sevMeta } from "@/lib/theme";
 import { cx } from "@/lib/format";
-import { EmptyState } from "@/components/ui/primitives";
+import { EmptyState, Select } from "@/components/ui/primitives";
 
 /* kind → hue (data color; the chrome stays monochrome) + node width */
 const KIND: Record<GNodeKind, { color: string; label: string; w: number }> = {
@@ -448,14 +448,11 @@ function Toggle({ label, on, onClick }: { label: string; on: boolean; onClick: (
 function SevSelect({ value, onChange }: { value: number; onChange: (n: number) => void }) {
   const OPTS = [{ v: 0, l: "All severities" }, { v: 2, l: "Low+" }, { v: 3, l: "Medium+" }, { v: 4, l: "High+" }, { v: 5, l: "Critical" }];
   return (
-    <div className="relative inline-flex">
-      <select
-        value={value} onChange={(e) => onChange(Number(e.target.value))}
-        className="h-8 cursor-pointer appearance-none rounded-full border border-line bg-card2 pl-3 pr-7 text-xs text-fg outline-none transition focus:border-fg/40"
-      >
-        {OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
-      </select>
-      <svg width="12" height="12" viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
-    </div>
+    <Select
+      value={String(value)} onChange={(e) => onChange(Number(e.target.value))}
+      className="h-8 text-xs" aria-label="Severity filter"
+    >
+      {OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+    </Select>
   );
 }

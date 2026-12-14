@@ -1,4 +1,3 @@
-import { ChevronDown } from "lucide-react";
 import { cx } from "@/lib/format";
 import { SEVERITY, hexA, verdictMeta, confMeta } from "@/lib/theme";
 import type { Severity, Verdict, Confidence } from "@/lib/types";
@@ -78,24 +77,10 @@ export function LivePill({ label = "LIVE" }: { label?: string }) {
 }
 
 /* ---------- Select (styled to match inputs: appearance-none + custom chevron) ---------- */
-export function Select({
-  className, wrapperClassName, children, ...rest
-}: React.SelectHTMLAttributes<HTMLSelectElement> & { wrapperClassName?: string }) {
-  return (
-    <div className={cx("relative inline-flex", wrapperClassName)}>
-      <select
-        className={cx(
-          "h-9 w-full cursor-pointer appearance-none rounded-full border border-line bg-card2 pl-3 pr-8 text-sm text-fg outline-none transition focus:border-fg/40",
-          className,
-        )}
-        {...rest}
-      >
-        {children}
-      </select>
-      <ChevronDown size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted" />
-    </div>
-  );
-}
+// Select now lives in its own client module (floating listbox that matches the
+// rest of the console). Re-exported here so existing imports keep working.
+export { Select } from "./Select";
+export type { SelectProps } from "./Select";
 
 /* ---------- Page header (legacy — used by views not yet migrated) ---------- */
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: React.ReactNode }) {
