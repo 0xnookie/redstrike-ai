@@ -517,6 +517,58 @@ export interface HttpHistory {
   exchanges?: HttpExchange[];
 }
 
+// tasks.json — the engagement TASK BOARD: a run-centric roll-up of every routed category (task),
+// its attempt/finding/review state, the models that touched it, the surfaces routed to it, and the
+// three operator lanes (awaiting-approval / awaiting-chain / final-gate). Distinct from the
+// coverage ledger (which is the routing decision alone) — the task board folds in attempts, model
+// provenance, review tallies, surfaces, and the live queues the operator acts on. The task `status`
+// reuses CoverageStatus (pending | attempted | blocked | skipped | n/a | pipeline). Loose by design:
+// the view tolerates partial rows and a missing board renders an empty state.
+export interface TaskRunStatus {
+  mode: string | null;          // interactive | autonomous | null
+  outcome: string | null;       // produced-findings | clean-tested | degraded-empty | failed | null
+  started: string | null;
+  ended: string | null;
+  findings_count: number;
+  degraded_reason: string | null;
+  tool_failures: number;
+}
+export interface TaskFindings { total: number; critical: number; high: number; medium: number; low: number; }
+export interface TaskModel { role: string; model: string; ts: string; }   // which model took which role, when
+export interface TaskReview { accepted: number; rejected: number; pending: number; }
+export interface TaskSurface { id: string; kind: string; value: string; status: string; }
+export interface TaskItem {
+  id: string;
+  name: string;
+  phase: string;
+  status: CoverageStatus;       // pending | attempted | blocked | skipped | n/a | pipeline
+  attempts: number;
+  reason: string | null;
+  findings: TaskFindings;
+  models: TaskModel[];
+  review: TaskReview;
+  surfaces: TaskSurface[];
+  lane: null | "awaiting-chain"; // flags a task parked in the awaiting-chain queue
+}
+export interface TaskLaneApproval { fingerprint: string; tool_name: string; summary: string; deferred_at: string; }
+export interface TaskLaneChain { id: string; class: string; title: string; asset: string; }
+export interface TaskFinalGate { verdict: string | null; reviewed_at: string | null; gaps: number; }
+export interface TaskLanes {
+  awaiting_approval: TaskLaneApproval[];
+  awaiting_chain: TaskLaneChain[];
+  final_gate: TaskFinalGate;
+}
+export interface TaskTotals { tasks: number; open: number; attempted: number; blocked: number; findings: number; }
+export interface TaskBoard {
+  version: number;
+  engagement: string;
+  generated_at: string;
+  run_status: TaskRunStatus;
+  tasks: TaskItem[];
+  lanes: TaskLanes;
+  totals: TaskTotals;
+}
+
 // notebook.json (scripts/notebook.py / skills/_contract/notebook.schema.json) — "what an
 // engagement gathers that isn't a finding yet": investigative leads (open→testing→promoted/dead),
 // aggregated recon intel, the evidence locker, RoE, and test accounts. Cross-links the ledgers +
@@ -656,5 +708,7 @@ export interface ConsoleData {
   cveIntel?: CveIntel;
   content?: ContentMap;
   history?: HttpHistory;
+  traffic?: HttpHistory;
+  tasks?: TaskBoard;
   notebook?: Notebook;
 }

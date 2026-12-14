@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Target, Bug, Workflow, Network, Activity, Share2,
-  Bot, FileText, Settings2, ListChecks, ShieldAlert, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints, Rocket, type LucideIcon,
+  Bot, FileText, Settings2, ListChecks, ShieldAlert, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints, Rocket,
+  ArrowLeftRight, type LucideIcon,
 } from "lucide-react";
 import { cx } from "@/lib/format";
 import { useConsole } from "@/lib/store";
@@ -25,10 +26,12 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { href: "/graph", label: "Exploration graph", icon: Waypoints },
       { href: "/assets", label: "Assets & scope", icon: Network },
       { href: "/sitemap", label: "Site map", icon: ListTree },
+      { href: "/traffic", label: "Traffic", icon: ArrowLeftRight },
       { href: "/js-recon", label: "JS Recon", icon: FileCode2 },
       { href: "/notebook", label: "Notebook", icon: NotebookPen },
       { href: "/cve-intel", label: "CVE intel", icon: ShieldAlert },
       { href: "/orchestration", label: "Orchestration", icon: Share2 },
+      { href: "/tasks", label: "Tasks", icon: ListChecks },
       { href: "/fleet", label: "Fleet", icon: Rocket },
       { href: "/activity", label: "Activity", icon: Activity },
     ],
@@ -72,7 +75,7 @@ interface NavBadge { n: number; tone?: BadgeTone }
 // live nav counts derived from the loaded engagement data.
 // Per-engagement counts reflect the ACTIVE engagement; engagements is the full list. 0 => no badge.
 function useNavBadges(): Record<string, NavBadge> {
-  const { engagements, findings, chains, assets, content, notebook, cveIntel, jsRecon, activeEngagement, sourceContext, surfaceLedger } = useConsole();
+  const { engagements, findings, chains, assets, content, notebook, cveIntel, jsRecon, activeEngagement, sourceContext, surfaceLedger, traffic, history, tasks } = useConsole();
   const { auth, conn, running } = useControl();
   const { orch } = useRunStream();
   // agents the orchestrator currently has in flight — folded live from the SAME autorun.jsonl
@@ -92,6 +95,8 @@ function useNavBadges(): Record<string, NavBadge> {
     "/chains": { n: chains.length },
     "/assets": { n: sourceMode ? (sourceContext?.dependencies?.length ?? 0) : assets.length },
     "/sitemap": { n: sourceMode ? (sourceContext?.structural?.length ?? surfaceLedger?.surfaces?.length ?? 0) : (content?.routes?.length ?? 0) },
+    "/traffic": { n: (traffic ?? history)?.exchanges?.length ?? 0 },
+    "/tasks": { n: tasks?.totals?.open ?? 0 },
     "/js-recon": { n: sourceMode ? 0 : (jsRecon?.totals?.endpoints ?? 0) },
     "/notebook": { n: activeLeads },
     "/cve-intel": { n: cves },
