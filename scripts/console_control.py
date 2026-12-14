@@ -45,6 +45,13 @@ init validation is minimal (delegated to the CLI), and only autonomous runs are 
       POST /api/engagements/<id>/steer          -> redstrike steer <id> (body: text, kind) — append an
                                                    operator steering directive to the mid-run inbox the
                                                    runloop folds at the NEXT leg (ORDER + context only)
+      POST /api/engagements/<id>/chat           -> conversational wrapper over steer (body: text, kind):
+                                                   persist the operator message to runtime/chat.jsonl,
+                                                   then fold it as a governed steer at the NEXT leg —
+                                                   adds NO execution authority (approvals stay the gate)
+      GET  /api/engagements/<id>/chat_stream     -> SSE tail of runtime/chat.jsonl (operator messages +
+                                                   the engine's steer-consumption acks; the frontend
+                                                   merges run events + pending approvals client-side)
       POST /api/engagements/<id>/report         -> render the client-grade PDF on demand (shells
                                                    scripts/render_report.py --format pdf) and return the
                                                    fresh deliverables manifest so the console can download it
@@ -57,6 +64,7 @@ init validation is minimal (delegated to the CLI), and only autonomous runs are 
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import json
 import os
 import re
@@ -688,6 +696,20 @@ def _tail_boundary_lines(f, size: int, max_bytes: int = _TAIL_BYTES) -> list[str
     return [b.decode("utf-8", "replace") for b in raw[boundary:]]
 
 
+def _tail_window_lines(f, size: int, max_bytes: int = _TAIL_BYTES) -> list[str]:
+    """Replay EVERY line in a BOUNDED tail (the last `max_bytes`) of the open binary file `f` — NO
+    run-boundary marker (a transcript like chat.jsonl has none; every line belongs to the view).
+    Leaves `f` positioned at EOF so the caller follows new appends with no gap. The partial first
+    fragment (when the window slices into the middle of a line) is dropped."""
+    start = max(0, size - max_bytes)
+    f.seek(start)
+    chunk = f.read()  # read to EOF; f is now positioned to tail new appends
+    raw = chunk.split(b"\n")
+    if start > 0 and raw:
+        raw = raw[1:]  # we sliced into the middle of a line — drop that partial first fragment
+    return [b.decode("utf-8", "replace") for b in raw]
+
+
 # --- fleet supervisor (queue of concurrent engagements) ---------------------
 # One operator, K engagements, fire-and-forget. The scheduler (cli/redstrike_cli/fleet.py) partitions a
 # GLOBAL budget, caps global concurrency + per-run rps (the shared-WAF egress governor), auto-advances to
@@ -952,6 +974,12 @@ def make_control_handler(target: Path, token: str):
                     return self._json(HTTPStatus.OK, data)
                 if verb == "stream":
                     return self._stream_jsonl(eng / "runtime" / "autorun.jsonl", eid=eid)
+                if verb == "chat_stream":
+                    # the operator↔engine transcript (runtime/chat.jsonl): no run-boundary markers,
+                    # and it is followed before a launch / after a run ends (no live pid), so replay
+                    # the whole tail and keep following to the deadline instead of auto-closing idle.
+                    return self._stream_jsonl(eng / "runtime" / "chat.jsonl", eid=eid,
+                                              from_marker=False, close_when_idle=False)
             return self._json(HTTPStatus.NOT_FOUND, {"error": "unknown api route"})
 
         def _api_post(self, path: str):
@@ -989,6 +1017,8 @@ def make_control_handler(target: Path, token: str):
                     return self._accounts(eid, eng, body)
                 if verb == "steer":
                     return self._steer(eid, eng, body)
+                if verb == "chat":
+                    return self._chat(eid, eng, body)
                 if verb == "report":
                     return self._report(eid, eng, body)
             return self._json(HTTPStatus.NOT_FOUND, {"error": "unknown api route"})
@@ -1234,6 +1264,42 @@ def make_control_handler(target: Path, token: str):
                               {"ok": ok, "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr,
                                "kind": kind})
 
+        def _chat(self, eid: str, eng: Path, body: dict):
+            """Operator chat message = a persisted transcript entry + a GOVERNED steer folded at the
+            NEXT leg. A conversational wrapper over `_steer`: it adds NO execution authority — a chat
+            message can never skip a class, lower the recall floor, or pre-approve a gated exploit
+            (approvals stay the SOLE gate), exactly like a steer. Two steps: (a) persist the operator
+            row to the append-only transcript (runtime/chat.jsonl) BEFORE returning — no optimistic
+            echo; the frontend merges run-stream events + pending approvals into the view client-side,
+            so ONLY the operator message + the engine's steer-consumption ack are stored here — then
+            (b) issue the governed steer exactly as `_steer` does (argv as a list, free text AFTER
+            `--`, no shell), returning the same CliResult shape."""
+            text = (body.get("text") or "").strip()
+            if not text:
+                return self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "text required"})
+            kind = (body.get("kind") or "note").strip()
+            if kind not in _STEER_KINDS:
+                kind = "note"
+            # (a) PERSIST the operator row first (append-only, one JSON object per line). Best-effort:
+            # a transcript write must never block the governed steer that follows. ts is ISO8601 with a
+            # trailing Z, the chat.jsonl contract format (shared with the runloop's ack rows).
+            row = {"ts": _dt.datetime.now(_dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                   "role": "operator", "kind": "message", "text": text,
+                   "meta": {"steer_kind": kind}}
+            try:
+                chat_path = eng / "runtime" / "chat.jsonl"
+                chat_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(chat_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row) + "\n")
+            except OSError:
+                pass  # never fail the steer on a transcript-write hiccup
+            # (b) issue the governed steer — identical to _steer's invocation (no shell; text after `--`)
+            p = _run_cli(["steer", str(eng), "--kind", kind, "--", text])
+            ok = p.returncode == 0
+            return self._json(HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                              {"ok": ok, "rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr,
+                               "kind": kind})
+
         def _report(self, eid: str, eng: Path, body: dict):
             """Render the client-grade PDF ON DEMAND by shelling the standalone report renderer
             (scripts/render_report.py) for this engagement, then return a CliResult-shaped body PLUS
@@ -1320,7 +1386,15 @@ def make_control_handler(target: Path, token: str):
             return self._json(HTTPStatus.OK, auth_snapshot())
 
         # -- SSE tail --------------------------------------------------------
-        def _stream_jsonl(self, path: Path, *, eid=None, max_seconds: int = 1800):
+        def _stream_jsonl(self, path: Path, *, eid=None, max_seconds: int = 1800,
+                          from_marker: bool = True, close_when_idle: bool = True):
+            # from_marker=True  : replay only the CURRENT run — from the last '#' run-boundary marker
+            #                     (the run-stream default). False: replay the whole bounded tail (a
+            #                     transcript like chat.jsonl has no markers — every line belongs).
+            # close_when_idle=True: a finished run (pid gone from _RUNS) ends the stream after a short
+            #                     grace (the run-stream default). False: keep following until the
+            #                     max_seconds deadline regardless of run liveness — operators chat
+            #                     before a launch and after a run ends, when there is no live pid.
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
@@ -1356,7 +1430,10 @@ def make_control_handler(target: Path, token: str):
                 f = path.open("rb")
                 f.seek(0, os.SEEK_END)
                 size = f.tell()
-                for s in _tail_boundary_lines(f, size):  # leaves f positioned at EOF for the follow
+                # from_marker gates _tail_boundary_lines: the run stream replays only the current run
+                # (from the last '#' marker); a markerless transcript replays the whole bounded tail.
+                replay = _tail_boundary_lines(f, size) if from_marker else _tail_window_lines(f, size)
+                for s in replay:  # leaves f positioned at EOF for the follow
                     if s:
                         self.wfile.write(b"data: " + s.encode("utf-8") + b"\n\n")
                 self.wfile.flush()
@@ -1372,7 +1449,9 @@ def make_control_handler(target: Path, token: str):
                     # between invocations), give the writer a short grace to flush its final
                     # lines, then close — so a finished run ends the stream cleanly instead of
                     # holding an idle socket until the deadline. A still-live run keeps tailing.
-                    if not _run_live():
+                    # close_when_idle=False skips this entirely: a transcript stream follows until
+                    # the deadline even with no live run pid (operators chat before/after a run).
+                    if close_when_idle and not _run_live():
                         if gone_since is None:
                             gone_since = time.time()
                         elif time.time() - gone_since > 2.0:

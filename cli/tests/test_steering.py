@@ -179,6 +179,71 @@ class TestContinuePromptAndPlanSteps(unittest.TestCase):
             self.assertIn("deployed a WAF rule change", p)
 
 
+class TestChatTranscript(unittest.TestCase):
+    """The operator↔engine chat transcript (runtime/chat.jsonl): append_chat is a best-effort JSONL
+    appender, and consume_steering emits one `steer-consumed` ack row per just-consumed steer at the
+    LEG BOUNDARY (never mid-turn). The ack adds NO execution authority — it is only a transcript note
+    that the steer was folded into the next leg (approvals stay the sole gate)."""
+
+    def _rows(self, eng):
+        path = pathlib.Path(eng) / runloop.CHAT_LOG_REL
+        if not path.is_file():
+            return []
+        return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    def test_append_chat_writes_one_jsonl_row_and_is_append_only(self):
+        with _Eng() as eng:
+            runloop.append_chat(eng, {"ts": "2026-12-14T00:00:00Z", "role": "operator",
+                                      "kind": "message", "text": "hi", "meta": {"steer_kind": "note"}})
+            runloop.append_chat(eng, {"ts": "2026-12-14T00:00:01Z", "role": "system",
+                                      "kind": "note", "text": "second", "meta": {}})
+            rows = self._rows(eng)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["role"], "operator")
+            self.assertEqual(rows[0]["text"], "hi")
+            self.assertEqual(rows[1]["text"], "second")
+
+    def test_append_chat_creates_missing_parent_and_never_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = pathlib.Path(d) / "fresh"   # no runtime/ dir yet
+            runloop.append_chat(eng, {"ts": "t", "role": "system", "kind": "note",
+                                      "text": "x", "meta": {}})
+            self.assertTrue((eng / runloop.CHAT_LOG_REL).is_file())
+
+    def test_consume_steering_emits_steer_consumed_ack_per_steer(self):
+        with _Eng() as eng:
+            runloop.append_steering(eng, "focus", "hunt the admin API")
+            runloop.append_steering(eng, "note", "staging resets nightly")
+            batch = runloop.consume_steering(eng)
+            self.assertEqual(len(batch), 2)
+            rows = self._rows(eng)
+            self.assertEqual(len(rows), 2)   # one ack per consumed steer
+            for r in rows:
+                self.assertEqual(r["role"], "system")
+                self.assertEqual(r["kind"], "steer-consumed")
+                self.assertTrue(r["text"].startswith("Folded into the next leg: "))
+                self.assertIn("steer_kind", r["meta"])
+                self.assertNotIn("leg", r["meta"])      # leg omitted — not in scope at the boundary
+                self.assertTrue(r["ts"].endswith("Z"))  # ISO8601 Z per the chat.jsonl contract
+            texts = [r["text"] for r in rows]
+            self.assertIn("Folded into the next leg: hunt the admin API", texts)
+            self.assertIn("Folded into the next leg: staging resets nightly", texts)
+            kinds = sorted(r["meta"]["steer_kind"] for r in rows)
+            self.assertEqual(kinds, ["focus", "note"])
+
+    def test_no_fresh_steer_appends_no_chat_row(self):
+        with _Eng() as eng:
+            # a healthy no-steer leg boundary writes NOTHING to the transcript
+            self.assertEqual(runloop.consume_steering(eng), [])
+            self.assertFalse((eng / runloop.CHAT_LOG_REL).is_file())
+            # and a second consume after one real steer does not re-emit an ack for it
+            runloop.append_steering(eng, "note", "one")
+            runloop.consume_steering(eng)
+            self.assertEqual(len(self._rows(eng)), 1)
+            runloop.consume_steering(eng)                 # nothing fresh
+            self.assertEqual(len(self._rows(eng)), 1)     # still just the single ack
+
+
 class TestSteerCLI(unittest.TestCase):
     def test_steer_command_appends_record(self):
         with tempfile.TemporaryDirectory() as d:

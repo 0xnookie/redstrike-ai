@@ -1193,6 +1193,12 @@ STEERING_INBOX_REL = "runtime/steering_inbox.jsonl"
 STEERING_ACTIVE_REL = "runtime/steering_active.json"
 STEERING_KINDS = ("focus", "deprioritize", "note", "enablement", "scope-fact")
 
+# The operator↔engine CHAT transcript (append-only JSONL, one object per line). A conversational
+# wrapper over steering: the console persists the operator's message here and the resume loop appends
+# an ack per consumed steer at the LEG BOUNDARY (never mid-turn). The frontend merges run-stream events
+# + pending approvals into the view client-side, so ONLY operator messages + these acks live here.
+CHAT_LOG_REL = "runtime/chat.jsonl"
+
 _STEERING_KIND_ROLE = {
     "focus": "ORDER — hunt this sooner/deeper",
     "deprioritize": "ORDER — sample / rank lower (NEVER a skip)",
@@ -1244,6 +1250,20 @@ def read_steering_inbox(eng_dir: Path) -> list[dict]:
     return out
 
 
+def append_chat(eng_dir: Path, row: dict) -> None:
+    """Append one row to the operator↔engine transcript (runtime/chat.jsonl, append-only JSONL — one JSON
+    object per line). Best-effort: creates the file/parent if missing and NEVER raises into the resume loop
+    (a transcript-write hiccup must not fail a leg). The row shape is the caller's responsibility — this only
+    serializes + appends it."""
+    try:
+        path = Path(eng_dir) / CHAT_LOG_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except Exception:
+        pass
+
+
 def consume_steering(eng_dir: Path) -> list[dict]:
     """At the leg boundary: mark every UNCONSUMED inbox record consumed and stage the just-consumed batch into
     runtime/steering_active.json (the directives in effect for the NEXT leg's prompt), returning that batch.
@@ -1282,6 +1302,20 @@ def consume_steering(eng_dir: Path) -> list[dict]:
                            encoding="utf-8")
         except Exception:
             pass
+    # CHAT TRANSCRIPT ack: one `steer-consumed` row per just-consumed steer, so the console's chat view
+    # shows the engine acknowledging it folded the operator's message into the NEXT leg. This runs ONLY
+    # here (at the leg boundary, where consume_steering runs) — NEVER mid-turn. `active` is empty when no
+    # steer was fresh, so a healthy no-steer run appends nothing. ts is ISO8601 Z (the chat.jsonl contract
+    # format); leg is omitted (the invocation number is not in scope here). append_chat never raises.
+    cz = stamp.replace("+00:00", "Z")
+    for a in active:
+        append_chat(eng_dir, {
+            "ts": cz,
+            "role": "system",
+            "kind": "steer-consumed",
+            "text": f"Folded into the next leg: {str(a.get('text') or '')}",
+            "meta": {"steer_kind": str(a.get("kind") or "note")},
+        })
     return active
 
 
