@@ -128,3 +128,29 @@ cat ct_sans.txt wayback_urls.txt | grep -oE '[a-zA-Z0-9_-]{3,}' | tr 'A-Z' 'a-z'
 ```
 - Seeds: CT SAN labels, historical path segments, repo/branch names, doc-metadata terms, product/feature names, employee handles, ASN org tokens.
 - Keep env/role suffixes seen in history (`-staging`,`-dev`,`-api`,`v1`,`uat`) → permutation seeds for host-discovery.
+
+---
+## Extended arsenal — passive keyless subdomain fallbacks (query-only, ZERO target traffic)
+
+`subfinder -all` passive breadth is **API-KEY-GATED** — a keyless run silently loses most of its sources, so a
+thin keyless pull is NOT "passive exhausted". These direct query-only pulls keep a keyless engagement
+maximizing discovered names; every line queries a third-party index/archive, **never the target**. Union them
+with `subfinder`/`amass -passive`, dedupe, then scope-gate (host-discovery ownership evidence) before probing.
+
+```
+# crt.sh — every logged SAN under a root (JSON), no key:
+curl -s 'https://crt.sh/?q=%25.TARGET.com&output=json' | jq -r '.[].name_value' | sed 's/^\*\.//' | sort -u
+# certSpotter issuances API — CT issuances incl. subdomains, no key (free tier):
+curl -s 'https://api.certspotter.com/v1/issuances?domain=TARGET.com&include_subdomains=true&expand=dns_names' \
+  | jq -r '.[].dns_names[]' | sort -u
+# urlscan.io domain search — hostnames seen in public scans others ran (passive, not our scan):
+curl -s 'https://urlscan.io/api/v1/search/?q=domain:TARGET.com&size=10000' | jq -r '.results[].page.domain' | sort -u
+# web-archive CDX — every archived host under the apex (collapse to unique hosts):
+curl -s 'http://web.archive.org/cdx/search/cdx?url=*.TARGET.com&output=text&fl=original&collapse=urlkey' \
+  | awk -F/ '{print $3}' | sort -u
+# public passive-DNS / FDNS-class datasets (Rapid7 Open Data / dnsdumpster-class) — query the PUBLISHED index
+#   for A/CNAME records under the apex, then scope-gate before probing. (Index query — no packets to TARGET.)
+```
+- All ZERO-target-traffic: each hits a third-party index/archive, not `TARGET`. Record WHICH sources ran — a
+  keyless `subfinder` with none of these back-filled is an **incomplete passive sweep**, not a clean negative.
+- These feed host-discovery's enum + wildcard-filter + recursive-loop; the resolved/probed decision is theirs.

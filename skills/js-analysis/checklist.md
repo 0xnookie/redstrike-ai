@@ -47,6 +47,12 @@
 - [ ] site-summary.md written
 - [ ] Findings emitted as JSONL (endpoints, params, apis, secrets, gadgets, libraries)
 
+## No hidden param / URL left behind (DoD)
+- [ ] Webpack chunk-map walked — `__webpack_require__.u` + `{id:hash}` map + publicPath located → EVERY lazy chunk URL reconstructed (incl. never-triggered), fetched in-scope, endpoints/params re-extracted
+- [ ] Source maps pulled + original sources reconstructed (routes/endpoints/secrets) where served
+- [ ] Historical/passive URLs mined (gau/waymore + urlscan.io) and normalized OFFLINE (uro/qsreplace) before any active re-request
+- [ ] Param carriers ALL covered (query · body · form · header · cookie · storage · data-*) and seeded from the 4 extended `param_wordlist.txt` categories (mass-assignment/privilege · forwarding headers · API-shaping · feature/debug)
+
 ## Emit
 - [ ] report.md
 - [ ] curl_commands.sh

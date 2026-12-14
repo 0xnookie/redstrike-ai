@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/recon_depth.schema.json",
+  "title": "Redstrike Recon Depth + Source Provenance",
+  "description": "The recon-completeness declaration that proves recon actually MAPPED each live host and that every recon SOURCE actually RAN — the anti-silent-failure (false-green) record. TWO parts, read by scripts/recall_audit.py and HARD-gated at close by skills/_contract/verify_completion.py: (1) `hosts[]` — per content-discovery host, each discovery RUNG declared `{ran|result_count|blocked|skipped|evidence}` (lives in content-discovery/recon_depth.json; consumed by recall_audit.recon_depth_gaps). A rung `ran:true` is SATISFIED only with a numeric result_count OR evidence that resolves to a real artifact — a free-text evidence string never passes (the self-attested shallow clear this floor exists to catch); a non-empty blocker/skip reason also satisfies ('couldn't, because X'). (2) `source_provenance` — per OSINT + host-discovery SOURCE execution provenance (lives in osint.json / host_discovery.json; consumed by recall_audit.source_provenance_gaps), each source declared `{ran, tool, result_count, args_fingerprint, blocker?}` so a registered apex with 0 resolved subs (the subfinder-found-1-of-40 false green), an un-fingerprinted brute-force source, or a degraded-tool-with-no-fallback source cannot read clean. Recon output varies with the target, so most fields are optional and extra keys are allowed.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "engagement": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "apex_registered": {
+      "type": "boolean",
+      "description": "The target apex resolves (a real SOA/NS). When true, a subdomain-discovery/resolution source that found NOTHING is suspicious (a registered domain almost always has CT-log / passive-DNS history) — the suspicious-empty-source predicate. Default: assumed true."
+    },
+    "hosts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/host" },
+      "description": "Per live-host discovery-depth declaration (content-discovery/recon_depth.json)."
+    },
+    "source_provenance": { "$ref": "#/$defs/source_provenance" }
+  },
+  "$defs": {
+    "host": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "One live host and its per-rung discovery declaration. The host name is tolerant of host vs host:port vs full URL (recall_audit normalizes it).",
+      "properties": {
+        "host": { "type": "string" },
+        "name": { "type": "string" },
+        "rungs": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/rung" },
+          "description": "{<rung>: {...}} for each discovery rung (dir_file_bruteforce, build_artifact_probe, historical_urls, param_mining, recursive_mount, method_matrix; plus authenticated_crawl, state_flow_map when identities exist)."
+        }
+      }
+    },
+    "rung": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "One discovery rung's declaration. SATISFIED when it RAN with artifact-bound proof (a numeric result_count, or evidence that resolves to a real non-empty file under the engagement), OR it carries a non-empty blocker/skip reason. A bare `ran:true` with only a free-text `evidence` string is NOT satisfied.",
+      "properties": {
+        "ran": { "type": "boolean" },
+        "tool": { "type": "string" },
+        "result_count": { "type": ["integer", "array"], "minimum": 0 },
+        "count": { "type": ["integer", "array"], "minimum": 0 },
+        "results": { "type": ["integer", "array"], "minimum": 0 },
+        "hits": { "type": ["integer", "array"], "minimum": 0 },
+        "found": { "type": ["integer", "array"], "minimum": 0 },
+        "evidence": {
+          "type": "string",
+          "description": "A path (relative to the engagement) to a real non-empty artifact, OR a receipt/evidence_ref id. A free-text description is NOT artifact-bound and does NOT satisfy the floor."
+        },
+        "blocked": { "type": "string" },
+        "skipped": { "type": "string" },
+        "blocker": { "type": "string" },
+        "waived": { "type": "string" },
+        "na": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "source_provenance": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Per-SOURCE execution provenance for the OSINT + host-discovery recon feeders (G1). osint.json carries the `osint` block; host_discovery.json carries the `host_discovery` block; either may also carry `apex_registered`.",
+      "properties": {
+        "apex_registered": { "type": "boolean" },
+        "osint": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/source_entry" },
+          "description": "{<source>: {...}} for the OSINT sources: ct_transparency, passive_dns, people_enum, leaks_dork, cloud_enum, tech_dork."
+        },
+        "host_discovery": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/source_entry" },
+          "description": "{<source>: {...}} for the host-discovery sources: subdomain_enum, dns_resolve, http_probe, port_scan."
+        }
+      }
+    },
+    "source_entry": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "One recon SOURCE's execution provenance. SATISFIED (reusing the rung semantics) when it RAN with a numeric result_count / resolving artifact, OR carries a non-empty blocker/skip reason. A brute-force source (e.g. subdomain_enum) ran:true also needs an args_fingerprint (wordlist_size AND resolver_count/request_count). A source whose `tool` is reported degraded by runtime/tooling.json must carry fallback evidence (a positive result / artifact) or a blocker, else it is a tooling gap, not a clean source.",
+      "properties": {
+        "ran": { "type": "boolean" },
+        "tool": { "type": "string" },
+        "result_count": { "type": ["integer", "array"], "minimum": 0 },
+        "count": { "type": ["integer", "array"], "minimum": 0 },
+        "evidence": { "type": "string" },
+        "args_fingerprint": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The size/fan-out knobs that make a `ran:true` brute-force source falsifiable (a 1-entry wordlist 'ran' too).",
+          "properties": {
+            "wordlist_size": { "type": "integer", "minimum": 0 },
+            "resolver_count": { "type": "integer", "minimum": 0 },
+            "request_count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "blocked": { "type": "string" },
+        "skipped": { "type": "string" },
+        "blocker": { "type": "string" },
+        "waived": { "type": "string" },
+        "na": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    }
+  }
+}

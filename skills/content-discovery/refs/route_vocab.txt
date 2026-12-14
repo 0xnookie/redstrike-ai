@@ -1,0 +1,33 @@
+# route_vocab.txt -- the naming-convention vocabulary bank parsed by scripts/route_siblings.py.
+#
+# WHAT IT IS: a methodology-neutral word bank the deterministic route-sibling extrapolator uses to
+# generate plausible SIBLING routes/params in the SAME naming convention as a discovered one
+# (verb-swap, object-noun-swap, antonym/pair). It is DATA, not a target list -- every line below is a
+# generic software verb/noun/antonym, named after no product, framework or inspiration-source.
+#
+# FORMAT: comment-headed sections. A line beginning with `#` is a comment (the `# <section>` lines also
+# switch the active section). Inside `# verbs` and `# nouns`, tokens are whitespace/newline separated.
+# Inside `# antonym_pairs`, each non-comment line is one `a:b` pair (applied in BOTH directions).
+#
+# A generated sibling is a LEAD, never a confirmation -- it feeds the fuzzer / exposed-surface ledger.
+
+# verbs
+open close get list create read update delete execute run invoke redirect forward enable disable
+reset import export download upload grant revoke add remove start stop lock unlock login logout
+register verify validate refresh generate fetch send approve reject
+
+# antonym_pairs
+open:close
+internal:external
+enable:disable
+add:remove
+start:stop
+lock:unlock
+import:export
+grant:revoke
+show:hide
+allow:deny
+
+# nouns
+user account admin session token config command browser file order invoice payment profile setting
+role permission key secret job task report log device node service endpoint

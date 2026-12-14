@@ -51,6 +51,11 @@ lower-noise sources come first (they matter double under a stealth/rate cap):
    (→ full source + routes, via `js-analysis`), **directory listings / index pages**, `robots.txt`,
    `sitemap.xml`, `/.well-known/` (incl. `openid-configuration`), and framework JSON error shapes (fingerprint
    the backend). One `asset-manifest.json` can map an entire embedded app that no wordlist contains.
+   **MINE these, don't just check existence** — parse robots `Disallow`/`Allow` (the highest-signal admin/hidden
+   hints), sitemap `<loc>` (+ recurse a `<sitemapindex>`), and `.well-known/*` into wordlist tokens AND candidate
+   routes (`refs/` §robots / sitemap / .well-known MINING). Tie the brute wordlist + extensions to the
+   fingerprinted stack (`refs/` §fingerprint → wordlist + extension decision table) so you don't fuzz `.php` on a
+   Node app.
 3. **Recurse into every discovered mount.** A newly-found path prefix (a sub-app, an SPA mount, an embedded
    third-party **widget/chatbot**, an API base) is a **new discovery root** — crawl it, pull *its*
    manifests/source-maps, and wordlist it. Do not stop at the top level; the interesting app is often one the
@@ -63,6 +68,14 @@ lower-noise sources come first (they matter double under a stealth/rate cap):
 4. **Build custom wordlist** (osint terms + crawl path-segments + js strings + a base list) · `cewl` + synth · `custom_wordlist.txt`
 5. Directory/file brute-force (custom + standard list, rate-limited) · `ffuf`/`feroxbuster` · `endpoints.txt`
 6. Parameter discovery (from crawl + active mining) · `arjun`/`x8` + `grep` · `params.txt`
+6b. **Naming-convention sibling extrapolation** — for each discovered route/param, REASON about siblings in the
+    same convention instead of stopping at the one found: detect casing, split verb+object, swap the verb across
+    a CRUD/action bank + the object across the target's OWN discovered-noun bank, apply antonym pairs, re-apply
+    the casing, vary the base path — PLUS a domain-commonsense layer the mechanical generator can't (a devtools
+    API → `evaluateScript`/`captureScreenshot`; an auth API → `resetPassword`/`verifyEmail`). Siblings are
+    CANDIDATES — fuzzed (rate-capped, soft-404-calibrated) then confirmed by request, never assumed. Mechanized
+    by `scripts/route_siblings.py` reading `refs/route_vocab.txt`; see `refs/` §naming-convention sibling
+    extrapolation · `scripts/route_siblings.py` → fuzzer · `endpoints.txt`
 7. **Harvest redirect candidates** (params flagged by NAME *or* URL-ish VALUE, re-joined to their route) · `scripts/redirect_candidates.py --engagement <dir>` · `redirect_candidates.json`
 8. Consolidate · synth · `content.json`
 9. Emit summary · synth · `summary.md`

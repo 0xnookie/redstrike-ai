@@ -421,9 +421,24 @@ def _host_only(s) -> str:
     return (parts.netloc or "").lower()
 
 
+def _sub_name(x) -> str:
+    """A subdomain name from a bare string or a {host|name|subdomain|hostname|value} dict; '' when none.
+    The cross-feeder subdomain reconciliation (G2) tolerates both shapes OSINT / host-discovery emit."""
+    if isinstance(x, dict):
+        for k in ("host", "name", "subdomain", "hostname", "value"):
+            v = x.get(k)
+            if v and str(v).strip():
+                return str(v).strip()
+        return ""
+    return str(x or "").strip()
+
+
 # A content-kind discovery (sitemap/robots/API schema) is NOT a testable surface element, so it never
 # enters the ledger; instead it ROUTES BACK to content-discovery for URL/object-ref extraction (fix #5).
-FOLLOWUP_ROUTES = {"content": "content-discovery"}
+# A `subdomain` discovery that is NOT yet live and NOT out-of-scope is the same shape: it is not a testable
+# element yet, so it ROUTES BACK to host-discovery for a resolve/probe follow-up (the cross-feeder leak fix,
+# G2) instead of vanishing. A subdomain that resolves live becomes an `endpoint` surface in load_recon_surfaces.
+FOLLOWUP_ROUTES = {"content": "content-discovery", "subdomain": "host-discovery"}
 
 
 def followup_route(kind: str):
@@ -446,6 +461,44 @@ def content_reroutes(items) -> list:
                         "route_to": route,
                         "action": "extract URLs + object references"})
     return out
+
+
+def subdomain_reroutes(subdomains, live_hosts=None, out_of_scope=None) -> list:
+    """Follow-up directives for enumerated subdomains that are NOT yet live and NOT out-of-scope (G2): route
+    each BACK to host-discovery for a resolve/probe pass instead of letting it vanish from the ledger. Mirrors
+    `content_reroutes` + the FOLLOWUP_ROUTES pattern. A subdomain already live (in live_hosts) is real surface
+    (folded as an endpoint in load_recon_surfaces); one in out_of_scope is ownership-accounted. Pure (no I/O).
+
+    subdomains: names (str or {host|name|...} dict). live_hosts / out_of_scope: host names (URLs tolerated)."""
+    live = {_host_only(_sub_name(h)) or _sub_name(h).lower() for h in (live_hosts or ()) if _sub_name(h)}
+    oos = {_host_only(_sub_name(h)) or _sub_name(h).lower() for h in (out_of_scope or ()) if _sub_name(h)}
+    out, seen = [], set()
+    for s in (subdomains or ()):
+        name = _sub_name(s)
+        if not name:
+            continue
+        h = _host_only(name) or name.lower()
+        if not h or h in seen or h in live or h in oos:
+            continue
+        seen.add(h)
+        out.append({"kind": "subdomain", "value": name,
+                    "discovered_by": (s.get("discovered_by") if isinstance(s, dict) else None) or "recon",
+                    "route_to": followup_route("subdomain"),
+                    "action": "resolve + HTTP-probe (host-discovery follow-up)"})
+    return out
+
+
+def load_subdomain_reroutes(eng: Path) -> list:
+    """Engagement-level follow-up directives (G2): read osint.json + host_discovery.json and route every
+    enumerated subdomain that is NOT live and NOT out_of_scope back to host-discovery for a resolve/probe pass
+    (so it never vanishes). Best-effort; [] when no subdomain is non-live. Mirrors `content_reroutes` as a
+    standalone the orchestrator/console consumes (the testable ledger never carries a `subdomain` kind)."""
+    oj = _read_json(eng / "osint" / "osint.json") or _read_json(eng / "osint.json") or {}
+    hd = _read_json(eng / "host-discovery" / "host_discovery.json") \
+        or _read_json(eng / "host_discovery.json") or {}
+    enumerated = list(oj.get("subdomains") or []) + list(hd.get("subdomains") or [])
+    live = [h.get("url") or h.get("host") if isinstance(h, dict) else h for h in (hd.get("live_hosts") or [])]
+    return subdomain_reroutes(enumerated, live_hosts=live, out_of_scope=list(hd.get("out_of_scope") or []))
 
 
 def load_recon_surfaces(eng: Path) -> list:
@@ -477,6 +530,18 @@ def load_recon_surfaces(eng: Path) -> list:
             inscope_hosts.add(_host_only(h))
     for ep in hd.get("api_endpoints", []) or []:
         add("api-operation", ep.get("path") if isinstance(ep, dict) else ep, "host-discovery")
+
+    # --- OSINT + host-discovery SUBDOMAINS (cross-feeder reconciliation, G2) ---
+    # load_recon_surfaces reads host_discovery live_hosts (a LIVE subdomain is already surface, folded above),
+    # and now ALSO reads osint.json subdomains + host_discovery subdomains / out_of_scope — the cross-feeder
+    # leak. Per the G2 contract a subdomain that is NOT live and NOT out_of_scope is NOT a testable ledger
+    # element yet (it may not even resolve to HTTP): instead of VANISHING it ROUTES BACK to host-discovery as a
+    # follow-up (`load_subdomain_reroutes(eng)` / `subdomain_reroutes`, mirroring the content follow-up pattern —
+    # a `subdomain` kind is deliberately NOT in VALID_KINDS, exactly like `content`), and the HARD reconciliation
+    # gate (recall_audit.subdomain_reconciliation_gaps / verify_completion._subdomain_reconciliation_errors)
+    # proves every enumerated subdomain lands in exactly one bucket (live / out_of_scope / non-live-with-reason).
+    # The follow-up directives are surfaced by load_subdomain_reroutes(eng), NOT folded into the testable ledger
+    # here (which keeps host-tier sizing honest: a non-live subdomain is not counted as tested surface).
 
     # --- authz-context / api-context: test identities ---
     az = _read_json(eng / "authz-context" / "authz_context.json") or {}
@@ -655,6 +720,19 @@ def load_recon_surfaces(eng: Path) -> list:
             add("param", _attr_param(pn, endpoint), "scan-import")
     for h in si.get("hosts", []) or []:
         add("endpoint", h.get("url") if isinstance(h, dict) else h, "scan-import")
+
+    # --- candidate feeders (optional, G3): backup_candidates.json + route_sibling_candidates.json ---
+    # Two optional generators (another feeder) propose candidate surface each OWED to a downstream class:
+    # backups -> exposed-surface; route siblings -> content-discovery / fuzzing. Each file is shaped
+    # {candidates:[{value,kind,source,rationale}], surface_items:[{kind,value}]}; we fold its `surface_items`
+    # into the ledger so every candidate is TRACKED (coverage-accounted) and routed by its kind. The generators
+    # are optional, so a missing file is tolerated gracefully (mirrors the source_context candidate loader).
+    for cand_name, by in (("backup_candidates.json", "backup-candidates"),
+                          ("route_sibling_candidates.json", "route-siblings")):
+        cdoc = _read_json(eng / "content-discovery" / cand_name) or {}
+        for si_item in (cdoc.get("surface_items") or []):
+            if isinstance(si_item, dict):
+                add(si_item.get("kind"), si_item.get("value"), by)
 
     return items
 
@@ -1726,6 +1804,16 @@ def selftest() -> None:
                            {"kind": "param", "value": "q"}])
     assert len(rr) == 1 and rr[0]["route_to"] == "content-discovery" and rr[0]["value"] == "/sitemap.xml"
     assert "content" not in VALID_KINDS, "content stays out of the testable surface-kind enum"
+
+    # subdomain follow-up reroutes (G2): a non-live, non-oos subdomain routes BACK to host-discovery; a live
+    # or out-of-scope one does not (it's accounted for elsewhere). `subdomain` stays out of the testable enum.
+    assert followup_route("subdomain") == "host-discovery"
+    assert "subdomain" not in VALID_KINDS, "subdomain stays out of the testable surface-kind enum"
+    sr = subdomain_reroutes(["a.acme.com", "b.acme.com", "legacy.acme.com", {"host": "oldapp.acme.com"}],
+                            live_hosts=["https://a.acme.com"], out_of_scope=["b.acme.com"])
+    sr_vals = {d["value"] for d in sr}
+    assert sr_vals == {"legacy.acme.com", "oldapp.acme.com"}, sr_vals
+    assert all(d["route_to"] == "host-discovery" and d["kind"] == "subdomain" for d in sr)
 
     # empty ledger: lenient normally, a gap under --strict
     assert validate({"surfaces": []})[0] is True

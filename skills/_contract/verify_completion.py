@@ -960,6 +960,51 @@ def _recon_depth_errors(eng: Path) -> list:
     return out
 
 
+# --- PER-SOURCE recon-provenance gate (G1) — symmetric partner to _recon_depth_errors ------------------ #
+def _recon_source_errors(eng: Path) -> list:
+    """HARD per-source recon-provenance gate — active once the gates arm, armed IDENTICALLY to
+    `_recon_depth_errors`. Where recon-depth proves content-discovery MAPPED each host, this proves the
+    UPSTREAM feeders (OSINT + host-discovery) actually RAN each SOURCE. A feeder that PARTIALLY failed — a
+    subdomain enumerator that found 1 of 40, a CT-log pull empty on a registered apex, a degraded-tool source
+    with no fallback — read 100% green while the engagement ran on a thin surface and produced few/0 findings,
+    narrated 'clean'. Reuses the deterministic engine in scripts/recall_audit.py (source_provenance_gaps) so
+    the HARD gate and the recall altitude stay ONE implementation. [] for an engagement that declared no
+    source_provenance and has no live host (pure source audit / empty recon), before the gates arm, or when
+    recall_audit can't be imported."""
+    if not _gates_armed(eng):
+        return []
+    ra = _try_import_recall_audit()
+    if not ra or not hasattr(ra, "_source_provenance_for_engagement"):
+        return []
+    try:
+        gaps = ra._source_provenance_for_engagement(eng)
+    except Exception:  # noqa: BLE001 — a provenance read must never crash the completion gate
+        return []
+    return ["recon-source gate (close → every OSINT / host-discovery source must prove it RAN, not partially "
+            f"fail green): {g.get('detail', '')} — {g.get('suggested_action', '')}" for g in gaps]
+
+
+# --- CROSS-FEEDER subdomain-reconciliation gate (G2) — closes the ledger leak -------------------------- #
+def _subdomain_reconciliation_errors(eng: Path) -> list:
+    """HARD cross-feeder subdomain-reconciliation gate — active once the gates arm, armed IDENTICALLY to
+    `_recon_depth_errors`. Every enumerated subdomain (OSINT ∪ host-discovery) must land in EXACTLY ONE bucket
+    — live (in the host ledger), out_of_scope (ownership-accounted), or non-live WITH an explicit reason — so a
+    non-live subdomain routes back as a host-discovery follow-up instead of silently vanishing from the surface
+    ledger. Reuses the deterministic engine (recall_audit.subdomain_reconciliation_gaps). [] when no subdomain
+    was enumerated, before the gates arm, or when recall_audit can't be imported."""
+    if not _gates_armed(eng):
+        return []
+    ra = _try_import_recall_audit()
+    if not ra or not hasattr(ra, "_subdomain_reconciliation_for_engagement"):
+        return []
+    try:
+        gaps = ra._subdomain_reconciliation_for_engagement(eng)
+    except Exception:  # noqa: BLE001 — a subdomain read must never crash the completion gate
+        return []
+    return ["subdomain-reconciliation gate (close → every enumerated subdomain must land in a bucket, not "
+            f"vanish): {g.get('detail', '')} — {g.get('suggested_action', '')}" for g in gaps]
+
+
 def _source_candidate_ids(eng: Path) -> list:
     """The source-audit candidate ids (sa-*) from source-audit/source_context.json — the sink/lead
     candidates a white-box audit must each reconcile (confirm/refute as a finding, or test/skip as a
@@ -3038,6 +3083,15 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # white-box shape gate; a crawl-only pass with no/shallow content-discovery recon_depth declaration is
     # INCOMPLETE recon, not a mapped host. No-op when there is no live host / before the gates arm.
     recon_depth_errors = _recon_depth_errors(eng)
+    # Per-source recon-provenance gate (G1 — the false-green PARTIAL-failure fix): an OSINT / host-discovery
+    # source that partially failed (subdomain enum found 1 of 40 / CT empty on a registered apex / degraded
+    # tool with no fallback) read 100% green. Symmetric to the recon-depth gate; no-op when no source was
+    # declared and no host is live, or before the gates arm.
+    recon_source_errors = _recon_source_errors(eng)
+    # Cross-feeder subdomain-reconciliation gate (G2 — the ledger leak): every enumerated subdomain (OSINT ∪
+    # host-discovery) must land in exactly one bucket (live / out_of_scope / non-live-with-reason) instead of
+    # silently vanishing. No-op when no subdomain was enumerated or before the gates arm.
+    subdomain_errors = _subdomain_reconciliation_errors(eng)
 
     # CVSS-drift gate (R7): a finding whose declared severity != recomputed CVSS rating (no
     # potential_severity) is drift — a warning while hunting, HARD once a report exists.
@@ -3176,7 +3230,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not deliverable_errors) and (not coverage_floor_errors)
                and (not recon_depth_errors) and (not objective_errors)
                and (not fp_control_errors) and (not reviewer_xmodel_errors)
-               and (not vendor_xvendor_errors))
+               and (not vendor_xvendor_errors) and (not recon_source_errors)
+               and (not subdomain_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -3200,6 +3255,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "deliverable_consistency_errors": deliverable_errors,
                           "coverage_floor_errors": coverage_floor_errors,
                           "recon_depth_errors": recon_depth_errors,
+                          "recon_source_errors": recon_source_errors,
+                          "subdomain_reconciliation_errors": subdomain_errors,
                           "objective_errors": objective_errors,
                           "fp_rejection_control_errors": fp_control_errors,
                           "reviewer_cross_model_errors": reviewer_xmodel_errors,
@@ -3303,6 +3360,16 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "rung neither ran nor recorded a blocker):")
             for rde in recon_depth_errors:
                 print(f"  - {rde}")
+        if recon_source_errors:
+            print("\n✗ recon-source gate FAILED (an OSINT / host-discovery source partially failed green — a "
+                  "suspicious-empty / un-fingerprinted / degraded-tool source is not a mapped source):")
+            for rse in recon_source_errors:
+                print(f"  - {rse}")
+        if subdomain_errors:
+            print("\n✗ subdomain-reconciliation gate FAILED (an enumerated subdomain is neither live, nor "
+                  "out_of_scope, nor non-live-with-reason — it vanished from the surface ledger):")
+            for sbe in subdomain_errors:
+                print(f"  - {sbe}")
         if objective_errors:
             print("\n✗ objectives gate FAILED (a declared engagement objective — the client's stated question "
                   "— was never answered by a mapped accepted finding or a receipt-backed negative):")
@@ -3365,6 +3432,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(deliverable_errors)} deliverable-consistency error(s), "
               f"{len(coverage_floor_errors)} coverage-floor error(s), "
               f"{len(recon_depth_errors)} recon-depth error(s), "
+              f"{len(recon_source_errors)} recon-source error(s), "
+              f"{len(subdomain_errors)} subdomain-reconciliation error(s), "
               f"{len(objective_errors)} objectives error(s), "
               f"{len(fp_control_errors)} fp-rejection-control error(s), "
               f"{len(reviewer_xmodel_errors)} cross-model-reviewer error(s), "
@@ -3449,6 +3518,17 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "rung(s) (dir/file brute-force · build-artifact probe · historical URLs · param-mining · "
                   "recursive mount) and declare each in content-discovery/recon_depth.json (ran+evidence, or "
                   "an explicit blocker/skip reason), before concluding.")
+        if recon_source_errors:
+            print("An OSINT / host-discovery source partially failed green (a subdomain enumerator that found "
+                  "a fraction of the surface, a CT/passive-DNS pull empty on a registered apex, a degraded-tool "
+                  "source with no fallback) => re-run the source (fix its config / a silent rate-limit), record "
+                  "its result_count + args_fingerprint in osint.json / host_discovery.json source_provenance, or "
+                  "record an explicit blocker — empty is not clean.")
+        if subdomain_errors:
+            print("An enumerated subdomain silently vanished from the surface ledger => resolve/probe it (a "
+                  "live host enters the ledger), mark it out_of_scope with a reason, or record an explicit "
+                  "non-live disposition (route it back to host-discovery for a follow-up probe), before "
+                  "concluding.")
         if objective_errors:
             print("A declared engagement objective (the client's stated question) was never answered => map an "
                   "accepted finding to it (finding.objective_ref / objective.maps_to), or record a "

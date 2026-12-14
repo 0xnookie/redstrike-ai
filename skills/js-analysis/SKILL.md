@@ -43,6 +43,11 @@ exist, non-zero, expected format).
 
 ## Steps  (action · tool · output)
 1. Enumerate JS sources (inline + files, lazy, historical, sourcemaps) · `katana -jc` / `gau` / `waymore` / `subjs` · `logs/js_sources.txt`
+1a. **Webpack chunk-map walk** — in the runtime bundle locate `__webpack_require__.u` (id→filename), the
+    `{id:hash}` chunk-map object, and `__webpack_require__.p` (publicPath), then reconstruct the URL of EVERY
+    lazy chunk (incl. never-triggered ones the asset-manifest + runtime crawl both miss), fetch each in-scope,
+    and re-run endpoint/param extraction (steps 8-9) over them. See `refs/deobfuscation_methodology.md`
+    §Webpack chunk-map walking · AST + `grep` · adds to `logs/js_sources.txt` + `raw/external/`
 2. Fetch all JS via escalation ladder (see §Tools) · → · `raw/inline/`, `raw/external/` + `logs/fetch.log`
 3. Pull & unpack sourcemaps where present · `sourcemapper` / `unwebpack-sourcemap` · `raw/sourcemaps/` (.map + restored sources)
 4. Store + normalize: dedupe by hash, apply the §Outputs filename rules · `sha256` + `cp` · `raw/` (deduped, canonical filenames)

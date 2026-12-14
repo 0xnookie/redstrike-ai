@@ -83,3 +83,29 @@ Readable names restore recall that minification destroyed:
   legible call graph recover them.
 - **Taint (xss-dom), source-audit** — source→sink reasoning is far stronger on
   `userInput → setHtml` than on `e → n`.
+
+## Webpack chunk-map walking — reconstruct EVERY lazy chunk URL (incl. never-triggered)
+
+A webpack runtime knows how to build the URL of every lazy/async chunk it can load — even ones no user
+interaction ever triggers, and ones the asset-manifest and a runtime crawl both miss. Reconstruct those URLs
+from the runtime so their endpoints/params don't escape extraction.
+
+Locate these three in the runtime/entry bundle (search the beautified runtime chunk):
+1. **`__webpack_require__.u`** — the `id → filename` function. It maps each chunk id to its on-disk filename,
+   usually a `{id: hash}` lookup inside (e.g. `"static/js/" + id + "." + {37:"a1b2c3", 52:"d4e5f6"}[id] + ".chunk.js"`).
+2. **the `{id: hash}` object** — the full chunk-id → content-hash map (every lazy chunk the app knows about).
+3. **`__webpack_require__.p`** — the `publicPath` prefix prepended to every chunk filename.
+
+Reconstruct + fetch (in-scope only), then re-run endpoint/param extraction over the fetched chunks:
+```
+# conceptually, for every id in the {id:hash} object:
+#   chunk_url = publicPath + __webpack_require__.u(id)
+# → enumerate ALL chunk URLs (not just the ones the running app happened to request), fetch each in-scope,
+#   beautify + AST + re-run steps 8-12 (endpoints / params / apis / secrets / gadgets) over them.
+```
+- Catches endpoints that **neither** the asset-manifest **nor** the runtime crawl reaches (a route guarded
+  behind a feature flag, an admin-only lazy route, a dead-but-deployed chunk). Fetch honors `roe-gate.md`
+  (scope + rate); a chunk off the in-scope origin is recorded, not fetched.
+- Modern webpack 5 may inline the map differently (`__webpack_require__.u` built from `.miniCssF`/`.f.j`); the
+  invariant holds — find the id→filename function + the id→hash object + publicPath, and you can name every
+  chunk. A restored source map (ladder step 1) already gives the file tree — skip the walk for those.
