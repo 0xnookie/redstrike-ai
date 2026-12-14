@@ -27,7 +27,7 @@ const PAGES = [
   { href: "/notebook", label: "Notebook", icon: NotebookPen },
   { href: "/activity", label: "Activity", icon: Activity },
   { href: "/orchestration", label: "Orchestration", icon: Share2 },
-  { href: "/chat", label: "Engine chat", icon: MessagesSquare },
+  { href: "/chat", label: "Chat", icon: MessagesSquare },
   { href: "/tasks", label: "Tasks", icon: ListChecks },
   { href: "/agents", label: "Agents", icon: Bot },
   { href: "/connections", label: "Connections", icon: PlugZap },

@@ -715,7 +715,7 @@ export function SubdomainMap({ records, domains, rootDomain, onSelectHost }: Sub
       {/* control bar */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {domains.length > 1 && (
-          <Select data-mm="domain" aria-label="Root domain" wrapperClassName="mm-dom" />
+          <Select native data-mm="domain" aria-label="Root domain" wrapperClassName="mm-dom" />
         )}
         <div data-mm="group" role="group" aria-label="Group subdomains by" className="inline-flex rounded-full border border-line bg-card2 p-0.5">
           {[

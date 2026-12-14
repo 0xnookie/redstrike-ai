@@ -31,7 +31,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { href: "/notebook", label: "Notebook", icon: NotebookPen },
       { href: "/cve-intel", label: "CVE intel", icon: ShieldAlert },
       { href: "/orchestration", label: "Orchestration", icon: Share2 },
-      { href: "/chat", label: "Engine chat", icon: MessagesSquare },
+      { href: "/chat", label: "Chat", icon: MessagesSquare },
       { href: "/tasks", label: "Tasks", icon: ListChecks },
       { href: "/fleet", label: "Fleet", icon: Rocket },
       { href: "/activity", label: "Activity", icon: Activity },
