@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Radio, Rocket, Square, Loader2, Compass, Send, Cpu, ShieldCheck, FlaskConical } from "lucide-react";
 import { useControl } from "./ControlProvider";
 import { ApprovalsPanel } from "./ApprovalsPanel";
+import { ChatPanel } from "./ChatPanel";
 import { RunStream } from "./RunStream";
 import { Card, Select } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/Toast";
@@ -77,7 +78,10 @@ export function LiveRun({ engagementId, onLaunch }: { engagementId: string; onLa
       </div>
 
       {(running || pending.length > 0) && <ApprovalsPanel />}
-      {running && <SteerComposer />}
+      {/* The unified chat panel supersedes the bare steer composer — a chat message IS a steer, and it
+          weaves the engine's own run-stream + pending approvals into one honest, leg-granular transcript.
+          It renders whether or not a run is live (the transcript still shows; the composer gates sending). */}
+      <ChatPanel />
       <RunStream />
     </div>
   );

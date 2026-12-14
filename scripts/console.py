@@ -945,6 +945,12 @@ def make_handler(target: Path):
             if name == "runtime/error.log":
                 hit = _contained_file(eng, "runtime/error.log")
                 return ("file", hit, "text/plain; charset=utf-8") if hit else None
+            if name == "runtime/chat.jsonl":
+                # the operator↔engine chat transcript (append-only JSONL) — served RAW so the
+                # no-control-plane viewer can render a static transcript. Contained-file passthrough
+                # (no traversal), exactly like runtime/error.log above.
+                hit = _contained_file(eng, "runtime/chat.jsonl")
+                return ("file", hit, "text/plain; charset=utf-8") if hit else None
             if name.startswith("retest/") and name.endswith(".verdict.json"):
                 hit = _contained_file(eng, name)
                 return ("file", hit, "application/json") if hit else None

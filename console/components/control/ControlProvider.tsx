@@ -2,8 +2,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/lib/control";
-import type { ControlStatus, PendingItem, RunEvent, InitBody, RunBody, AuditBody, AccountBody, CliResult, AuthSnapshot, SetAuthBody, LoginStatus, OrchState, CoverageLedger, SteerBody } from "@/lib/control";
-import { ControlError, loadToken, saveToken, ingestRunLine, emptyOrch, getCoverage } from "@/lib/control";
+import type { ControlStatus, PendingItem, RunEvent, InitBody, RunBody, AuditBody, AccountBody, CliResult, AuthSnapshot, SetAuthBody, LoginStatus, OrchState, CoverageLedger, SteerBody, SteerKind, ChatMessage } from "@/lib/control";
+import { ControlError, loadToken, saveToken, ingestRunLine, emptyOrch, getCoverage, parseChatLine } from "@/lib/control";
 
 // Connection state machine:
 //   unknown → haven't probed yet
@@ -13,6 +13,7 @@ import { ControlError, loadToken, saveToken, ingestRunLine, emptyOrch, getCovera
 export type Conn = "unknown" | "offline" | "locked" | "ready";
 
 const MAX_EVENTS = 500; // cap the in-memory run log
+const MAX_CHAT = 500;   // cap the in-memory chat feed
 const EMPTY_ENGAGEMENTS: string[] = [];
 const EMPTY_RUNS: Record<string, number> = {};
 
@@ -44,6 +45,7 @@ interface ControlCtx {
   doResume: () => Promise<boolean>;
   doStop: () => Promise<void>;
   doSteer: (body: SteerBody) => Promise<boolean>;
+  doChat: (text: string, kind?: SteerKind) => Promise<boolean>;
   doDelete: (id: string) => Promise<boolean>;
   doAddAccount: (id: string, body: AccountBody) => Promise<CliResult | null>;
   clearEvents: () => void;
@@ -62,8 +64,17 @@ interface RunStreamCtx {
   orch: OrchState;
 }
 
+// The chat feed lives in its own context (like the run stream) so a new chat row only re-renders
+// the chat views — not every `useControl()` consumer. `doChat` rides along: it's stable, and the
+// only components that need it are the ones that already read the feed.
+interface ChatCtx {
+  chat: ChatMessage[];
+  doChat: (text: string, kind?: SteerKind) => Promise<boolean>;
+}
+
 const Ctx = createContext<ControlCtx | null>(null);
 const StreamCtx = createContext<RunStreamCtx | null>(null);
+const ChatContext = createContext<ChatCtx | null>(null);
 
 function msgOf(e: unknown): string {
   if (e instanceof ControlError) return e.message;
@@ -73,6 +84,7 @@ function msgOf(e: unknown): string {
 const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
 const capEvents = (a: RunEvent[]) => (a.length > MAX_EVENTS ? a.slice(a.length - MAX_EVENTS) : a);
+const capChat = (a: ChatMessage[]) => (a.length > MAX_CHAT ? a.slice(a.length - MAX_CHAT) : a);
 
 /** useState whose setter drops a value structurally identical to the current one. The polls
  *  (status / approvals / coverage) usually return the same JSON; without this every poll made
@@ -98,6 +110,7 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
   const [orch, setOrch] = useState<OrchState>(emptyOrch);
   const [coverage, setCoverage] = useStableState<CoverageLedger | null>(null);
   const [pending, setPending] = useStableState<PendingItem[]>([]);
+  const [chat, setChat] = useState<ChatMessage[]>([]); // operator messages + engine steer-consumption acks
   const orchRef = useRef<OrchState>(emptyOrch()); // mutable accumulator folded per stream line
   const [lastError, setLastError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -110,6 +123,14 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
   activeIdRef.current = activeId;
   const streamAbort = useRef<AbortController | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // chat-stream lifecycle (mirrors the run stream, batched the same way — chat rows are low-volume
+  // but a reconnect replays chat.jsonl from the top, so batch + replace-on-flush like the run log)
+  const chatAbort = useRef<AbortController | null>(null);
+  const chatReconnect = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingChat = useRef<ChatMessage[]>([]);
+  const chatReplaceOnFlush = useRef(false);
+  const chatFlushRaf = useRef<number | null>(null);
+  const startChatStreamRef = useRef<((id: string) => void) | null>(null);
   // latest status + startStream, read from inside the stream's async body without stale closures
   const statusRef = useRef<ControlStatus | null>(null);
   statusRef.current = status;
@@ -323,6 +344,91 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
   );
   startStreamRef.current = startStream;
 
+  /* ---- chat stream → render flush (same rAF batching as the run stream) ---- */
+  const flushChat = useCallback(() => {
+    chatFlushRaf.current = null;
+    const replace = chatReplaceOnFlush.current;
+    chatReplaceOnFlush.current = false;
+    const batch = pendingChat.current;
+    pendingChat.current = [];
+    if (replace) setChat(capChat(batch)); // a fresh replay REPLACES the view in one paint
+    else if (batch.length) setChat((prev) => capChat(prev.length ? prev.concat(batch) : batch));
+  }, []);
+
+  const scheduleChatFlush = useCallback(() => {
+    if (chatFlushRaf.current != null) return;
+    if (isHidden()) return; // keep buffering; the visibilitychange handler flushes on return
+    chatFlushRaf.current = requestAnimationFrame(flushChat);
+  }, [flushChat]);
+
+  const dropBufferedChat = useCallback(() => {
+    if (chatFlushRaf.current != null) {
+      cancelAnimationFrame(chatFlushRaf.current);
+      chatFlushRaf.current = null;
+    }
+    pendingChat.current = [];
+    chatReplaceOnFlush.current = false;
+  }, []);
+
+  const stopChatStream = useCallback(() => {
+    if (chatReconnect.current) {
+      clearTimeout(chatReconnect.current);
+      chatReconnect.current = null;
+    }
+    dropBufferedChat();
+    if (chatAbort.current) {
+      chatAbort.current.abort();
+      chatAbort.current = null;
+    }
+  }, [dropBufferedChat]);
+
+  const startChatStream = useCallback(
+    (id: string) => {
+      stopChatStream();
+      // The backend replays chat.jsonl from the top on connect, so rebuild from empty: the first
+      // flush REPLACES the view (reconnect swaps old→new in one paint, no empty flash).
+      chatReplaceOnFlush.current = true;
+      const ac = new AbortController();
+      chatAbort.current = ac;
+      void (async () => {
+        let cleanClose = false;
+        try {
+          await api.openChatStream(
+            tokenRef.current,
+            id,
+            (line) => {
+              if (chatAbort.current !== ac) return; // superseded — drop late lines
+              const msg = parseChatLine(line);
+              if (!msg) return;
+              const pc = pendingChat.current;
+              pc.push(msg);
+              if (pc.length > MAX_CHAT * 2) pc.splice(0, pc.length - MAX_CHAT); // bound a hidden-tab buffer
+              scheduleChatFlush();
+            },
+            ac.signal,
+          );
+          cleanClose = true; // the backend closed the stream (replay done / idle deadline)
+        } catch (e) {
+          if (e instanceof ControlError && e.kind === "unauthorized") setConn("locked");
+          // other errors (offline / 404 / network): the plane doesn't serve the chat feed here —
+          // fall through WITHOUT scheduling a reconnect, so we never spin a 404 loop.
+        }
+        if (ac.signal.aborted || chatAbort.current !== ac) return;
+        // a stream that ended without a line still owes the view its (empty) replace
+        if (chatReplaceOnFlush.current) scheduleChatFlush();
+        // keep tailing: on a clean close reopen shortly (the feed is long-lived). The backend
+        // replays from the top, so re-rendering from empty stays correct.
+        if (cleanClose) {
+          chatReconnect.current = setTimeout(() => {
+            if (!ac.signal.aborted && chatAbort.current === ac) startChatStreamRef.current?.(id);
+          }, 1500);
+        }
+      })();
+    },
+    [stopChatStream, scheduleChatFlush],
+  );
+  startChatStreamRef.current = startChatStream;
+
   /* ---- boot: auto-connect via same-origin token hand-off, else presence probe ---- */
   useEffect(() => {
     void (async () => {
@@ -389,6 +495,7 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
       // arrived while hidden instead of letting the flush fetch them a second time
       if (catchUp) resultFor.current = null;
       if (pendingEvents.current.length || orchDirty.current || replaceOnFlush.current || resultFor.current) scheduleFlush();
+      if (pendingChat.current.length || chatReplaceOnFlush.current) scheduleChatFlush();
       if (!catchUp) return;
       void refresh();
       if (activeId) {
@@ -398,7 +505,7 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [conn, activeId, refresh, refreshApprovals, refreshCoverage, scheduleFlush]);
+  }, [conn, activeId, refresh, refreshApprovals, refreshCoverage, scheduleFlush, scheduleChatFlush]);
 
   /* ---- (re)open the stream on connect/select so a refresh or late join replays the
      current run; it reopens when a run starts/stops (runPid flips). The backend returns
@@ -412,8 +519,19 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
     return;
   }, [conn, activeId, runPid, startStream, stopStream]);
 
-  /* ---- tear down the stream on unmount ---- */
-  useEffect(() => () => stopStream(), [stopStream]);
+  /* ---- (re)open the chat feed on connect/select. Unlike the run stream it has no runPid gate —
+     the operator↔engine transcript is available whenever the plane is reachable and the engagement
+     is one it knows, run or no run (messages queue into the engagement's steering inbox either way). ---- */
+  useEffect(() => {
+    if (conn === "ready" && activeId) {
+      startChatStream(activeId);
+      return () => stopChatStream();
+    }
+    return;
+  }, [conn, activeId, startChatStream, stopChatStream]);
+
+  /* ---- tear down both streams on unmount ---- */
+  useEffect(() => () => { stopStream(); stopChatStream(); }, [stopStream, stopChatStream]);
 
   /* ---- actions ---- */
   const connect = useCallback(
@@ -429,23 +547,27 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
 
   const disconnect = useCallback(() => {
     stopStream();
+    stopChatStream();
     resetStreamView();
+    setChat([]);
     setToken("");
     saveToken("");
     setStatus(null);
     setPending([]);
     setLastError("");
     setConn("locked");
-  }, [stopStream, resetStreamView, setStatus, setPending]);
+  }, [stopStream, stopChatStream, resetStreamView, setStatus, setPending]);
 
   const setActiveId = useCallback(
     (id: string) => {
       stopStream();
+      stopChatStream();
       resetStreamView(); // the run log is per-engagement
+      setChat([]);       // the chat feed is per-engagement too
       setCoverage(null);
       setActiveIdState(id);
     },
-    [stopStream, resetStreamView, setCoverage],
+    [stopStream, stopChatStream, resetStreamView, setCoverage],
   );
 
   const doInit = useCallback(
@@ -584,6 +706,31 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
       try {
         const r = await api.steer(tokenRef.current, activeId, body);
         if (!r.ok) setLastError((r.stderr || r.error || "steer failed").trim());
+        return !!r.ok;
+      } catch (e) {
+        setLastError(msgOf(e));
+        return false;
+      }
+    },
+    [activeId],
+  );
+
+  // Send a governed operator CHAT message to the active engagement (a chat message IS a steer — same
+  // mid-run inbox, folded at the NEXT leg boundary). The sent row + the engine's later "steer-consumed"
+  // ack arrive back over the chat stream (chat.jsonl), so we DON'T optimistically append here — the feed
+  // stays the single source of truth. Like doSteer it never sets `busy` (no run-state mutation) so a
+  // message can be sent while a run streams without disabling the approvals controls.
+  const doChat = useCallback(
+    async (text: string, kind: SteerKind = "note"): Promise<boolean> => {
+      if (!activeId) {
+        setLastError("Select an engagement first.");
+        return false;
+      }
+      const t = text.trim();
+      if (!t) return false;
+      try {
+        const r = await api.sendChat(tokenRef.current, activeId, { text: t, kind });
+        if (!r.ok) setLastError((r.stderr || r.error || "message failed").trim());
         return !!r.ok;
       } catch (e) {
         setLastError(msgOf(e));
@@ -751,6 +898,7 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
       doResume,
       doStop,
       doSteer,
+      doChat,
       doDelete,
       doAddAccount,
       clearEvents,
@@ -766,16 +914,19 @@ export function ControlProvider({ children }: { children: React.ReactNode }) {
     [
       conn, token, status, engagements, runs, activeId, setActiveId, running, coverage, pending,
       lastError, busy, connect, disconnect, refresh, doInit, doAudit, doRun, doRunFor, doApprove, doResume,
-      doStop, doSteer, doDelete, doAddAccount, clearEvents, auth, refreshAuth, setProviderAuth, disconnectProvider,
+      doStop, doSteer, doChat, doDelete, doAddAccount, clearEvents, auth, refreshAuth, setProviderAuth, disconnectProvider,
       setModel, startLogin, pollLogin, submitLoginCode,
     ],
   );
 
   const streamValue = useMemo<RunStreamCtx>(() => ({ events, orch }), [events, orch]);
+  const chatValue = useMemo<ChatCtx>(() => ({ chat, doChat }), [chat, doChat]);
 
   return (
     <Ctx.Provider value={value}>
-      <StreamCtx.Provider value={streamValue}>{children}</StreamCtx.Provider>
+      <StreamCtx.Provider value={streamValue}>
+        <ChatContext.Provider value={chatValue}>{children}</ChatContext.Provider>
+      </StreamCtx.Provider>
     </Ctx.Provider>
   );
 }
@@ -792,5 +943,13 @@ export function useControl(): ControlCtx {
 export function useRunStream(): RunStreamCtx {
   const ctx = useContext(StreamCtx);
   if (!ctx) throw new Error("useRunStream must be used within ControlProvider");
+  return ctx;
+}
+
+/** The operator↔engine chat feed + the action to send a message. Its own context, so a new chat row
+ *  only re-renders the chat views (ChatPanel / the /chat route), not every `useControl()` consumer. */
+export function useChat(): ChatCtx {
+  const ctx = useContext(ChatContext);
+  if (!ctx) throw new Error("useChat must be used within ControlProvider");
   return ctx;
 }

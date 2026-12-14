@@ -6,7 +6,7 @@ import { useTheme } from "next-themes";
 import {
   Search, CornerDownLeft, LayoutDashboard, Target, Bug, Workflow, Network,
   Activity, Bot, FileText, Settings2, Moon, RotateCcw, Share2, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints,
-  ArrowLeftRight, ListChecks,
+  ArrowLeftRight, ListChecks, MessagesSquare,
 } from "lucide-react";
 import { useConsole } from "@/lib/store";
 import { sevMeta } from "@/lib/theme";
@@ -27,6 +27,7 @@ const PAGES = [
   { href: "/notebook", label: "Notebook", icon: NotebookPen },
   { href: "/activity", label: "Activity", icon: Activity },
   { href: "/orchestration", label: "Orchestration", icon: Share2 },
+  { href: "/chat", label: "Engine chat", icon: MessagesSquare },
   { href: "/tasks", label: "Tasks", icon: ListChecks },
   { href: "/agents", label: "Agents", icon: Bot },
   { href: "/connections", label: "Connections", icon: PlugZap },

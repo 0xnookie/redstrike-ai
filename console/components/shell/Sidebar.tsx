@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Target, Bug, Workflow, Network, Activity, Share2,
   Bot, FileText, Settings2, ListChecks, ShieldAlert, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints, Rocket,
-  ArrowLeftRight, type LucideIcon,
+  ArrowLeftRight, MessagesSquare, type LucideIcon,
 } from "lucide-react";
 import { cx } from "@/lib/format";
 import { useConsole } from "@/lib/store";
@@ -31,6 +31,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { href: "/notebook", label: "Notebook", icon: NotebookPen },
       { href: "/cve-intel", label: "CVE intel", icon: ShieldAlert },
       { href: "/orchestration", label: "Orchestration", icon: Share2 },
+      { href: "/chat", label: "Engine chat", icon: MessagesSquare },
       { href: "/tasks", label: "Tasks", icon: ListChecks },
       { href: "/fleet", label: "Fleet", icon: Rocket },
       { href: "/activity", label: "Activity", icon: Activity },
@@ -103,6 +104,8 @@ function useNavBadges(): Record<string, NavBadge> {
     // live count of working agents; falls back to a bare pulse while a run streams but hasn't
     // folded an agent yet (booting). No badge at all once nothing is running (zero-state).
     "/orchestration": { n: agentsRunning, tone: agentsRunning > 0 || running ? "live" : undefined },
+    // chat: a bare live pulse while a run is streaming (a sent message folds into its next leg)
+    "/chat": { n: 0, tone: running ? "live" : undefined },
     "/connections": { n: connected },
   };
 }

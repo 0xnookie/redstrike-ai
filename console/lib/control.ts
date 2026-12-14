@@ -259,6 +259,16 @@ export const steer = (token: string, id: string, body: SteerBody) =>
     `/api/engagements/${encodeURIComponent(id)}/steer`, token,
     { method: "POST", body: JSON.stringify(body) });
 
+// A governed operator CHAT message → the active engagement's steering inbox, persisted server-side
+// to runtime/chat.jsonl. A chat message IS a steer (same body/plumbing as `steer`): the autonomous
+// loop folds it at its NEXT leg boundary — no stop/relaunch — as ORDER + context ONLY. It can never
+// skip a class, lower the recall floor, or pre-approve a gated exploit; approvals stay the sole gate.
+export interface ChatBody { text: string; kind?: SteerKind; }
+export const sendChat = (token: string, id: string, body: ChatBody) =>
+  request<CliResult & { kind?: string }>(
+    `/api/engagements/${encodeURIComponent(id)}/chat`, token,
+    { method: "POST", body: JSON.stringify(body) });
+
 // Generate the client-grade PDF ON DEMAND: the control plane shells the report renderer
 // (render_report.py --format pdf) server-side and returns a CliResult plus the fresh deliverables
 // manifest, so the caller can reveal the download without guessing. doc_type defaults to "report"
@@ -400,6 +410,105 @@ export async function openRunStream(
       /* already closed */
     }
   }
+}
+
+/* ---- SSE chat stream (runtime/chat.jsonl; same fetch-based framing as the run stream above —
+   EventSource can't carry the Authorization header, so it can't be used against a token-gated
+   route) ---- */
+export async function openChatStream(
+  token: string,
+  id: string,
+  onLine: (line: string) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/engagements/${encodeURIComponent(id)}/chat_stream`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+      cache: "no-store",
+      signal,
+    });
+  } catch (e) {
+    if ((e as any)?.name === "AbortError") return;
+    throw new ControlError("network", 0, "chat stream not reachable");
+  }
+  if (res.status === 401) throw new ControlError("unauthorized", 401, "token rejected");
+  if (res.status === 404) {
+    // a plane without the chat route (older build) answers JSON {error}; the read-only console.py
+    // 404s with non-JSON — treat the latter as "chat feed not served here".
+    const body = await safeJson(res);
+    if (body && typeof body === "object") throw new ControlError("http", 404, (body as any).error || "not found", body);
+    throw new ControlError("offline", 404, "chat stream not served");
+  }
+  if (!res.ok || !res.body) throw new ControlError("http", res.status, `chat stream HTTP ${res.status}`);
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl: number;
+      // SSE frames are separated by a blank line; each frame may carry "data:" and ":" lines.
+      while ((nl = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, nl);
+        buf = buf.slice(nl + 2);
+        for (const ln of frame.split("\n")) {
+          if (ln.startsWith("data:")) onLine(ln.slice(5).replace(/^ /, ""));
+          // ": connected" / keepalive comment frames are ignored
+        }
+      }
+    }
+  } catch (e) {
+    if ((e as any)?.name !== "AbortError") throw e;
+  } finally {
+    try {
+      reader.cancel();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/* ---- chat.jsonl row (operator messages + engine steer-consumption acks) ---- */
+// chat.jsonl itself carries ONLY operator messages + the engine's steer-consumption acks; the RICH
+// unified transcript (built in ChatPanel) merges these rows with the run-stream events + pending
+// approvals CLIENT-SIDE by `ts` — see lib/transcript.ts.
+export type ChatRole = "operator" | "engine" | "system";
+export type ChatRowKind = "message" | "steer-consumed" | "note";
+export interface ChatMessage {
+  ts: string;
+  role: ChatRole;
+  kind: ChatRowKind;
+  text: string;
+  meta?: { steer_kind?: string; leg?: number };
+}
+
+/** Parse one tailed runtime/chat.jsonl line into a ChatMessage (shape-guarded), else null — the
+ *  analog of parseRunLine for the chat feed. Blank / comment / malformed lines return null. */
+export function parseChatLine(line: string): ChatMessage | null {
+  const s = line.trim();
+  if (!s) return null;
+  let o: any;
+  try {
+    o = JSON.parse(s);
+  } catch {
+    return null;
+  }
+  if (!o || typeof o !== "object") return null;
+  if (typeof o.ts !== "string" || typeof o.text !== "string") return null;
+  const role: ChatRole = o.role === "operator" || o.role === "engine" ? o.role : "system";
+  const kind: ChatRowKind = o.kind === "steer-consumed" || o.kind === "note" ? o.kind : "message";
+  const msg: ChatMessage = { ts: o.ts, role, kind, text: o.text };
+  if (o.meta && typeof o.meta === "object") {
+    const meta: { steer_kind?: string; leg?: number } = {};
+    if (typeof o.meta.steer_kind === "string") meta.steer_kind = o.meta.steer_kind;
+    if (typeof o.meta.leg === "number") meta.leg = o.meta.leg;
+    if (Object.keys(meta).length) msg.meta = meta;
+  }
+  return msg;
 }
 
 /* ---- autorun.jsonl event parsing ---- */
