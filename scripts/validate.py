@@ -551,6 +551,33 @@ if fsp.is_file():
     except json.JSONDecodeError:
         pass
 
+# 4c — recon-completeness schema drift guard: recon_depth.schema.json backs BOTH the content-discovery
+# recon-depth floor (recall_audit.recon_depth_gaps) AND the per-source provenance floor
+# (recall_audit.source_provenance_gaps) + the cross-feeder subdomain reconciliation. The HARD close-gates
+# (_recon_depth_errors / _recon_source_errors / _subdomain_reconciliation_errors) depend on this contract, so
+# assert the schema is present and declares its two consumers (hosts[] + source_provenance) so it can't
+# silently rot away. The source maps are intentionally open (additionalProperties) because recon output
+# varies; the engine's RECON_RUNGS / OSINT_SOURCES / HOSTDISC_SOURCES are the authoritative source names.
+rdsp = skills_dir / "_contract" / "recon_depth.schema.json"
+if not rdsp.is_file():
+    err("recon_depth.schema.json missing (the recon-completeness declaration the recon-depth / recon-source / "
+        "subdomain-reconciliation close-gates read)")
+else:
+    try:
+        rdd = json.loads(rdsp.read_text(encoding="utf-8"))
+        checked["recon_depth_schema"] = 1
+        _rdprops = (rdd.get("properties") or {})
+        _rddefs = (rdd.get("$defs") or {})
+        for _need in ("hosts", "source_provenance"):
+            if _need not in _rdprops:
+                err(f"recon_depth.schema.json: missing top-level '{_need}' property (the recon-completeness "
+                    "gate contract covers BOTH hosts[] depth AND per-source provenance)")
+        for _need in ("rung", "host", "source_entry", "source_provenance"):
+            if _need not in _rddefs:
+                err(f"recon_depth.schema.json: missing $defs/{_need} (schema drift vs the recall_audit engine)")
+    except json.JSONDecodeError as e:
+        err(f"recon_depth.schema.json: invalid JSON: {e}")
+
 # 5 — .claude agents + skill bindings
 agents_dir = ROOT / ".claude" / "agents"
 if agents_dir.is_dir():

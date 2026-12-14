@@ -293,10 +293,21 @@ def _recon_is_empty(empty_recon: dict | None, surface_ledger: dict | None) -> bo
     return False
 
 
+def _suspicious_empty_sources(recon_provenance: list | None) -> list:
+    """The per-source recon-provenance gaps that signal a PARTIAL recon failure (a source came up empty while
+    a sibling signal says the surface exists) — the `suspicious-empty-source` gaps from
+    recall_audit.source_provenance_gaps. [] when no provenance was computed / no such gap. Pure."""
+    if not isinstance(recon_provenance, list):
+        return []
+    return [g for g in recon_provenance
+            if isinstance(g, dict) and g.get("type") == "suspicious-empty-source"]
+
+
 def classify_outcome(summary: dict, coverage_ledger: dict | None,
                      surface_ledger: dict | None, transport_health: dict,
                      tooling_health: dict | None = None,
-                     empty_recon: dict | None = None) -> tuple[str, str | None]:
+                     empty_recon: dict | None = None,
+                     recon_provenance: list | None = None) -> tuple[str, str | None]:
     """Classify a run into one of the four outcomes + a concrete ``degraded_reason`` (None for the
     healthy outcomes).
 
@@ -304,7 +315,10 @@ def classify_outcome(summary: dict, coverage_ledger: dict | None,
     ``tool_failures`` (list), ``exceptions`` (list), ``cap_hit`` (bool), ``stop_reason`` (str).
     The ledgers and ``transport_health`` are the already-parsed/already-rolled-up structures.
     ``tooling_health`` + ``empty_recon`` are OPTIONAL (default None → pre-v2 behavior unchanged): when
-    both are present they enable the tooling-degraded-empty branch below.
+    both are present they enable the tooling-degraded-empty branch below. ``recon_provenance`` (OPTIONAL,
+    default None) is the per-source recon-provenance gap list (recall_audit.source_provenance_gaps): a
+    `suspicious-empty-source` gap in it is a PARTIAL recon failure (a source came up empty while a sibling
+    signal says the surface exists — the subfinder-found-1-of-40 false green) that classifies degraded-empty.
     """
     summary = summary or {}
     findings = int(summary.get("findings_count", 0) or 0)
@@ -360,6 +374,25 @@ def classify_outcome(summary: dict, coverage_ledger: dict | None,
             f"recon found no live hosts or attack surface AND the '{cap['capability']}' capability is "
             f"degraded (primary '{cap['primary']}' unavailable{tail}) — empty may be a tooling gap, "
             f"not a clean target (see runtime/tooling.json)"
+        )
+
+    # 3a'' — a per-SOURCE recon PARTIAL failure: an OSINT / host-discovery source came up EMPTY (no blocker,
+    #        tool not degraded) while a sibling signal (the apex resolves / OSINT found subdomains) says the
+    #        surface EXISTS — the subfinder-found-1-of-40 false green. PARALLEL to the tooling-degraded-empty
+    #        branch (3a'): reached only with zero findings (step 1 already returned PRODUCED for a run WITH
+    #        findings), so a partial recon failure can never override a findings-present outcome. The surface
+    #        the engagement DID test may be a fraction of the real one, so an empty result is not 'clean'.
+    susp = _suspicious_empty_sources(recon_provenance)
+    if susp:
+        g = susp[0]
+        src = g.get("source") or g.get("category") or "a recon source"
+        feeder = g.get("feeder") or "recon"
+        return DEGRADED, (
+            f"recon source '{feeder}:{src}' came up EMPTY while a sibling signal (the apex resolves / "
+            f"OSINT found subdomains) says the surface exists — a PARTIAL recon failure (e.g. a subdomain "
+            f"enumerator that mapped a fraction of the real surface); the tested surface may be incomplete, "
+            f"so empty findings do not mean the target is clean (see osint.json / host_discovery.json "
+            f"source_provenance)"
         )
 
     # 3b — recon discovered no attack surface at all.
@@ -574,6 +607,27 @@ def _load_json(path: Path):
         return None
 
 
+def _recon_provenance_gaps(eng_dir) -> list:
+    """Best-effort per-source recon-provenance gaps (recall_audit.source_provenance_gaps) for the partial-
+    recon-failure classification (G1). Imports scripts/recall_audit.py by PATH so nothing on sys.path shadows
+    it; [] on any failure (a provenance read must never crash a diagnostics assembly)."""
+    try:
+        import importlib.util
+        import sys as _sys
+        root = Path(__file__).resolve().parents[2]  # cli/redstrike_cli/diagnostics.py -> repo root
+        p = root / "scripts" / "recall_audit.py"
+        if not p.is_file():
+            return []
+        _sys.path.insert(0, str(root / "scripts"))  # recall_audit imports escalation / value_rank
+        spec = importlib.util.spec_from_file_location("rs_recall_audit_diag", p)
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules["rs_recall_audit_diag"] = mod
+        spec.loader.exec_module(mod)
+        return mod._source_provenance_for_engagement(Path(eng_dir))
+    except Exception:
+        return []
+
+
 def assemble(eng_dir, *, session: str, mode: str, started: str, ended: str,
              engine_rc: int, gate_rc: int | None, summary=None) -> Diagnostics:
     """Read the engagement's artifacts (rate_state / ledgers / findings / recon feeders) and compose
@@ -594,9 +648,11 @@ def assemble(eng_dir, *, session: str, mode: str, started: str, ended: str,
     transport_health = transport_rollup(rate_state)
     tooling_health = tooling_rollup(tooling)
     empty = empty_recon(surface_ledger, signals, host_discovery)
+    recon_prov = _recon_provenance_gaps(eng_dir)  # per-source provenance gaps (G1 partial-failure classify)
     sm = summary_from_run(summary, findings_count, engine_rc)
     outcome, reason = classify_outcome(sm, coverage_ledger, surface_ledger, transport_health,
-                                       tooling_health=tooling_health, empty_recon=empty)
+                                       tooling_health=tooling_health, empty_recon=empty,
+                                       recon_provenance=recon_prov)
 
     return Diagnostics(
         session=session,

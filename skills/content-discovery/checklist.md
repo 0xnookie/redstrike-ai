@@ -16,6 +16,15 @@
 - [ ] Directory/file brute-force (custom + standard list)
 - [ ] Parameter discovery (crawl + active mining)
 
+## Hidden-path definition-of-done (for each live host)
+- [ ] robots.txt / sitemap.xml (+ index recursion) / `.well-known/*` MINED → tokens + candidate routes seeded (not just "exists?")
+- [ ] Soft-404 / wildcard calibrated before trusting any 200 (N≥3 random controls · `-ac -acc -ach -mc all` + size/word/line/error-shape filters)
+- [ ] Wordlist + extensions biased to the fingerprinted stack (decision table) — no fuzzing every ext on every host
+- [ ] Mega-list escalation (Assetnote/commonspeak2) gated to the two-pass (small-wide → large-deep on ALIVE hosts only), rate-capped
+- [ ] Backup / source-permutation candidates GENERATED per discovered file AND dir (suffix/archive/dotfile/config families + dated/domain-derived/`<domain>.zip`/`public_html.tar.gz`) → handed to `exposed-surface` (NOT confirmed here by `-mc 200`)
+- [ ] `.js.map` / `.css.map` candidates generated (incl. hashed chunks) → served-check here, source RECONSTRUCTION to `js-analysis`
+- [ ] Naming-convention sibling extrapolation run on discovered routes/params (`scripts/route_siblings.py`) — candidates fuzzed + confirmed, never assumed
+
 ## Emit
 - [ ] crawl.txt · endpoints.txt · params.txt
 - [ ] content.json (per-route `routes[]`: path + observed status/type/methods/params/note — see SKILL.md shape)

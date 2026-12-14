@@ -3,6 +3,7 @@
 
 ## Enumerate (passive)
 - [ ] Domains + subdomains (passive DNS + certificate transparency)
+- [ ] Keyless passive fallbacks run (crt.sh JSON · certSpotter API · urlscan.io domain search · web-archive CDX `*.TARGET` · FDNS/passive-DNS) — a keyless subfinder is NOT passive-exhausted; union + dedupe
 - [ ] Ownership attribution seeded (ASN/CIDR + WHOIS/RDAP org + CT cert issuer) → `ownership_signals` per asset
 - [ ] Emails / employees / usernames + naming convention
 - [ ] Public leaks / secrets (GitHub dorks, pastes, breach refs) — RECORDED, not used

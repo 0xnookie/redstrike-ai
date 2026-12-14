@@ -533,6 +533,215 @@ def recon_depth_gaps(hosts_live, recon_depth, identities=None, eng=None) -> list
     return gaps
 
 
+# --- PER-SOURCE execution-provenance floor (OSINT + host-discovery) — the false-green PARTIAL-failure fix - #
+# recon_depth_gaps proves content-discovery MAPPED each host; this proves the UPSTREAM feeders (OSINT +
+# host-discovery) actually RAN each source. A feeder that PARTIALLY failed — a subdomain enumerator that
+# found 1 of 40, or a CT-log pull that returned nothing on a registered domain — read 100% green: the
+# engagement ran on a thin surface and produced few/0 findings, narrated "clean". This generalizes the
+# proven recon-depth model UPSTREAM to the per-SOURCE granularity, reusing `_rung_satisfied` VERBATIM
+# (a `ran:true` source is satisfied only by a numeric result_count OR a resolving artifact — never free
+# text; a non-empty blocker/skip reason also satisfies). verify_completion._recon_source_errors is the HARD
+# close-gate over it; the source_provenance block of recon_depth.schema.json is the declaration it reads.
+OSINT_SOURCES = {
+    "ct_transparency": "certificate-transparency / crt.sh log pull, or an explicit blocker/skip",
+    "passive_dns": "passive-DNS / historical-DNS source, or an explicit blocker/skip",
+    "people_enum": "people / role / email enumeration, or an explicit blocker/skip",
+    "leaks_dork": "breach / leak + search-dork pass, or an explicit blocker/skip",
+    "cloud_enum": "cloud-asset enumeration (buckets / registries / SaaS tenants), or an explicit blocker/skip",
+    "tech_dork": "technology-fingerprint / dork pass, or an explicit blocker/skip",
+}
+HOSTDISC_SOURCES = {
+    "subdomain_enum": "subdomain enumeration (passive + brute-force), or an explicit blocker/skip",
+    "dns_resolve": "DNS resolution of the enumerated names, or an explicit blocker/skip",
+    "http_probe": "HTTP/HTTPS liveness probe of the resolved hosts, or an explicit blocker/skip",
+    "port_scan": "port / service scan of the live hosts, or an explicit blocker/skip",
+}
+
+# the subdomain DISCOVERY / RESOLUTION sources: a suspiciously-empty one (0 results) on a REGISTERED apex,
+# with no blocker and a non-degraded tool, is a false-green PARTIAL recon failure (the subfinder-found-1-of-40
+# shape), NOT a trustworthy clear — a registered domain almost always has CT-log / passive-DNS history.
+_SUBDOMAIN_DISCOVERY_SOURCES = frozenset({
+    "ct_transparency", "passive_dns", "subdomain_enum", "dns_resolve", "http_probe"})
+
+# brute-force sources: a `ran:true` brute source must carry its args fingerprint — a wordlist AND the resolver
+# (DNS) / request (dir/HTTP) fan-out — else "ran" is unfalsifiable (a 1-entry wordlist "ran" too). Maps the
+# source -> the SECOND required args_fingerprint key beyond wordlist_size.
+_BRUTE_FINGERPRINT = {"subdomain_enum": "resolver_count"}
+
+
+def _pos(v) -> bool:
+    """True iff v is a real positive number (a 0 / None / bool / non-number is not a positive fan-out)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+
+
+def _source_blocked(entry) -> bool:
+    """True when a source entry records an explicit blocker/skip reason — the honest 'couldn't, because X'
+    that satisfies the floor without a result. Mirrors the blocker keys `_rung_satisfied` accepts."""
+    for k in ("blocked", "skipped", "blocker", "waived", "na", "reason"):
+        v = (entry or {}).get(k)
+        if isinstance(v, str) and v.strip():
+            return True
+    return False
+
+
+def _source_fallback_evidence(entry, eng=None) -> bool:
+    """POSITIVE fallback evidence for a degraded-tool source: a non-zero numeric result count OR a resolving
+    artifact. A degraded primary that fell back and still FOUND something is fine; one that found nothing is
+    a tooling gap, not a clean source. (A result count of exactly 0 is NOT positive fallback evidence.)"""
+    c = _rung_result_count(entry)
+    return (c is not None and c > 0) or _rung_artifact_backed(entry, eng)
+
+
+def source_provenance_gaps(osint, host_discovery, *, apex_registered=True, degraded_tools=None, eng=None) -> list:
+    """Per-source execution-provenance recall gaps for the OSINT + host-discovery recon feeders (G1) — the
+    partner to `recon_depth_gaps` (content-discovery depth), one granularity DOWN (per source, not per host).
+
+    osint / host_discovery: {<source>: {ran, tool, result_count, args_fingerprint:{wordlist_size,
+      resolver_count, request_count}, blocker?, ...}} (the source_provenance block of recon_depth.schema.json).
+    apex_registered: the target apex resolves (SOA/NS) — when True a subdomain-discovery source that found
+      NOTHING is suspicious. degraded_tools: the tool / capability names runtime/tooling.json reports degraded
+      (primary unavailable) — a source whose tool is degraded must carry POSITIVE fallback evidence or a
+      blocker, else it is a tooling gap, not a clean source. eng: the engagement dir to RESOLVE a `ran:true`
+      source's evidence artifact (reuses `_rung_satisfied`'s artifact resolution); omitted = numeric-only.
+
+    Reuses `_rung_satisfied` VERBATIM (`ran:true` ⇒ a numeric result_count OR a resolving artifact; never free
+    text). Gap types (all HIGH):
+      recon-source-incomplete   : the source is undeclared, or declared but neither ran-with-evidence nor blocked.
+      suspicious-empty-source   : a subdomain-discovery source ran with 0 results on a REGISTERED apex, no
+                                  blocker, tool not degraded — the false-green PARTIAL recon failure.
+      brute-force-unverified    : a brute-force source ran with no wordlist / no resolver|request fan-out
+                                  (an unfalsifiable "ran").
+      source-tool-degraded      : the source's primary tool is degraded (per tooling.json) with no positive
+                                  fallback evidence and no blocker (tool-missing ≠ source-clean).
+    Pure except for the optional `eng` artifact-resolution. [] when neither feeder is declared (no recon ran).
+    """
+    osint = osint if isinstance(osint, dict) else {}
+    host_discovery = host_discovery if isinstance(host_discovery, dict) else {}
+    degraded = {str(t).strip().lower() for t in (degraded_tools or ()) if str(t).strip()}
+    gaps = []
+
+    def _check(feeder, source_set, sources):
+        for src in sorted(source_set):
+            entry = sources.get(src)
+            desc = source_set[src]
+            if not isinstance(entry, dict):
+                gaps.append({"category": src, "type": "recon-source-incomplete", "severity": "high",
+                             "feeder": feeder, "source": src,
+                             "detail": (f"{feeder} source '{src}' has NO execution-provenance declaration — an "
+                                        "undeclared source is a silent 'maybe it ran', not a mapped source"),
+                             "suggested_action": (f"declare it ({desc}) in {feeder}'s source_provenance "
+                                        "(ran + result_count/evidence, or an explicit blocker/skip reason)")})
+                continue
+            tool = str(entry.get("tool") or "").strip().lower()
+            is_degraded = bool(tool and tool in degraded)
+            blocked = _source_blocked(entry)
+            # (c) tool-missing ≠ source-clean: a degraded primary must carry positive fallback evidence or a
+            #     blocker — else the empty result may be the tool gap, not the target. This is the ROOT cause,
+            #     so it is reported alone (no suspicious-empty double-report on the same degraded source).
+            if is_degraded and not blocked and not _source_fallback_evidence(entry, eng):
+                gaps.append({"category": src, "type": "source-tool-degraded", "severity": "high",
+                             "feeder": feeder, "source": src,
+                             "detail": (f"{feeder} source '{src}' ran on a DEGRADED tool ('{tool}' primary "
+                                        "unavailable per runtime/tooling.json) with no positive fallback result "
+                                        "and no blocker — tool-missing is not source-clean, the empty result may "
+                                        "be the tooling gap"),
+                             "suggested_action": ("restore the primary tool and re-run, record the fallback's "
+                                        "positive result, or record an explicit blocker for this source")})
+                continue
+            if not _rung_satisfied(entry, eng):
+                gaps.append({"category": src, "type": "recon-source-incomplete", "severity": "high",
+                             "feeder": feeder, "source": src,
+                             "detail": (f"{feeder} source '{src}' is declared but neither ran (with a numeric "
+                                        "result count / resolving artifact) nor recorded a blocker — a bare "
+                                        "`ran:true` with free-text evidence is the self-attested shallow clear "
+                                        "this floor catches"),
+                             "suggested_action": (f"run it and record result_count / a resolving evidence "
+                                        "artifact, or record an explicit blocker/skip reason")})
+                continue
+            # (b) brute-force fingerprint: a ran brute source needs a wordlist AND the resolver/request fan-out.
+            if src in _BRUTE_FINGERPRINT and entry.get("ran") is True and not blocked:
+                af = entry.get("args_fingerprint") if isinstance(entry.get("args_fingerprint"), dict) else {}
+                need2 = _BRUTE_FINGERPRINT[src]
+                if not (_pos(af.get("wordlist_size")) and _pos(af.get(need2))):
+                    gaps.append({"category": src, "type": "brute-force-unverified", "severity": "high",
+                                 "feeder": feeder, "source": src,
+                                 "detail": (f"{feeder} brute-force source '{src}' ran but its args_fingerprint "
+                                            f"is missing a positive wordlist_size and/or {need2} — an "
+                                            "unfalsifiable 'ran' (a 1-entry wordlist 'ran' too)"),
+                                 "suggested_action": (f"record args_fingerprint.wordlist_size (>0) and "
+                                            f"args_fingerprint.{need2} (>0) for this brute-force source")})
+            # (a) suspicious-empty-source: a subdomain-discovery source found NOTHING on a registered apex.
+            if (src in _SUBDOMAIN_DISCOVERY_SOURCES and apex_registered and not blocked and not is_degraded
+                    and entry.get("ran") is True and _rung_result_count(entry) == 0):
+                gaps.append({"category": src, "type": "suspicious-empty-source", "severity": "high",
+                             "feeder": feeder, "source": src,
+                             "detail": (f"{feeder} source '{src}' ran and found 0 results on a REGISTERED apex "
+                                        "with no blocker and a non-degraded tool — a registered domain almost "
+                                        "always has history, so an empty source here is a PARTIAL recon failure "
+                                        "(the false green), not a trustworthy clear"),
+                             "suggested_action": ("re-run the source (check its config / a silent rate-limit), "
+                                        "corroborate against a sibling source, or record an explicit blocker if "
+                                        "the empty is genuine and attributable")})
+
+    _check("osint", OSINT_SOURCES, osint)
+    _check("host-discovery", HOSTDISC_SOURCES, host_discovery)
+    gaps.sort(key=lambda g: (g["type"], g.get("feeder", ""), g["category"] or ""))
+    return gaps
+
+
+# --- CROSS-FEEDER SUBDOMAIN reconciliation (the ledger leak) --------------------------------------------- #
+# load_recon_surfaces reads host_discovery live_hosts but NOT osint.json subdomains nor host_discovery
+# subdomains/out_of_scope, so an enumerated subdomain that is not yet live silently vanished from the ledger.
+# This proves every enumerated subdomain (OSINT ∪ host-discovery) lands in EXACTLY ONE bucket — live (in the
+# host ledger), out_of_scope (ownership-accounted), or non-live WITH an explicit reason/disposition — so a
+# non-live subdomain routes back as a host-discovery follow-up instead of disappearing.
+def _sub_name(x) -> str:
+    """A subdomain name from a bare string or a {host|name|subdomain|value} dict; '' when none."""
+    if isinstance(x, dict):
+        for k in ("host", "name", "subdomain", "hostname", "value"):
+            v = x.get(k)
+            if v and str(v).strip():
+                return str(v).strip()
+        return ""
+    return str(x or "").strip()
+
+
+def subdomain_reconciliation_gaps(enumerated, live_hosts, out_of_scope, *, non_live_reasons=None) -> list:
+    """Cross-feeder subdomain reconciliation recall gaps (G2) — PURE, unit-testable with injected inputs.
+
+    enumerated: subdomain names (str or {host|name|...} dict) from OSINT ∪ host-discovery. live_hosts /
+      out_of_scope: host names (URLs / host:port tolerated — normalized). non_live_reasons: {name: reason} for
+      a non-live subdomain the feeder explicitly dispositioned (a recorded reason, or a routed-back follow-up)
+      — such a name is accounted-for, not an orphan.
+
+    Every enumerated subdomain must land in exactly one bucket: live→ledger, out_of_scope→ownership, or
+    non-live→explicit reason. A subdomain that is NONE of those is a `subdomain-unaccounted` gap (high) — it
+    silently vanished from the surface ledger (the cross-feeder leak). [] when nothing is enumerated."""
+    live = {_recon_host_norm(_sub_name(h)) for h in (live_hosts or ()) if _sub_name(h)}
+    oos = {_recon_host_norm(_sub_name(h)) for h in (out_of_scope or ()) if _sub_name(h)}
+    reasons = {_recon_host_norm(k): str(v).strip()
+               for k, v in (non_live_reasons or {}).items() if _recon_host_norm(k) and str(v).strip()}
+    gaps, seen = [], set()
+    for raw in (enumerated or ()):
+        name = _sub_name(raw)
+        key = _recon_host_norm(name)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        if key in live or key in oos or reasons.get(key):
+            continue
+        gaps.append({"category": "host-discovery", "type": "subdomain-unaccounted", "severity": "high",
+                     "detail": (f"enumerated subdomain '{name}' is UNACCOUNTED — it is neither live (in the "
+                                "host ledger), nor out_of_scope (ownership), nor carried with a non-live "
+                                "reason, so it silently vanished from the surface ledger (the cross-feeder "
+                                "subdomain leak)"),
+                     "suggested_action": ("resolve/probe it so a live host enters the ledger, mark it "
+                                "out_of_scope with a reason (ownership), or record an explicit non-live "
+                                "disposition (route it back to host-discovery for a follow-up probe)")})
+    gaps.sort(key=lambda g: g["detail"])
+    return gaps
+
+
 # --- OBJECTIVES / acceptance-criteria AXIS (T2.1) — the completion axis ORTHOGONAL to class-coverage ----- #
 # coverage.py proves every vuln CLASS was accounted for; the recall gaps above prove an accounted-for clear is
 # trustworthy. NEITHER answers the question the client actually asked ("is customer PII reachable?", "can an
@@ -1051,6 +1260,169 @@ def _load_signals(eng: Path) -> set:
     return out
 
 
+def _load_osint(eng: Path):
+    """Parse osint.json (root OR a subdir — osint/ in the real layout), or None when absent/unreadable."""
+    for p in [eng / "osint" / "osint.json", eng / "osint.json"] + sorted(eng.glob("*/osint.json")):
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return None
+    return None
+
+
+def _load_host_discovery_doc(eng: Path):
+    """Parse host_discovery.json (root OR any subdir — host-discovery/ in the real layout), or None when
+    absent/unreadable. The consolidated host map that carries live_hosts / subdomains / out_of_scope."""
+    for p in [eng / "host-discovery" / "host_discovery.json", eng / "host_discovery.json"] \
+            + sorted(eng.glob("**/host_discovery.json")):
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return None
+    return None
+
+
+def _degraded_tools(eng: Path) -> set:
+    """Tool + capability names runtime/tooling.json reports DEGRADED (primary unavailable). A recon source
+    whose `tool` matches one of these must carry positive fallback evidence or a blocker (tool-missing ≠
+    source-clean). Best-effort; missing/healthy tooling.json => empty set."""
+    out = set()
+    for p in (eng / "runtime" / "tooling.json", eng / "tooling.json"):
+        if not p.is_file():
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        for c in ((d or {}).get("capabilities") or []):
+            if not isinstance(c, dict):
+                continue
+            status = str(c.get("status", "")).lower()
+            degraded = status == "degraded" or (status not in ("ok",) and c.get("present") is False)
+            if degraded:
+                for k in ("primary", "capability"):
+                    v = c.get(k)
+                    if v and str(v).strip():
+                        out.add(str(v).strip().lower())
+        break
+    return out
+
+
+def _source_provenance(doc) -> dict:
+    """The source_provenance block from a feeder doc — either a top-level `source_provenance` object, or the
+    doc itself carrying `osint` / `host_discovery` / `apex_registered` keys. {} when none."""
+    if not isinstance(doc, dict):
+        return {}
+    sp = doc.get("source_provenance")
+    if isinstance(sp, dict):
+        return sp
+    if any(k in doc for k in ("osint", "host_discovery", "apex_registered")):
+        return doc
+    return {}
+
+
+def _load_provenance_file(eng: Path, subdir: str):
+    """Parse a feeder's DEDICATED source-provenance declaration (<subdir>/source_provenance.json, validated by
+    recon_depth.schema.json), or None when absent/unreadable. The primary provenance location; an inline
+    `source_provenance` block in the feeder's main artifact is the fallback."""
+    for p in (eng / subdir / "source_provenance.json", eng / f"{subdir}_source_provenance.json"):
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return None
+    return None
+
+
+def _source_provenance_for_engagement(eng: Path) -> list:
+    """Read the OSINT + host-discovery source-provenance declarations + the degraded-tool set, and emit the
+    per-source provenance recall gaps (G1). Prefers each feeder's DEDICATED source_provenance.json (referenced
+    by the review manifest), falling back to an inline `source_provenance` block in osint.json /
+    host_discovery.json. Best-effort — a read hiccup yields [] (the fold is additive and must never take the
+    recall audit down). [] when NEITHER feeder declares provenance AND no host is live (pure source audit)."""
+    osint_doc = _load_osint(eng)
+    hd_doc = _load_host_discovery_doc(eng)
+    osp = _source_provenance(_load_provenance_file(eng, "osint")) or _source_provenance(osint_doc)
+    hsp = _source_provenance(_load_provenance_file(eng, "host-discovery")) or _source_provenance(hd_doc)
+    osint_sources = osp.get("osint") if isinstance(osp.get("osint"), dict) else osp
+    hd_sources = hsp.get("host_discovery") if isinstance(hsp.get("host_discovery"), dict) else hsp
+    osint_sources = osint_sources if isinstance(osint_sources, dict) else {}
+    hd_sources = hd_sources if isinstance(hd_sources, dict) else {}
+    # only arm when recon actually ran: a declared source_provenance block in EITHER feeder, OR live hosts
+    # (host-discovery ran). A pure source audit / empty recon declares nothing and is silent here.
+    has_block = bool(osint_sources) or bool(hd_sources)
+    if not has_block and not _live_host_names(eng):
+        return []
+    apex = True
+    for d in (osp, hsp, osint_doc, hd_doc):
+        if isinstance(d, dict) and isinstance(d.get("apex_registered"), bool):
+            apex = d.get("apex_registered")
+            break
+    return source_provenance_gaps(osint_sources, hd_sources, apex_registered=apex,
+                                  degraded_tools=_degraded_tools(eng), eng=eng)
+
+
+def _subdomain_names(doc) -> list:
+    """Subdomain names a feeder doc enumerates: its `subdomains` list (str or {host|name|...} dict)."""
+    if not isinstance(doc, dict):
+        return []
+    return [_sub_name(x) for x in (doc.get("subdomains") or []) if _sub_name(x)]
+
+
+def _live_host_values(hd_doc) -> list:
+    """Host names/urls from host_discovery live_hosts/hosts (a host that is explicitly `live:false` excluded)."""
+    out = []
+    if not isinstance(hd_doc, dict):
+        return out
+    arr = hd_doc.get("live_hosts")
+    if not isinstance(arr, list):
+        arr = hd_doc.get("hosts")
+    for h in (arr or []):
+        if isinstance(h, dict):
+            if h.get("live") is False:
+                continue
+            out.append(h.get("host") or h.get("url") or h.get("hostname") or h.get("address"))
+        elif h:
+            out.append(h)
+    return [str(x) for x in out if x]
+
+
+def _non_live_reasons(osint_doc, hd_doc) -> dict:
+    """{subdomain: reason} for every non-live subdomain a feeder explicitly dispositioned — a `subdomains`
+    entry that is a {host|name, reason|disposition|note|live:false+reason} dict, or a dedicated
+    `non_live_subdomains` / `non_live` list of such entries. Such a name is accounted-for, not an orphan."""
+    out = {}
+    for doc in (osint_doc, hd_doc):
+        if not isinstance(doc, dict):
+            continue
+        rows = list(doc.get("subdomains") or []) + list(doc.get("non_live_subdomains") or []) \
+            + list(doc.get("non_live") or [])
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            name = _sub_name(r)
+            reason = r.get("reason") or r.get("disposition") or r.get("note") or r.get("followup")
+            if name and reason and str(reason).strip():
+                out[name] = str(reason).strip()
+    return out
+
+
+def _subdomain_reconciliation_for_engagement(eng: Path) -> list:
+    """Read osint.json + host_discovery.json and emit the cross-feeder subdomain-reconciliation gaps (G2).
+    Best-effort + additive (a read hiccup yields []). [] when no subdomain was enumerated by either feeder."""
+    osint_doc = _load_osint(eng)
+    hd_doc = _load_host_discovery_doc(eng)
+    enumerated = _subdomain_names(osint_doc) + _subdomain_names(hd_doc)
+    if not enumerated:
+        return []
+    live = _live_host_values(hd_doc)
+    oos = [_sub_name(x) for x in ((hd_doc or {}).get("out_of_scope") or []) if _sub_name(x)]
+    return subdomain_reconciliation_gaps(enumerated, live, oos,
+                                         non_live_reasons=_non_live_reasons(osint_doc, hd_doc))
+
+
 def load_and_audit(eng: Path) -> dict:
     """Read an engagement's ledger + signals + routing map and run audit()."""
     led_p = eng / "coverage_ledger.json"
@@ -1114,6 +1486,37 @@ def load_and_audit(eng: Path) -> dict:
         res["summary"]["high"] += sum(1 for g in rdg if g["severity"] == "high")
         from collections import Counter as _C
         for _t, _n in _C(g["type"] for g in rdg).items():
+            res["summary"].setdefault("by_type", {})[_t] = _n
+    # fold in the per-SOURCE recon provenance gaps (G1 — the false-green PARTIAL-failure floor): an OSINT /
+    # host-discovery source that partially failed (a subdomain enumerator that found 1 of 40, a CT-log pull
+    # empty on a registered apex, a degraded-tool source with no fallback) read 100% green. Best-effort +
+    # additive, exactly like the recon-depth fold above; the HARD gate lives in
+    # verify_completion._recon_source_errors (one implementation, like recon_depth).
+    try:
+        spg = _source_provenance_for_engagement(eng)
+    except Exception:  # noqa: BLE001 - a provenance read must never take the recall audit down
+        spg = []
+    if spg:
+        res["gaps"] = spg + res["gaps"]
+        res["summary"]["total"] += len(spg)
+        res["summary"]["high"] += sum(1 for g in spg if g["severity"] == "high")
+        from collections import Counter as _Cs
+        for _t, _n in _Cs(g["type"] for g in spg).items():
+            res["summary"].setdefault("by_type", {})[_t] = _n
+    # fold in the cross-feeder SUBDOMAIN reconciliation gaps (G2 — the ledger leak): an enumerated subdomain
+    # (OSINT ∪ host-discovery) that is neither live, nor out_of_scope, nor carried with a non-live reason
+    # silently vanished from the ledger. Best-effort + additive; the HARD gate lives in
+    # verify_completion._subdomain_reconciliation_errors.
+    try:
+        sbg = _subdomain_reconciliation_for_engagement(eng)
+    except Exception:  # noqa: BLE001 - a subdomain read must never take the recall audit down
+        sbg = []
+    if sbg:
+        res["gaps"] = sbg + res["gaps"]
+        res["summary"]["total"] += len(sbg)
+        res["summary"]["high"] += sum(1 for g in sbg if g["severity"] == "high")
+        from collections import Counter as _Cb
+        for _t, _n in _Cb(g["type"] for g in sbg).items():
             res["summary"].setdefault("by_type", {})[_t] = _n
     # fold in the OBJECTIVES axis (T2.1 — the completion axis orthogonal to class-coverage): a declared
     # engagement objective (the client's stated question) answered by no accepted finding and no receipt-backed
@@ -1580,6 +1983,69 @@ def selftest() -> None:
         ok, _m = write_accept(_eng, "crown-jewel-shallow:sqli", blockers=["opaque-session"], ladder_run=[],
                               reason="unseeded test data on the crown-jewel store; nothing to extract")
         assert ok, _m
+
+    # 14) SOURCE-PROVENANCE floor (G1): per-source OSINT + host-discovery execution provenance. Reuses the
+    #     recon-depth `_rung_satisfied` semantics verbatim (a `ran:true` source satisfies only with a numeric
+    #     result_count / resolving artifact; a blocker/skip reason also satisfies).
+    full_osint = {s: {"ran": True, "result_count": 7} for s in OSINT_SOURCES}
+    full_hd = {"subdomain_enum": {"ran": True, "result_count": 9,
+                                  "args_fingerprint": {"wordlist_size": 100000, "resolver_count": 50}},
+               "dns_resolve": {"ran": True, "result_count": 9},
+               "http_probe": {"ran": True, "result_count": 6},
+               "port_scan": {"ran": True, "result_count": 4}}
+    assert source_provenance_gaps(full_osint, full_hd) == [], source_provenance_gaps(full_osint, full_hd)
+    # (a) suspicious-empty-source: a subdomain-discovery source found 0 on a REGISTERED apex -> HIGH gap.
+    empty_ct = {**full_osint, "ct_transparency": {"ran": True, "result_count": 0}}
+    g = source_provenance_gaps(empty_ct, full_hd)
+    assert len(g) == 1 and g[0]["type"] == "suspicious-empty-source" and g[0]["severity"] == "high", g
+    assert g[0]["category"] == "ct_transparency" and g[0]["feeder"] == "osint", g
+    # NOT suspicious when the apex is unregistered (nothing to find), or when a blocker is recorded.
+    assert source_provenance_gaps(empty_ct, full_hd, apex_registered=False) == []
+    blk_ct = {**full_osint, "ct_transparency": {"ran": True, "result_count": 0, "blocker": "crt.sh 502 all retries"}}
+    assert source_provenance_gaps(blk_ct, full_hd) == []
+    # (b) brute-force-unverified: subdomain_enum ran with no wordlist / no resolver fan-out -> HIGH gap.
+    nofp = {**full_hd, "subdomain_enum": {"ran": True, "result_count": 3}}
+    gb = source_provenance_gaps(full_osint, nofp)
+    assert len(gb) == 1 and gb[0]["type"] == "brute-force-unverified" and gb[0]["category"] == "subdomain_enum", gb
+    # a wordlist but no resolver fan-out still fails; both present passes.
+    half = {**full_hd, "subdomain_enum": {"ran": True, "result_count": 3,
+                                          "args_fingerprint": {"wordlist_size": 100000}}}
+    assert any(x["type"] == "brute-force-unverified" for x in source_provenance_gaps(full_osint, half))
+    # (c) source-tool-degraded: the source's tool is degraded (per tooling.json) with no fallback / no blocker.
+    deg = {**full_hd, "http_probe": {"ran": True, "result_count": 0, "tool": "httpx"}}
+    gd = source_provenance_gaps(full_osint, deg, degraded_tools={"httpx"})
+    assert len(gd) == 1 and gd[0]["type"] == "source-tool-degraded" and gd[0]["category"] == "http_probe", gd
+    # a degraded tool WITH a positive fallback result, or a blocker, is NOT a degraded gap.
+    deg_ok = {**full_hd, "http_probe": {"ran": True, "result_count": 5, "tool": "httpx"}}
+    assert not any(x["type"] == "source-tool-degraded" for x in
+                   source_provenance_gaps(full_osint, deg_ok, degraded_tools={"httpx"}))
+    # an UNDECLARED source -> recon-source-incomplete; a bare `ran:true` + free-text evidence does NOT satisfy.
+    assert any(x["type"] == "recon-source-incomplete" and x["category"] == "passive_dns"
+               for x in source_provenance_gaps({k: v for k, v in full_osint.items() if k != "passive_dns"}, full_hd))
+    free = {**full_osint, "leaks_dork": {"ran": True, "evidence": "ran the dork search"}}
+    assert any(x["type"] == "recon-source-incomplete" and x["category"] == "leaks_dork"
+               for x in source_provenance_gaps(free, full_hd))
+    # NO declaration at all -> every required source is `recon-source-incomplete` (symmetric to recon-depth's
+    # "a live host with no declaration is incomplete"); the ENGAGEMENT loader decides WHEN to arm this.
+    gall = source_provenance_gaps({}, {})
+    assert len(gall) == len(OSINT_SOURCES) + len(HOSTDISC_SOURCES), gall
+    assert all(x["type"] == "recon-source-incomplete" for x in gall), gall
+
+    # 15) CROSS-FEEDER SUBDOMAIN reconciliation (G2): every enumerated subdomain lands in exactly one bucket.
+    enum = ["a.acme.com", "b.acme.com", "c.acme.com", "legacy.acme.com"]
+    live = ["https://a.acme.com", "b.acme.com:443"]
+    oos = ["c.acme.com"]
+    gs = subdomain_reconciliation_gaps(enum, live, oos)
+    assert len(gs) == 1 and gs[0]["type"] == "subdomain-unaccounted", gs
+    assert "legacy.acme.com" in gs[0]["detail"] and gs[0]["severity"] == "high", gs
+    # a recorded non-live reason (routed back as a follow-up) accounts for it -> cleared.
+    assert subdomain_reconciliation_gaps(enum, live, oos,
+            non_live_reasons={"legacy.acme.com": "non-resolving; routed back to host-discovery for a probe"}) == []
+    # every enumerated subdomain bucketed (live/oos) -> no gap; nothing enumerated -> no gap.
+    assert subdomain_reconciliation_gaps(["a.acme.com", "c.acme.com"], live, oos) == []
+    assert subdomain_reconciliation_gaps([], live, oos) == []
+    # tolerant of dict-shaped enumerated / out_of_scope entries.
+    assert subdomain_reconciliation_gaps([{"host": "x.acme.com"}], [], [{"host": "x.acme.com", "reason": "3rd-party"}]) == []
 
     print("recall_audit selftest: OK")
 
