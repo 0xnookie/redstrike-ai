@@ -15,6 +15,7 @@ import { Panel, PanelHeader, PanelBody, Kpi, ViewHead, LivePill, SeverityBadge, 
 import { AreaLine, Donut, Legend, Progress } from "@/components/ui/charts";
 import { CyberFeed } from "@/components/dashboard/CyberFeed";
 import { ReliabilityPanel } from "@/components/dashboard/ReliabilityPanel";
+import { ReconCompleteness } from "@/components/dashboard/ReconCompleteness";
 
 export default function DashboardPage() {
   const { activeEngagement, activeId, findings, chains, assets, activity, cveFeed, cveLive, openFinding, freshFindingIds } = useConsole();
@@ -159,6 +160,12 @@ export default function DashboardPage() {
           </button>
         </div>
       )}
+
+      {/* Recon completeness — the run engine's recon_completeness rollup (gate_summary of the latest
+          diagnostics run): "recon N% complete; these sources NOT run", with ran-but-empty sources flagged
+          as the false-green risk. A PARTLY-run recon must not read as a clean green. Renders nothing when
+          the block is absent (older / not-yet-run engagements). */}
+      <ReconCompleteness diagnostics={diagnostics} />
 
       {/* Reliability / diagnostics drill-down — the rich per-run record (tool failures, exceptions,
           per-host transport, toolchain health, run history, and the structured stop-reason), beyond

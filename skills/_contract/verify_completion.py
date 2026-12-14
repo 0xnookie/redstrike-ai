@@ -1005,6 +1005,75 @@ def _subdomain_reconciliation_errors(eng: Path) -> list:
             f"vanish): {g.get('detail', '')} — {g.get('suggested_action', '')}" for g in gaps]
 
 
+# --- INTRA-RECON cross-pollination (feeder->feeder seeding) fixpoint gate (T2.2) ----------------------- #
+def _try_import_recon_converge():
+    """Import scripts/recon_converge.py by PATH (mirrors _try_import_surface / _try_import_recall_audit) so
+    nothing on sys.path can shadow it. None when unavailable — the gate then no-ops (additive, safe)."""
+    try:
+        import importlib.util
+        p = _repo_root() / "scripts" / "recon_converge.py"
+        if not p.is_file():
+            return None
+        sys.path.insert(0, str(_repo_root() / "scripts"))  # recon_converge imports surface
+        spec = importlib.util.spec_from_file_location("rs_recon_converge", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _recon_converge_errors(eng: Path) -> list:
+    """HARD intra-recon cross-pollination (feeder->feeder seeding) fixpoint gate — active once the gates arm,
+    armed IDENTICALLY to `_recon_depth_errors`. recon-depth proves content-discovery MAPPED each host and
+    recon-source proves the upstream feeders RAN; THIS proves the feeders CROSS-POLLINATED. A feeder output
+    discovered but never PROPAGATED to the next feeder (js-analysis endpoints/params content-discovery never
+    mined · a live host content-discovery never mapped · a content-discovery script js-analysis never analyzed
+    · an OSINT subdomain host-discovery never probed) means recon ran ONCE instead of iterating to a fixpoint,
+    so another round would still add surface.
+
+    SELF-COMPUTING: it DERIVES un-convergence from data that ALREADY EXISTS (the feeder artifacts via
+    surface.load_recon_surfaces + the recon_depth / host-discovery / osint ledgers) and fires ONLY on a
+    demonstrable unpropagated seed — never on a missing artifact (a feeder that never ran contributes nothing
+    to compare, so it cannot trip the gate). [] before the gates arm, when recon has already reached a
+    fixpoint, or when recon_converge can't be imported. Reuses the deterministic engine in
+    scripts/recon_converge.py so the HARD gate and any altitude stay ONE implementation."""
+    if not _gates_armed(eng):
+        return []
+    rc = _try_import_recon_converge()
+    if not rc or not hasattr(rc, "build"):
+        return []
+    try:
+        res = rc.build(eng)
+    except Exception:  # noqa: BLE001 — a recon-convergence read must never crash the completion gate
+        return []
+    if not isinstance(res, dict) or res.get("converged"):
+        return []
+    seeds = res.get("unpropagated") or []
+    if not seeds:
+        return []
+    # group by feeder->feeder edge so the gate stays concise (one line per pending hand-off)
+    by_edge = {}
+    order = []
+    for s in seeds:
+        if not isinstance(s, dict):
+            continue
+        edge = (str(s.get("from", "?")), str(s.get("to", "?")))
+        if edge not in by_edge:
+            by_edge[edge] = []
+            order.append(edge)
+        by_edge[edge].append(str(s.get("item", "")))
+    out = []
+    for edge in order:
+        src, dst = edge
+        items = by_edge[edge]
+        shown = ", ".join(items[:8]) + ("…" if len(items) > 8 else "")
+        out.append(f"recon-converge gate (close → recon must iterate to a cross-feeder fixpoint): {len(items)} "
+                   f"{src} output(s) were never propagated to {dst} ({shown}) — recon ran once, not to a "
+                   f"fixpoint; re-run {dst} seeded with them (or record them) so the next round adds no surface")
+    return out
+
+
 def _source_candidate_ids(eng: Path) -> list:
     """The source-audit candidate ids (sa-*) from source-audit/source_context.json — the sink/lead
     candidates a white-box audit must each reconcile (confirm/refute as a finding, or test/skip as a
@@ -3092,6 +3161,13 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # host-discovery) must land in exactly one bucket (live / out_of_scope / non-live-with-reason) instead of
     # silently vanishing. No-op when no subdomain was enumerated or before the gates arm.
     subdomain_errors = _subdomain_reconciliation_errors(eng)
+    # Intra-recon cross-pollination fixpoint gate (T2.2 — feeder->feeder seeding): a feeder output discovered
+    # but never propagated to the next feeder (js endpoints/params content-discovery never mined / a live host
+    # it never mapped / a script js-analysis never analyzed / an OSINT sub host-discovery never probed) means
+    # recon ran ONCE, not to a fixpoint. Self-computing — derives the gap from the existing feeder artifacts +
+    # ledgers and fires only on a demonstrable unpropagated seed, never on a missing artifact. No-op before the
+    # gates arm or once recon has converged.
+    recon_converge_errors = _recon_converge_errors(eng)
 
     # CVSS-drift gate (R7): a finding whose declared severity != recomputed CVSS rating (no
     # potential_severity) is drift — a warning while hunting, HARD once a report exists.
@@ -3231,7 +3307,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not recon_depth_errors) and (not objective_errors)
                and (not fp_control_errors) and (not reviewer_xmodel_errors)
                and (not vendor_xvendor_errors) and (not recon_source_errors)
-               and (not subdomain_errors))
+               and (not subdomain_errors) and (not recon_converge_errors))
 
     if as_json:
         print(json.dumps({"engagement": str(eng), "pass": gate_ok,
@@ -3257,6 +3333,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "recon_depth_errors": recon_depth_errors,
                           "recon_source_errors": recon_source_errors,
                           "subdomain_reconciliation_errors": subdomain_errors,
+                          "recon_converge_errors": recon_converge_errors,
                           "objective_errors": objective_errors,
                           "fp_rejection_control_errors": fp_control_errors,
                           "reviewer_cross_model_errors": reviewer_xmodel_errors,
@@ -3370,6 +3447,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "out_of_scope, nor non-live-with-reason — it vanished from the surface ledger):")
             for sbe in subdomain_errors:
                 print(f"  - {sbe}")
+        if recon_converge_errors:
+            print("\n✗ recon-converge gate FAILED (a recon feeder's output was never propagated to the next "
+                  "feeder — recon ran once, not iterated to a cross-feeder fixpoint):")
+            for rce2 in recon_converge_errors:
+                print(f"  - {rce2}")
         if objective_errors:
             print("\n✗ objectives gate FAILED (a declared engagement objective — the client's stated question "
                   "— was never answered by a mapped accepted finding or a receipt-backed negative):")
@@ -3434,6 +3516,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(recon_depth_errors)} recon-depth error(s), "
               f"{len(recon_source_errors)} recon-source error(s), "
               f"{len(subdomain_errors)} subdomain-reconciliation error(s), "
+              f"{len(recon_converge_errors)} recon-converge error(s), "
               f"{len(objective_errors)} objectives error(s), "
               f"{len(fp_control_errors)} fp-rejection-control error(s), "
               f"{len(reviewer_xmodel_errors)} cross-model-reviewer error(s), "
@@ -3529,6 +3612,12 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "live host enters the ledger), mark it out_of_scope with a reason, or record an explicit "
                   "non-live disposition (route it back to host-discovery for a follow-up probe), before "
                   "concluding.")
+        if recon_converge_errors:
+            print("A recon feeder's output (js-analysis endpoints/params, a live host, a content-discovery "
+                  "script, an OSINT subdomain) was never propagated to the next feeder => re-run that feeder "
+                  "seeded with the unpropagated items (python scripts/recon_converge.py --engagement <dir> "
+                  "lists them) so recon reaches a cross-feeder fixpoint before concluding — recon ran once, "
+                  "not to a fixpoint.")
         if objective_errors:
             print("A declared engagement objective (the client's stated question) was never answered => map an "
                   "accepted finding to it (finding.objective_ref / objective.maps_to), or record a "

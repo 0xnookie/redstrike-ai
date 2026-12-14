@@ -30,7 +30,6 @@ actually trustworthy. Pure logic (inputs injected) so it is unit-testable with n
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Iterable
 
@@ -41,6 +40,17 @@ except ImportError:  # pragma: no cover - path fallback
     _spec = _ilu.spec_from_file_location("escalation", str(Path(__file__).resolve().parent / "escalation.py"))
     _esc = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_esc)
+
+# recon_norm: the ONE canonical recon normalizer. The host-name keying that recon-depth + subdomain
+# reconciliation do routes through it, not a local copy, so it can no longer drift from the other three
+# gate-spine normalizers (H-F).
+try:
+    import recon_norm
+except ImportError:  # pragma: no cover - path fallback
+    import importlib.util as _ilu
+    _rnspec = _ilu.spec_from_file_location("recon_norm", str(Path(__file__).resolve().parent / "recon_norm.py"))
+    recon_norm = _ilu.module_from_spec(_rnspec)
+    _rnspec.loader.exec_module(recon_norm)
 
 # Shared tier/data-class constants live in value_rank.py — import, never redefine (the crown-jewel lens
 # reuses CROWN_JEWEL / SENSITIVE for its "is this a high-value asset?" test). Value is a TAG here, never a
@@ -394,12 +404,12 @@ AUTHED_RUNGS = {
 
 
 def _recon_host_norm(h) -> str:
-    """A tolerant host key — strip scheme/userinfo/port/path and lower-case — so a live-host name matches its
-    recon_depth declaration regardless of host vs host:port vs full URL."""
-    s = str(h or "").strip().lower()
-    s = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", s)
-    s = s.split("/", 1)[0].split("@")[-1].split(":", 1)[0]
-    return s
+    """A tolerant host NAME key — strip scheme/userinfo/EVERY port/path, lower-case — so an enumerated
+    subdomain NAME (which carries no port) matches its recon_depth declaration / a live host regardless
+    of host vs host:port vs full URL. Thin alias to recon_norm.host_name: name reconciliation is
+    port-INSENSITIVE, and the rule lives in the ONE canonical normalizer so it can no longer drift from
+    the other three gate-spine normalizers (H-F)."""
+    return recon_norm.host_name(h)
 
 
 def _rung_result_count(entry: dict):
@@ -1080,10 +1090,12 @@ def _identities(eng: Path) -> list:
 
 
 def _live_host_names(eng: Path) -> list:
-    """Live-host names from host_discovery.json (root OR any subdir — host-discovery/ in the real layout),
+    """Live-host NAMES from host_discovery.json (root OR any subdir — host-discovery/ in the real layout),
     tolerant of the ``live_hosts``/``hosts`` key and dict/str entries; a host with ``live: false`` is
-    excluded. Best-effort — a missing/unreadable file yields []."""
-    out, seen_files = [], set()
+    excluded. Each name is canonicalized to its port-insensitive host NAME via recon_norm.host_name (the
+    ONE canonical normalizer) and de-duped, so the same host recorded two ways (bare / URL / host:port)
+    yields ONE entry. Best-effort — a missing/unreadable file yields []."""
+    out, seen_files, seen_names = [], set(), set()
     cands = [eng / "host_discovery.json"] + sorted(eng.glob("*/host_discovery.json")) \
         + sorted(eng.glob("**/host_discovery.json"))
     for p in cands:
@@ -1109,8 +1121,12 @@ def _live_host_names(eng: Path) -> list:
                 name = h.get("host") or h.get("hostname") or h.get("url") or h.get("address")
             else:
                 name = h
-            if name and str(name).strip():
-                out.append(str(name).strip())
+            if not name or not str(name).strip():
+                continue
+            canon = recon_norm.host_name(name) or str(name).strip()
+            if canon not in seen_names:
+                seen_names.add(canon)
+                out.append(canon)
     return out
 
 

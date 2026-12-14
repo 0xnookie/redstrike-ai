@@ -58,6 +58,15 @@ except ImportError:  # pragma: no cover
     _aspec.loader.exec_module(_amod)
     atomic_write = _amod.atomic_write
 
+# recon_norm: the ONE canonical recon normalizer — the node/host key logic lives there, not here (H-F).
+try:
+    import recon_norm
+except ImportError:  # pragma: no cover
+    import importlib.util as _ilu
+    _rnspec = _ilu.spec_from_file_location("recon_norm", str(Path(__file__).resolve().parent / "recon_norm.py"))
+    recon_norm = _ilu.module_from_spec(_rnspec)
+    _rnspec.loader.exec_module(recon_norm)
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -110,21 +119,11 @@ def _classify_status(frm, to) -> str:
 
 # --------------------------------- snapshot normalization --------------------------------- #
 def _norm_host(v) -> str:
-    """A stable key for a host/endpoint: lower-cased, scheme/trailing-slash/default-port normalized so the
-    SAME host across two runs keys to one node (http://H:80/ and https://H both read as the same host when the
-    snapshot gives only a bare host)."""
-    s = str(v or "").strip().lower()
-    if not s:
-        return ""
-    # keep a bare host as-is; for a URL, drop a trailing slash + default ports but keep the path (an endpoint
-    # with a path is a distinct node from its root).
-    s = s.rstrip("/")
-    s = s.replace(":80/", "/").replace(":443/", "/")
-    if s.endswith(":80"):
-        s = s[:-3]
-    if s.endswith(":443"):
-        s = s[:-4]
-    return s
+    """A stable key for a host/endpoint node: lower-cased, scheme/trailing-slash/default-port normalized
+    so the SAME node across two runs keys once (http://H:80/ and https://H read alike), while an endpoint
+    with a PATH stays distinct from its root. Thin alias to recon_norm.node_key — the rule lives in the
+    ONE canonical normalizer so this gate-spine key can no longer drift from the other three (H-F)."""
+    return recon_norm.node_key(v)
 
 
 def normalize_snapshot(snap) -> dict:

@@ -318,7 +318,32 @@ export interface ToolingHealth {
   probed_at?: string | null;
 }
 export interface EmptyRecon { flag?: boolean; surface_discovered?: number; signals?: number; hosts_live?: number; }
-export interface GateSummary { coverage?: string; surface?: string; recall?: string; findings?: number; }
+// recon_completeness — a sub-block the run engine folds into gate_summary (schema: diagnostics.schema.json).
+// Phase-2 completeness: makes "recon only PARTLY ran" visible so the console never reads a half-run recon as
+// a clean green. `pct` is the rolled-up completeness 0-100; `sources_not_run` lists the fully-qualified
+// feeder.source ids that never ran; each feeder carries its own declared/run tally + `suspicious_empty` (a
+// source that RAN but returned nothing — the false green). The content-discovery feeder uses a host/rung
+// coverage tally instead of a named-source list. Loose by design — every field is optional and the console
+// degrades to nothing when the block is absent.
+export interface ReconFeeder {
+  declared?: boolean;
+  sources_total?: number;
+  sources_run?: number;
+  not_run?: string[];
+  suspicious_empty?: string[];
+  // content-discovery variant (host/rung coverage rather than a named-source list)
+  hosts_total?: number;
+  hosts_mapped?: number;
+  rungs_run?: number;
+  rungs_total?: number;
+}
+export interface ReconCompleteness {
+  pct?: number;
+  headline?: string;
+  sources_not_run?: string[];
+  feeders?: Record<string, ReconFeeder>;
+}
+export interface GateSummary { coverage?: string; surface?: string; recall?: string; findings?: number; recon_completeness?: ReconCompleteness; }
 export interface DiagnosticsRun {
   session?: string;
   mode?: RunMode;

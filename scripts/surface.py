@@ -56,6 +56,17 @@ except ImportError:  # pragma: no cover - only hit under path-based loading with
     _aspec.loader.exec_module(_amod)
     atomic_write = _amod.atomic_write
 
+# recon_norm: the ONE canonical recon normalizer. Host / URL-path / param keys route through it so the
+# four gate-spine normalizers can no longer DIVERGE (see scripts/recon_norm.py). Same path-fallback as
+# atomicio for the validate.py / _contract path-loads that do not put scripts/ on sys.path.
+try:
+    import recon_norm
+except ImportError:  # pragma: no cover - path-based loading without scripts/ on sys.path
+    import importlib.util as _ilu
+    _rnspec = _ilu.spec_from_file_location("recon_norm", str(Path(__file__).resolve().parent / "recon_norm.py"))
+    recon_norm = _ilu.module_from_spec(_rnspec)
+    _rnspec.loader.exec_module(recon_norm)
+
 
 # --- concurrent-writer safety -------------------------------------------------------------------- #
 # The hunt fans out as CONCURRENT subagents that mark / re-plan this ledger simultaneously. `atomic_write`
@@ -386,14 +397,15 @@ def _iter_jsonl(p: Path):
 def _path_and_params(url) -> tuple:
     """(path, [query-param names]) from a URL/endpoint, tolerant of a bare path. The path drops any
     scheme+host and query string so it is a stable attribution key: '/_next/image?url=x&w=64' and
-    'https://h/_next/image?url=y' both yield ('/_next/image', ['url', ...])."""
+    'https://h/_next/image?url=y' both yield ('/_next/image', ['url', ...]). Path + param-name
+    normalization routes through recon_norm (the ONE canonical rule), not a local copy."""
     s = str(url or "").strip()
     if not s:
         return "", []
-    parts = urlsplit(s)
-    path = parts.path if (parts.scheme or parts.netloc) else (s.split("?", 1)[0] or s)
+    path = recon_norm.url_path(s)
     names, seen = [], set()
-    for k, _v in parse_qsl(parts.query, keep_blank_values=True):
+    for k, _v in parse_qsl(urlsplit(s).query, keep_blank_values=True):
+        k = recon_norm.param_key(k)
         if k and k not in seen:
             seen.add(k)
             names.append(k)
@@ -404,21 +416,19 @@ def _attr_param(name, endpoint) -> str:
     """A param value carrying its endpoint attribution — 'url@/_next/image' — so the SAME param name
     on two different endpoints is TWO distinct surface elements (not collapsed into one tested-once row).
     Falls back to the bare name when no endpoint is known."""
-    nm = str(name or "").strip()
+    nm = recon_norm.param_key(name)
     if not endpoint:
         return nm
-    path, _ = _path_and_params(endpoint)
+    path = recon_norm.url_path(endpoint)
     return f"{nm}@{path}" if path else nm
 
 
 def _host_only(s) -> str:
-    """Lowercased host[:port] from a URL / 'host/path' / bare-host string; '' when none is present (a
-    bare '/path' has no host). Used to de-scope the RAW crawl union against the known in-scope host set."""
-    t = str(s or "").strip()
-    if not t:
-        return ""
-    parts = urlsplit(t if ("://" in t or t.startswith("//")) else "//" + t)
-    return (parts.netloc or "").lower()
+    """CANONICAL service-level host key (recon_norm.host_key): lower-cased host, scheme/userinfo/path
+    stripped, DEFAULT port stripped but a NON-default port KEPT; '' when no host (a bare '/path'). Used
+    to de-scope the RAW crawl union against the known in-scope host set. Thin alias — the rule lives in
+    recon_norm so this gate-spine normalizer can no longer drift from the other three (H-F)."""
+    return recon_norm.host_key(s)
 
 
 def _sub_name(x) -> str:

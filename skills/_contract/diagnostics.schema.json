@@ -145,7 +145,22 @@
         "coverage": { "type": "string" },
         "surface": { "type": "string" },
         "recall": { "type": "string" },
-        "findings": { "type": "integer", "minimum": 0 }
+        "findings": { "type": "integer", "minimum": 0 },
+        "recon_completeness": { "$ref": "#/$defs/recon_completeness" }
+      }
+    },
+    "recon_completeness": {
+      "type": "object",
+      "description": "OPTIONAL (T2.3): the recon-COMPLETENESS rollup (cli/redstrike_cli/diagnostics.py::recon_completeness). Turns the console's bare green into 'recon N% complete; these sources NOT run' — a weighted fraction of declared+run OSINT/host-discovery sources + content-discovery recon rungs mapped, computed from the SAME source-provenance + recon_depth the recall-audit floor consumes. Absent provenance yields a LOW pct + the not-run list, never a false 100%. Permissive shape (forward-compatible).",
+      "required": ["pct", "headline", "sources_not_run", "feeders"],
+      "properties": {
+        "pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "headline": { "type": "string" },
+        "sources_not_run": { "type": "array", "items": { "type": "string" }, "description": "feeder-qualified source ids NOT run, e.g. 'osint.ct_transparency', 'host-discovery.subdomain_enum'." },
+        "feeders": {
+          "type": "object",
+          "description": "per-feeder breakdown: osint / host-discovery (per-source run status) + content-discovery (per-host recon-rung mapping)."
+        }
       }
     },
     "tooling_health": {
