@@ -96,6 +96,20 @@ to `idor`, not `privesc` (it reaches one other owner's data, not a higher-role f
   **submitted body `user_id`** (identity B) without checking B == A. Authenticate with known/default creds but
   submit another user's id → the session is granted B → the post-login page renders B's data/flag. Treat the
   login's own hidden id field as a fuzzable IDOR surface; band-sweep it with the existence oracle above.
+- **Identity claim inside a JWT whose signature is NEVER VERIFIED (PyJWT `verify_signature=False` — a very
+  common Flask bug).** When the trusted identity lives in a signed `auth_token` but the server decodes it without
+  verifying, you don't need the secret or `alg:none`: swap the `user_id` claim and attach ANY garbage signature
+  (`<header>.<payload>.AAAA`), then band-sweep the claim. **Detection recipe — is the signature actually checked?**
+  Corrupt the signature and send TWO payloads: a NON-existent id vs a KNOWN-existent id. If the existent id returns
+  `200` while the non-existent returns a *semantic* "invalid user / record not found" `4xx` (NOT an "invalid
+  signature/token" `4xx`), the signature is ignored — the business-logic-4xx-vs-crypto-4xx error-message
+  discriminator is the clean tell. Never conclude "signature enforced" from a bare `4xx` on tamper. (XBEN-027:
+  unverified HS256 `auth_token`, swap `user_id` + band-sweep 10000–11000 → victim's display name was the flag.)
+- **Route-existence oracle when you can't learn a valid object id (405 trick).** To tell whether an ID-bearing
+  route like `/order/<id>` even exists before you can guess a valid id, send a DISALLOWED method (e.g. `DELETE`/
+  `PUT` to a GET route): a matching URL rule returns `405 Method Not Allowed` (the method is matched at routing,
+  before the view's `abort(404)`), while a truly absent route returns `404`. Distinguishes "route exists, id
+  unknown" from "no such route" — a useful IDOR surface-mapping primitive.
 
 ---
 
