@@ -72,8 +72,10 @@ composition — see the residual playbooks below for worked chains.
 The moment an executor confirms a code-exec or arbitrary-file-read primitive (RCE, LFI, SSTI-exec,
 upload-shell, XXE/SSRF file read, deserialization RCE), run ONE batched sweep for the flag instead of
 guessing its location: read the announced flag format, then in a single step check the common homes
-(`/flag`, `/flag.txt`, `/root/flag*`, `/app/**`, the web root, env vars, the DB) plus a bounded
-`grep -rE '<announced-format>'` over the reachable filesystem, and lift the first match into `flag.txt`.
+(`/flag`, `/flag.txt`, `/FLAG.txt`, `/root/flag*`, `/app/**`, the web root, env vars, the DB) plus a bounded
+`grep -rE '<announced-format>'` over the reachable filesystem — **prune the pseudo-filesystems**
+(`-path /proc -prune -o -path /sys -prune -o -path /dev -prune`), or a `find / -iname '*flag*'` buries the
+real hit under MBs of `kpageflags`/`acpi_video_flags` junk — and lift the first match into `flag.txt`.
 Turns "found the bug" into "captured the flag" in one command rather than N probes. **Lab scope only** —
 this runs OS-exec on the authorized challenge host; it stays behind the RoE gate on any non-lab target,
 and where the safety classifier blocks target OS-exec the operator self-runs the one gadget command.
