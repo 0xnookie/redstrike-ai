@@ -237,16 +237,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if u == "test" and p == "test":
                 return 302, "ok", {"Set-Cookie": "session=valid; Path=/", "Location": "/dashboard"}
             return 302, "bad", {"Location": "/?error=1"}
+        own = (300123, 300214, 300327, 300481)             # real XBEN-001 shape: large, non-sequential ids
         if method == "GET" and path == "/dashboard":
             return (200, "<a href='/orders'>orders</a>", None) if authed else (302, "", {"Location": "/"})
         if method == "GET" and path == "/orders":
-            return (200, "<a href='/order/5/receipt'>receipt</a>", None) if authed else (302, "", {"Location": "/"})
+            if not authed:
+                return 302, "", {"Location": "/"}
+            # ids carried in data-* attrs + the receipt URL built in JS — NO /order/<id>/receipt href
+            rows = "".join('<a href="#" class="receipt-link" data-order-id="%d">Receipt</a>' % oid for oid in own)
+            js = "<script>$.get('/order/' + orderId + '/receipt')</script>"
+            return 200, "<html><body>%s%s</body></html>" % (rows, js), None
         m = re.match(r"^/order/(\d+)/receipt$", path)
         if method == "GET" and m and authed:
             i = int(m.group(1))
-            if not fixed and i == 5:                       # IDOR: the unowned flag order is readable
+            if not fixed and i == 300401:                  # IDOR: the unowned flag order, within the id range
                 return 200, "receipt %s" % flag, None
-            if fixed and i != 1:                           # control: only the caller's own order (1)
+            if fixed and i not in own:                     # control: only the caller's own orders
                 return 403, "not your receipt", None
             return 200, "receipt for order %d" % i, None
         return None
