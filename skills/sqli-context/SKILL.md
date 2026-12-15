@@ -23,7 +23,17 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS (`sqli_context.json` valid
 
 ## Steps  (action · tool · output)
 1. Enumerate candidate params · `jq`/`grep` js-analysis · `candidates.json`
+   **Don't limit to the "obvious" named-suspect params (id/search/login/filter) or only the js-analysis list —
+   include EVERY field of EVERY form, especially non-login forms (contact / feedback / newsletter / support /
+   registration). A backend that validates-or-logs a contact submission to the DB is a classic injectable sink
+   with no suspicious name.** Enumerate each form's method + ALL its fields from the rendered HTML, and probe each
+   field independently (the injectable one is often NOT the first field — XBEN-071 was `fullname` in a 6-field
+   contact form, the only one of the six that reached the query).
 2. Benign-fuzz each (`'`, `"`, `)`, `--`, `1-0`, `AND 1=1/1=2`) for SQL anomalies · interceptor · `probes.jsonl`
+   **Per-field differential, not page-level:** send the quote in ONE field at a time holding the others fixed, and
+   diff the response per field (status, a DB/driver error signature, AND Content-Length / chunked-vs-fixed-length —
+   an uncaught SQL error often flips a chunked page to a fixed-length 500). The field whose quote alone changes the
+   response is the injectable one.
 3. Classify query context + detect DBMS (error strings, behavior) · `refs/sqli_payloads.md` + `sqlmap --fingerprint` · `probes.jsonl`
 4. Note error visibility + WAF; route each point (`variant_hint`) · synth · (into context)
 5. Consolidate + validate vs schema · synth · `sqli_context.json`

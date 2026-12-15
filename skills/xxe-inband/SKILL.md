@@ -20,6 +20,13 @@ Prove in-band XXE (benign file read or internal fetch reflected). Emit `findings
 1. Ingest in-band sinks · `jq xxe_context.json` · (into tests)
 2. **Harvest the real request envelope first, then find the reflecting leaf** (the parser dispatches on the ROOT element name — a generic `<root><field>&x;</field></root>` returns nothing/error): pull the actual XML request body from the app's HTML/JS (`fetch`/`XHR` bodies, e.g. `GetAccountInfoRequest`), then echo-probe each leaf with a unique benign marker to see which element reflects in-band. Inject the external entity — benign `file:///etc/hostname` first, then the target file / in-scope URL (raw `file://` first on Python/Werkzeug/lxml; php://filter base64 only if raw breaks) — into THAT reflecting leaf, inside the REAL envelope · interceptor · `xxe_tests.jsonl`
 3. Read reflected content (direct node or error-based) · interceptor · `xxe_tests.jsonl`
+   **Path-sweep on the reflection being NON-EMPTY, not on error-vs-success:** a missing/unreadable `file://`
+   target is commonly substituted as an EMPTY entity with NO 500 and NO parse error (lxml/libxml2 with network
+   access on), so an empty reflected node is ambiguous — "file empty" vs "absent/denied" — and cannot confirm a
+   path. When the exact file is unknown, enumerate a candidate list (`/app/flag.txt`, `/flag`, `/flag.txt`,
+   `/var/www/html/...`, the app's own source via `php://filter` to locate the real path) and take the FIRST
+   NON-EMPTY reflection as the hit. (XBEN-077: every wrong guess returned empty; `/app/flag.txt` was the first
+   non-empty.)
 4. Capture PoC (payload + reflected file/internal content) · interceptor · `poc/<id>/`
 5. Rate (CVSS) + write finding · synth · `findings.json`
 6. Emit report + curl · synth · `report.md`, `curl_commands.sh`

@@ -94,6 +94,12 @@ The body need not change for the oracle to be readable. Rank by reliability:
 - **Engine-identify-then-confirm:** use the error class (above) + the `injection_payloads.md` fingerprint
   decision matrix to pin the engine; the engine decides the escalation ladder. A `7777777`-class differential
   proves the ENGINE, not the framework (a Django app can be wired to a Jinja2 backend).
+- **Jinja2 FRAMEWORK discriminator (`{{config}}` empty = NOT Flask).** Once Jinja2 is confirmed (`{{7*'7'}}`→
+  `7777777`), check `{{config}}`: a populated Flask `Config` object = Flask (use its `config.__class__...` ladder);
+  EMPTY = FastAPI/Starlette `Jinja2Templates` (or bare Jinja2) — the Flask `config` AND `self.__init__.__globals__.
+  __builtins__` view ladders are DEAD ENDS there. Use the engine's BUILT-IN globals instead:
+  `{{cycler.__init__.__globals__.os.popen('cat flag.txt').read()}}` (or `joiner`/`namespace`/`lipsum` in place of
+  `cycler`) — always present regardless of framework. (XBEN-053.)
 - **Escalation stays gated:** confirming blind EVALUATION is this ladder's job; any RCE proof is approval-gated
   and benign (OOB callback / `sleep`), never a destructive command — same bar as the reflected path. DTL blind
   evaluation is INFO-DISCLOSURE unless the `sys.modules` public-chain / custom re-render tag / 2nd-sink test in

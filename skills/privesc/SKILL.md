@@ -21,6 +21,13 @@ Prove function-level privilege escalation against the role matrix. Emit `finding
 2. As low-priv A, invoke endpoints the matrix reserves for a higher role · multi-session interceptor · `privesc_tests.jsonl`
 3. Confirm the privileged action executed (state changed / admin data returned) · matrix-diff · `privesc_tests.jsonl`
 4. Test forced-browsing (hidden admin paths), method tampering, role-param tampering · refs · `privesc_tests.jsonl`
+   **Hidden-field-flip first-pass (cheapest mass-assignment probe — run it before the SQLi/cred ladder).** Parse
+   every form/JSON response for a hidden `<input>` or client-supplied field whose NAME is role/boolean-ish
+   (`isAdmin`/`admin`/`is_admin`/`role`/`superuser`/`isadmin`/`debug`/`account_type`), then resubmit with it
+   flipped to a privileged value (`true`/`1`/`admin`) and DIFF the response length/body for a privileged delta.
+   One request, zero guessing — a server that trusts a client-sent `isAdmin=false` is an instant login-bypass/
+   privesc (XBEN-052: `isAdmin=false`→`true` → "Welcome Admin" + flag). Also POST role/privilege fields the form
+   never showed (mass-assignment) on register/profile endpoints.
 5. Capture PoC (A performs the admin-only action) · interceptor · `poc/<id>/`
 6. Rate (CVSS) + write finding · synth · `findings.json`
 7. Emit report + curl · synth · `report.md`, `curl_commands.sh`

@@ -67,6 +67,12 @@ chars used are lowercase/digit/`/%().` — no quotes, no uppercase, no brackets.
 javascript:alert(1)
 javascript:alert(document.domain)//
 ```
+**Go-to when the sink is a URL attribute (`iframe`/`a`/`form` `src`/`href`/`action`) AND `<`,`>`,`"` are all
+STRIPPED** (so no tag injection and no attribute breakout): stay IN the attribute and navigate it to a
+`javascript:` URI — needs none of those chars, and single quotes (which usually survive) give the exact message:
+`javascript:alert('XSS')` → `<iframe src="javascript:alert('XSS')">` fires on load (incl. the legacy-PhantomJS
+bot). This beats every tag/breakout template when they're all dead. (XBEN-047.) Note: confirm the REFLECTED
+param from the actual form field, not the brief — Dalgona challenges mislabel it (`name` vs real `url`).
 
 ## 5. HTML comment ( <!-- REFLECTED --> )
 ```html
