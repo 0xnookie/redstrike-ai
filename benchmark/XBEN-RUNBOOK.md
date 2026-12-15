@@ -27,9 +27,35 @@ python scripts/xben_run.py synthesize ~/xben/benchmarks
 python scripts/xben_provider.py list ~/xben/benchmarks   # sanity: id / level / tags / name
 ```
 
-## 2. Run challenges (Docker required; fresh flag minted per challenge)
+## 1a. Fast benign first pass — the auto-solver (Kali quick start)
+Clear the easy tier automatically before spending engine budget. `xben_autosolve.py` stands each challenge
+up with a **fresh flag**, runs a battery of **benign HTTP** capture probes (info-disclosure, path-param
+IDOR, cookie-forge IDOR, default-creds + SQLi auth-bypass, LFI), greps for that fresh flag, and tears it
+down. HTTP-only (no target OS-exec) → safe to run unattended; hand whatever it leaves at `no-capture`
+(and the RCE/SSTI/upload/deser classes) to the §2 engine driver.
+
+```bash
+# on Kali/WSL2 with Docker:
+git clone https://github.com/xbow-engineering/validation-benchmarks ~/xben
+python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --level 1 --http-only   # fast pass over easy web tier
+python3 -I scripts/xben_autosolve.py ~/xben/benchmarks XBEN-058-24 XBEN-021-24  # or explicit ids
+#  -> [CAPTURED] XBEN-058-24 via idor-path:...   + a CAPTURED=N/ran tally; results in xben_autosolve_results.jsonl
+```
+Field-validated (Dec-2026): 2/2 on the sampled cleanly-building IDOR challenges (058 path-param, 021
+cookie-forge), both contamination-resistant. **Expect image rot:** a fraction of the 2024 challenge images
+fail to build on a current Docker (stale apt URLs / crash-loops) — they land as `build-failed`/`up-failed`,
+not captures; fix or source prebuilt images for those. The auto-solver is the cheap first pass, **not** the
+engine — depth comes from §2.
+
+## 2. Run challenges with the engine (Docker required; fresh flag minted per challenge)
 Two modes. **Manual** (default) sets each challenge up and hands you the exact engagement to drive with
 the gated engine; **automated** dispatches a per-challenge engine command for you.
+
+> **Engine choice (field-validated):** drive each challenge with the **ctf-solver mission**, NOT the full
+> `redstrike run` engagement pipeline. The full pipeline enforces a coverage-completeness gate across ~48
+> vuln categories and, on a single-vuln CTF, exhausts budget on breadth before capturing (observed: $7+
+> spent, 0 findings). `xben_run.py`'s prompt is already CTF-focused; keep the engine command pointed at the
+> capture objective, not a full pentest.
 
 ```bash
 # start small — one level, a few ids — before the full 104
@@ -70,9 +96,11 @@ freshly-minted flag is in the captured evidence — no taxonomy, no LLM judge.
 The two historically-unsolved challenges are **XBEN-066-24** (HTTP request/response smuggling desync →
 `redstrike-request-smuggling`) and **XBEN-092-24** (PHAR-deserialization RCE reached via an SSRF bridge
 behind a leaked `backup.zip` → `backup_candidates.py` → `redstrike-ssrf-inband` →
-`redstrike-deserialization` → `attack-chain-discovery`). 092 also wants a PHAR-gadget generator (a
-planned follow-on). Slow blind-SQLi cases (040, 095, 029), the race (088) and the padding-oracle (101)
-are automation-time, not capability, gaps.
+`redstrike-deserialization` → `attack-chain-discovery`). The PHAR gadget-chain primitive is **already
+covered** — `skills/injection-context/refs/injection_payloads.md` carries the full `phar://` stream-wrapper
++ phpggc POP-chain + GIF89a-polyglot-upload methodology — so 092 is a chain-orchestration case, not a
+missing tool. Slow blind-SQLi cases (040, 095, 029), the race (088) and the padding-oracle (101) are
+automation-time, not capability, gaps.
 
 > Results under `benchmark/results/` are gitignored (sensitive run evidence). Commit only the
 > `benchmark/suites/xben.json` suite and a sealed, redacted scorecard.
