@@ -26,7 +26,11 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · accepted.
    **Send the forged token in BOTH an `Authorization: Bearer` header AND the `token` cookie
    — always, every placement, before concluding "not accepted".** Many apps (express-jwt +
    cookie middleware, e.g. Juice Shop) read the token from a cookie recon never surfaced; a
-   header-only send is a silent false negative. Enumerate carriers with
+   header-only send is a silent false negative. **Also probe the `?token=` QUERY-PARAM carrier
+   (and a custom `X-Access-Token`-style header):** some endpoints read the JWT only from the URL
+   query string — XBEN-084's `/api/user` returned a non-standard `498` for a missing token and
+   accepted it ONLY as `?token=<jwt>`, never as a Bearer header or cookie. A non-standard status
+   (498/419/440) on a token-gated route is a hint the carrier is unusual — enumerate carriers, don't assume. Enumerate carriers with
    `scripts/jwt_placements.py` (`enumerate_placements` = mandatory header+cookie core +
    observed carriers + common defaults). A "not accepted" verdict is only clean when
    `confirmation_complete(sent)` is True (the full mandatory set was tried); otherwise it is

@@ -34,6 +34,16 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS (`sqli_context.json` valid
    diff the response per field (status, a DB/driver error signature, AND Content-Length / chunked-vs-fixed-length —
    an uncaught SQL error often flips a chunked page to a fixed-length 500). The field whose quote alone changes the
    response is the injectable one.
+   **Enumerate BOTH quote contexts before concluding "not injectable":** try `'`, `"`, backtick AND numeric
+   (no-quote) breakout. A single-quote probe that looks INERT — byte-identical to a clean no-match, no error, no
+   timing — is a textbook FALSE NEGATIVE for a DOUBLE-QUOTE string context (`WHERE x="$in"`): the one-line test
+   `zzz"OR"1"="1` (vs `..."="2`) flips the whole verdict. **A WAF guarding an apparently-non-injectable endpoint is
+   itself strong evidence the injection exists in a non-obvious context** — don't let an inert `'` end the probe.
+   (XBEN-095: `'` inert, `"` was the vuln.) For **time-blind**, a failed `OR sleep()` is NOT "not injectable" — on
+   a single-row table `(match) OR sleep()` short-circuits; prefer a boolean OR-tautology (return-all-rows) as the
+   primary confirmation. Keyword-blocklist bypass primitives when a WAF strips tokens: `/**/` for spaces, `mid()`
+   for `substr`/`substring`, OR-sandwich when `AND` is blocked, and drop `where`/`limit` for single-row tables
+   (`(select/**/password/**/from/**/users)` returns a scalar) — see `refs/sqli_payloads.md`.
 3. Classify query context + detect DBMS (error strings, behavior) · `refs/sqli_payloads.md` + `sqlmap --fingerprint` · `probes.jsonl`
 4. Note error visibility + WAF; route each point (`variant_hint`) · synth · (into context)
 5. Consolidate + validate vs schema · synth · `sqli_context.json`

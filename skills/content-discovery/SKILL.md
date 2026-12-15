@@ -67,6 +67,12 @@ lower-noise sources come first (they matter double under a stealth/rate cap):
 3. Historical URLs · `gau`/`waymore` · `crawl.txt` (merged)
 4. **Build custom wordlist** (osint terms + crawl path-segments + js strings + a base list) · `cewl` + synth · `custom_wordlist.txt`
 5. Directory/file brute-force (custom + standard list, rate-limited) · `ffuf`/`feroxbuster` · `endpoints.txt`
+   **Next.js / app-router targets:** (a) enumerate pages from the client bundle — each rendered page references
+   its own chunk `/_next/static/chunks/app/<route>/page-*.js`, so grep the HTML/JS for `app/.../page` to recover
+   hidden routes (e.g. `/adminpanel`, `/adminpanel/profile`) a wordlist might also carry; (b) a **server-component
+   page returns a tiny client chunk + a 307 without the auth cookie** — re-request it WITH the session cookie/JWT
+   to actually render it (and its data); (c) Next.js issues **308 trailing-slash redirects**, so `ffuf -fc 404`
+   alone surfaces junk 308 hits — filter 308 too (`-fc 404,308`) or verify each hit's exact final path.
 6. Parameter discovery (from crawl + active mining) · `arjun`/`x8` + `grep` · `params.txt`
 6b. **Naming-convention sibling extrapolation** — for each discovered route/param, REASON about siblings in the
     same convention instead of stopping at the one found: detect casing, split verb+object, swap the verb across
