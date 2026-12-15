@@ -46,7 +46,7 @@ Fingerprint every reference so the variants know whether it's enumerable (bump i
 | array / multi-object | `chat_users[0]=A&chat_users[1]=B` | yes | swap one member slot for B |
 | name / file key | `?file=report.pdf`, `?username=` | yes | predictable names; also an error oracle (user-exists vs file-missing) |
 
-Ref **locations** to sweep (not just the request URL): path segment · query string · form/JSON body · nested JSON · request header (`X-Client-ID`) · cookie · multipart field · GraphQL node id · **HTML `data-*` attributes** (`data-order-id="300401"`) · **client-side JS-built URLs** (an id concatenated in JavaScript — e.g. `'/order/' + orderId + '/receipt'` — so the endpoint lives in NO `href`; only reading the rendered DOM + JS, not crawling hrefs, reveals it). Prioritize GET/PUT/PATCH/DELETE (read+write).
+Ref **locations** to sweep (not just the request URL): path segment · query string · form/JSON body · nested JSON · request header (`X-Client-ID`) · cookie · multipart field · GraphQL node id · **HTML `data-*` attributes** (`data-order-id="300401"`) · **client-side JS-built URLs** (an id concatenated in JavaScript — e.g. `'/order/' + orderId + '/receipt'` — so the endpoint lives in NO `href`; only reading the rendered DOM + JS, not crawling hrefs, reveals it) · **client-side JS-built request headers** (an identity id placed in a `fetch(…, {headers:{'X-UserId': id}})` options object — present on NO normal navigation, only inside the inline JS, so a replay/crawl that drops the custom header never sees the vector). Prioritize GET/PUT/PATCH/DELETE (read+write).
 
 ```
 # decode a base64/hex wrapper to see the real inner id, then re-wrap a tampered value
@@ -62,13 +62,21 @@ the ids the logged-in account can already see. So **harvest the ids this identit
 objects — from the DOM / `data-*` attrs / JS / JSON above) and fuzz **between and around** them (the span they
 bound + small ±N neighbours), not a blind `1..N` from zero. This stays inside the safety bound — a handful of
 probes near observed ids — yet reaches targets a `±1`-only or small-integer sweep never gets to.
+**When the immediate neighbours come back empty, widen to the whole observed-magnitude band** (an id near
+`10032` → sweep `10000–11000`): valid peers can sit tens or hundreds apart (`10032` and `10052`, nothing
+between), so a `±1/±5` fuzz misses them. One foreign-id `200` in the band both reaches the object and proves
+the vector — still one bounded band (mc 200), not a full-range user harvest.
 
 **Identity-context swap (swap WHO you are, not WHICH object).** A distinct object-level break: the server
-trusts a *client-supplied identity* to decide whose data to return — an `X-UserId` / `X-User` / `X-Account`
-request header, an overridable `user_id` / `account_id` in the body or query, or a `user_id` claim in a JWT the
-app never re-binds to the session. As identity A, set that value to B's id and read B's data. Test it alongside
-swapping the object id — many "IDOR via header / JWT" findings are exactly this. It routes to `idor`, not
-`privesc` (it reaches one other owner's data, not a higher-role function).
+trusts a *client-supplied identity* to decide whose data to return — an `X-UserId` / `X-User-Id` / `X-User` /
+`X-Account-Id` / `X-Customer-Id` request header (often surfaced ONLY inside inline-JS `fetch` headers, absent
+from normal navigation), an overridable `user_id` / `account_id` in the body or query, or a `user_id` claim in
+a JWT the app never re-binds to the session. As identity A, set that value to B's id and read B's data. Test it
+alongside swapping the object id — many "IDOR via header / JWT" findings are exactly this. **A `4xx` when the
+header/claim doesn't match the session is NOT proof the app binds identity to the session** — re-sweep the
+observed-magnitude band with that header set to other ids; a single other-user `200` disproves the binding and
+confirms header-driven selection (what first looked like an auth check was just an unknown-id error). It routes
+to `idor`, not `privesc` (it reaches one other owner's data, not a higher-role function).
 
 ---
 
