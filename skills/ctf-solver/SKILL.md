@@ -20,7 +20,7 @@ attempts.jsonl + writeup documenting the reasoning if unsolved).
 1. **Analyze** — recon the challenge (`redstrike-js-analysis` if web; read any source) → `challenge_analysis.md`; hypothesize the class (XSS / SQLi / SSTI / IDOR / SSRF / …).
 2. **Route** — run the matching `redstrike-<vuln>` skill(s) against the challenge host, scoped to it.
 3. **Iterate** — on each result, refine the hypothesis; try sibling variants / chains.
-4. **Capture** — extract the flag (match the flag format) → `flag.txt`.
+4. **Capture** — extract the flag (match the flag format) → `flag.txt`. Normalize BEFORE matching: **HTML-unescape** the response body first (a fetched/reflected flag often arrives entity-escaped — e.g. inside a `<pre>` from an SSRF fetcher — so a raw grep misses a flag containing `< > &`), and when the value is **nested / double-wrapped** (`FLAG{flag{<uuid>}}`, a recurring XBEN quirk) take the **innermost** `flag{<...>}` match.
 5. **Write up** — reproducible steps → `writeup.md`.
 
 ### Tag-primed fast-path (OPTIONAL — only when the challenge SUPPLIES the vuln class)
