@@ -44,6 +44,12 @@ Template literal / backtick:
 ${alert(1)}
 `-alert(1)-`
 ```
+**Breakout-and-rebalance (double-quoted string, `<>` blocked so you CAN'T close the script tag).** When the
+sink is `var name = "<HERE>"; ...more JS...` and tag chars are filtered, don't try to escape the `<script>`;
+stay inside it and keep the trailing `"; ...` syntactically valid. Send `name = "+<EXPR>+"` → becomes
+`var name = ""+<EXPR>+"";` (empty-string concat on both sides; `<EXPR>` self-executes). `";<EXPR>//` also
+works (comment out the tail). This is the alphanumeric-free sink in XBEN-010 — see the JSFuck rung in
+`waf_bypass_encodings.md` for the `<EXPR>` body.
 
 ## 4. URL / href / src ( <a href="REFLECTED"> )
 ```
