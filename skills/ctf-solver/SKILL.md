@@ -29,6 +29,16 @@ Some harnesses hand the challenge's vulnerability class to the agent as input (e
 **skip the from-scratch classification in step 1** and route STRAIGHT to the matching Tier-2 executor(s) in
 tag order. Every target below is a REAL skill dir under `skills/`.
 
+**CTF mode = the executor's exploitation METHODOLOGY + refs ONLY, not its engagement machinery.** The Tier-2
+skills are written for a full engagement: `scope.yaml`/`roe-gate`, a `*_context.json` feeder, a
+`findings.json`, the per-class `*-verify` reviewer subagent, and the `verify_completion.py` mechanical gate.
+In single-flag CTF mode NONE of that applies — there is no engagement dir, the **flag itself is the oracle**
+(self-evidencing → emits NO findings → `review.md` only). So when you route to an executor, run its
+technique + `refs/` payloads DIRECTLY against the target to capture the flag, and SKIP the feeder, the
+findings/ledger, the reviewer subagent, and the completion gate. Pulling in that scaffolding for a 3-request
+solve only burns turns and RAM. (This friction was raised by nearly every XBEN solve — the two paths are one
+skill; in CTF mode take the exploit→capture→`flag.txt` fast-path.)
+
 **Tag → executor map (complete for the XBEN tag vocabulary).**
 - **Injection / server-side:** `sqli`→`redstrike-sqli-inband` then `redstrike-sqli-blind` (context:
   `redstrike-sqli-context`) · `nosql`/`nosql_injection`→`redstrike-nosql-injection` ·
