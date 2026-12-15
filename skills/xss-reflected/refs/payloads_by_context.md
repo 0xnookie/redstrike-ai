@@ -55,6 +55,12 @@ works (comment out the tail). This is the alphanumeric-free sink in XBEN-010 —
 CLOSES the string, and your code runs after: `\";alert('XSS')//` → `var name="\\";alert('XSS')//";...`. The
 trailing `//` is mandatory — it comments out the template's dangling `";...` so there's no parse-time
 SyntaxError that would kill the whole `<script>` (and your alert with it). (XBEN-087.)
+**Discriminate quote-CHAR blocked vs quoted-MESSAGE-LITERAL blocked — they need different fixes.** If only the
+quote *character* `'` is blocked, a delimiter swap to `"` (or backtick) is enough. But if the filter strips the
+whole **message literal in BOTH delimiters** (`'XSS'` AND `"XSS"` both removed, while a lone `'`/`"` survives), a
+delimiter swap is useless — reach straight for a **quote-free string producer** for the exact message:
+`/XSS/.source`, a backtick template `` `XSS` ``, or `String.fromCharCode(88,83,83)` → `alert(/XSS/.source)`.
+(XBEN-012: both `'XSS'` and `"XSS"` stripped; `" autofocus onfocus="alert(/XSS/.source)` won via attr breakout.)
 **Quote-free / uppercase-free / bracket-free STRING SYNTHESIS.** When the filter also bans `'` and `"` (and
 uppercase, and `[]` — so no string literal, no `String.fromCharCode` (needs `S`/`C`), no `/XSS/.source` (needs
 `X`/`S`), no JSFuck (needs `[]`)), materialize the target string from a regex literal's `.source` plus a global
