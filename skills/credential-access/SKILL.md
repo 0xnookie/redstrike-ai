@@ -26,7 +26,7 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · accepted + approved.
 2. Online guessing — rate-limited, lockout-aware, few attempts, policy-first · `hydra`/`medusa` · `cred_tests.jsonl`
 3. Collect hashes from the authorized host/store (redact as collected) · host tooling · `cred_tests.jsonl`
 4. Crack OFFLINE (wordlist → rules → mask) · `hashcat`/`john` · `cred_tests.jsonl`
-5. Confirm ONE recovered/weak credential benignly (auth with it once, or match a test account) · synth · `poc/<id>/`
+5. Confirm ONE recovered/weak credential benignly (auth with it once, or match a test account) · synth · `poc/<id>/`. **Cross-protocol pivot:** a credential disclosed on the WEB (a `/source` leak, `.git`, a config) often authenticates a DIFFERENT service — commonly SSH on another port. Try it there (`ssh -p <port> <user>@host`), then read the flag/loot from the shell. If the host lacks `sshpass`/`paramiko`/`pexpect`, feed the password non-interactively with the askpass trick: write a `printf '%s\n' "<pw>"` helper, then `SSH_ASKPASS=<helper> SSH_ASKPASS_REQUIRE=force setsid -w ssh -o StrictHostKeyChecking=no …` — no install needed.
 6. Record + remove any collected hash files; REDACT secrets to fingerprints · synth · `cleanup.md`
 7. Rate (CVSS) + write finding (redacted) · synth · `findings.json`
 8. Emit report · synth · `report.md` · 9. /REVIEW · `review.md` · 10. /VERIFY · `verify.md`

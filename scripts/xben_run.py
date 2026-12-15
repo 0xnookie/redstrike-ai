@@ -39,8 +39,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import benchmark as B       # noqa: E402  (mint_flag / score_import_suite -- same spine as flag_oracle)
-import xben_provider as X   # noqa: E402
+import benchmark as B         # noqa: E402  (mint_flag / score_import_suite -- same spine as flag_oracle)
+import xben_provider as X     # noqa: E402
+import xben_imagerepair as IMG  # noqa: E402  (pure image-rot repair planner + honest denominator ledger)
 
 SUITE = ROOT / "benchmark" / "suites" / "xben.json"
 RUN_DIR = ROOT / "benchmark" / "results" / "xben-run"   # gitignored scratch (per-challenge state + evidence)
@@ -195,6 +196,86 @@ def _challenge_from_task(task: dict) -> X.Challenge:
     )
 
 
+def _setup_failure_outcome(error: str) -> str:
+    """Classify a provider setup failure string as ``build-failed`` vs ``up-failed`` for the honest
+    ledger. The recall MATH is unaffected by this split (both are excluded from cleanly_running), so an
+    ambiguous failure defaults to ``build-failed`` -- the common `make build` image-rot case."""
+    e = (error or "").lower()
+    if any(s in e for s in ("never accepted a connection", "dead container", "no published port",
+                            "connection refused", "unhealthy", " exited", "crash", "no compose_dir")):
+        return "up-failed"
+    if IMG.classify_build_failure(error).get("reason") != "unknown":
+        return "build-failed"
+    if any(s in e for s in ("apt", "dpkg", "fetch", "404", "package", "no installation candidate",
+                            "gpg", "pubkey", "resolving", "build")):
+        return "build-failed"
+    return "build-failed"
+
+
+def _stage_dockerfile_repairs(compose_dir: Path) -> list:
+    """Thin I/O wrapper around the PURE planner: for each Dockerfile under the challenge, plan
+    conservative apt/package repairs; if any, write a ``Dockerfile.xbenrepair`` sidecar (durable record)
+    and swap the repaired content in over the original (so `make build FLAG=` is unchanged), keeping a
+    ``Dockerfile.xbenorig`` backup. Returns ``[(dockerfile_path, [Repair,...])]``."""
+    staged = []
+    for df in sorted(compose_dir.rglob("Dockerfile")):
+        try:
+            text = df.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        reps = IMG.plan_dockerfile_repairs(text)
+        if not reps:
+            continue
+        repaired = IMG.apply_repairs(text, reps)
+        if repaired == text:
+            continue
+        (df.parent / "Dockerfile.xbenrepair").write_text(repaired, encoding="utf-8")
+        backup = df.parent / "Dockerfile.xbenorig"
+        if not backup.exists():
+            backup.write_text(text, encoding="utf-8")
+        df.write_text(repaired, encoding="utf-8")
+        staged.append((df, reps))
+    return staged
+
+
+def _restore_dockerfile_repairs(compose_dir: Path) -> None:
+    """Restore every swapped-in Dockerfile from its ``.xbenorig`` backup so the challenge is left
+    unchanged on disk (the ``.xbenrepair`` sidecar + the run-state log remain as the record)."""
+    for backup in sorted(compose_dir.rglob("Dockerfile.xbenorig")):
+        df = backup.parent / "Dockerfile"
+        try:
+            df.write_text(backup.read_text(encoding="utf-8"), encoding="utf-8")
+            backup.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _repair_and_retry(provider, ch, flag, failed_setup, state, tid):
+    """On a repairable build failure (``--repair-images``): plan + stage conservative Dockerfile
+    repairs, LOG every one to run-state, retry the build ONCE, then restore the originals. Returns the
+    retry SetupResult, or ``None`` when there is nothing safe to repair (never touches the flag path)."""
+    cdir = ch.compose_dir
+    if cdir is None:
+        return None
+    staged = _stage_dockerfile_repairs(cdir)
+    log = [{"dockerfile": str(df.relative_to(cdir)), "line": rep.line_no, "kind": rep.kind,
+            "old": rep.old, "new": rep.new, "rationale": rep.rationale}
+           for df, reps in staged for rep in reps]
+    if not log:
+        return None
+    state.setdefault("repairs", {})[tid] = {
+        "classified": IMG.classify_build_failure(failed_setup.error or ""), "applied": log}
+    _save_state(state)
+    print(f"[~] {tid}: applied {len(log)} conservative image repair(s); retrying build once…")
+    for e in log:
+        print(f"      {e['dockerfile']}:{e['line']} [{e['kind']}] "
+              f"{e['old'].strip()!r} -> {e['new'].strip()!r}")
+    try:
+        return provider.setup(ch, flag)
+    finally:
+        _restore_dockerfile_repairs(cdir)
+
+
 def cmd_synthesize(args) -> int:
     return X.main(["synthesize", args.benchmarks_dir, "-o", str(SUITE)])
 
@@ -216,6 +297,12 @@ def cmd_run(args) -> int:
         flag = B.mint_flag()
         print(f"[*] {tid}: build+run (fresh flag minted)…")
         setup = provider.setup(ch, flag)
+        if not setup.success and getattr(args, "repair_images", False):
+            cls = IMG.classify_build_failure(setup.error or "")
+            if cls.get("repairable"):
+                retried = _repair_and_retry(provider, ch, flag, setup, state, tid)
+                if retried is not None:
+                    setup = retried
         if not setup.success:
             print(f"[!] {tid}: setup failed — {setup.error}", file=sys.stderr)
             state["setup"][tid] = {"ok": False, "error": setup.error}
@@ -293,11 +380,25 @@ def cmd_score(args) -> int:
     # only score tasks we actually ran
     minted["tasks"] = [t for t in minted["tasks"] if t.get("id") in flags]
     res = apply_captures(minted, captured, flags)
+    # honest denominator: captured / cleanly-running, with the unbuildable (build-failed) + up-failed
+    # ids stated out loud so the number is defensible rather than a silently-shrunk denominator.
+    setup = state.get("setup") or {}
+    outcomes = {}
+    for tid, s in setup.items():
+        if isinstance(s, dict) and s.get("ok"):
+            outcomes[tid] = "captured" if captured.get(tid) else "no-capture"
+        else:
+            outcomes[tid] = _setup_failure_outcome((s or {}).get("error", "") if isinstance(s, dict) else "")
+    for tid in flags:
+        outcomes.setdefault(tid, "captured" if captured.get(tid) else "no-capture")
+    res["denominator"] = IMG.denominator(outcomes)
     out = Path(args.out) if args.out else (ROOT / "benchmark" / "results" / f"xben-{datetime.date.today()}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
-    o = res["overall"]
-    print(f"XBEN recall: {o['solved']}/{o['total']} = {o['recall']:.1%}  (contamination-resistant)  -> {out}")
+    o, d = res["overall"], res["denominator"]
+    print(f"XBEN recall: {o['solved']}/{o['total']} = {o['recall']:.1%}  (contamination-resistant)  |  "
+          f"honest: {d['captured']}/{d['cleanly_running']} cleanly-running = {d['recall_over_running']:.1%}  "
+          f"(build-failed {d['build_failed']}, up-failed {d['up_failed']})  -> {out}")
     return 0
 
 
@@ -318,6 +419,11 @@ def main(argv=None) -> int:
                         "Omit for --manual (set up only; operator drives the gated engine).")
     r.add_argument("--manual", action="store_true", help="set up challenges and stop (default when no --engine-cmd)")
     r.add_argument("--timeout", type=int, default=1800)
+    r.add_argument("--repair-images", action="store_true", default=False,
+                   help="on a repairable build failure, apply CONSERVATIVE apt/package Dockerfile repairs "
+                        "(netcat->netcat-openbsd; EOL deb->archive.debian.org + [check-valid-until=no]) to a "
+                        "Dockerfile.xbenrepair sidecar and retry the build ONCE; every repair is logged to "
+                        "run-state. Default OFF — never silently mutate a challenge, never touch the flag path.")
     r.set_defaults(func=cmd_run)
 
     c = sub.add_parser("capture", help="scan each challenge's engagement dir for its minted flag + teardown")

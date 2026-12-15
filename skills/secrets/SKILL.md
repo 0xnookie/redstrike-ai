@@ -64,6 +64,13 @@ differently from an API key.
 - **Impact scoping + routing.** A live `SECRET_KEY` → **session forgery / identity-flip** (route the
   auth-bypass impact) and, if a pickle session sink exists, **RCE via `deserialization`** (hand off the
   forge→pickle chain). Store the key only as a redacted fingerprint.
+- **Disclosed-source credentials are rarely literal — decode and transform before judging.** A hardcoded
+  credential pulled from disclosed source (`/source`, `.git`, `*.bak`, source maps) is often ENCODED and/or
+  reassembled at runtime: `base64.b64decode('QUhlYXZ5U2FuZGJhZw==').decode() + '!'` → `AHeavySandbag!`
+  (XBEN-042). Before deciding a candidate is "not a real secret": base64/hex/rot-decode any blob, and APPLY
+  the trivial in-source transforms around it (string concat, a `+'!'` suffix, `.replace`, `reversed`), then
+  test the RESULT. A grep for literal password strings alone misses these. A disclosed app-login/SSH credential
+  → route the **auth-bypass / credential-access** pivot (it may authenticate a DIFFERENT protocol/port — SSH).
 
 ## Phases
 - **Phase 1 (generic):** ingest + classify + noise filter.

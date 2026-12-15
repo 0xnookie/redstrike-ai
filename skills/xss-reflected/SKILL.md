@@ -29,7 +29,7 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS · every finding `review.v
 ## Steps  (action · tool · output)
 1. Ingest context (injection points, sinks, CSP) from feeder/js-analysis · read `xss_context.json` + `findings/params.jsonl` + `findings/endpoints.jsonl` · `injection_points.txt`
 2. Confirm params actually reflect; mine extra params · `arjun`/`x8` + marker probe · `injection_points.txt` (refined)
-3. Reflection probe with a unique marker (e.g. `rs7f3q`) per point · `kxss`/`Gxss` + ladder fetch · `reflections.txt`
+3. Reflection probe with a unique marker (e.g. `rs7f3q`) per point — test the param on EVERY in-page route, not only where first seen (crawl `href`/form-`action` links + retest each; a clean marker on `/` is NOT "no reflection" when a linked route like `/page?name=` reflects it) · `kxss`/`Gxss` + ladder fetch · `reflections.txt`
 4. Classify reflection context (where the marker landed) · analyze response + DOM · `contexts.json`
 5. Select payloads per context · `refs/payloads_by_context.md` · (feeds step 6)
 6. Probe filters/WAF; escalate encodings only as needed · `refs/waf_bypass_encodings.md` + `dalfox` · `payloads_tried.jsonl`

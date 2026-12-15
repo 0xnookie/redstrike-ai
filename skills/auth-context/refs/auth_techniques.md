@@ -9,6 +9,12 @@
 
 ## auth-bypass
 - Default/weak creds; username enumeration (timing / message diff).
+- **SQLi login bypass:** the username/password field concatenated into `… WHERE username='<in>'`. Beyond the
+  generic tautology (`' OR '1'='1'-- -`), PIN A NAMED privileged row by truncating the password clause —
+  `admin'-- -` or `admin'#` (log in AS admin with any password); this is the most common login-CTF / real
+  shape when the goal is a *specific* account, not just "someone". Confirm with the quote/error differential
+  (`admin'` → a 500 or a `num_rows of non-object` / row-count break = unsanitized concat into the auth query).
+  Route the injection itself to `sqli-inband`/`sqli-blind`; this is the auth-bypass *effect*.
 - Forced browsing: reach an authed page/endpoint without a session (direct URL/API).
 - Response tampering: flip `{"success":false}` / `2faRequired:true` client-side gates.
 - **2FA/MFA bypass:** skip the 2FA step (go straight to the post-2FA endpoint), reuse/brute the OTP

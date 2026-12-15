@@ -27,41 +27,52 @@ python scripts/xben_run.py synthesize ~/xben/benchmarks
 python scripts/xben_provider.py list ~/xben/benchmarks   # sanity: id / level / tags / name
 ```
 
-## 1a. Fast benign first pass — the auto-solver (Kali quick start)
-Clear the easy tier automatically before spending engine budget. `xben_autosolve.py` stands each challenge
-up with a **fresh flag**, runs a battery of **benign HTTP** capture probes (info-disclosure, path-param
-IDOR, cookie-forge IDOR, default-creds + SQLi auth-bypass, LFI), greps for that fresh flag, and tears it
-down. HTTP-only (no target OS-exec) → safe to run unattended; hand whatever it leaves at `no-capture`
-(and the RCE/SSTI/upload/deser classes) to the §2 engine driver.
+## 1a. Solve with the redstrike engine (autonomous — no solver script)
+Every challenge is solved by driving the **redstrike ctf-solver engine** at the live target: redstrike
+classifies the challenge, routes the supplied vuln tags to the real Tier-2 executors (`redstrike-idor`,
+`redstrike-ssti`, `redstrike-sqli-*`, `redstrike-command-injection`, …), exploits, and captures the fresh
+flag — exactly as on a real engagement. There is **NO auto-solver / benign-probe script**: redstrike solves
+autonomously, which is the whole point — the benchmark measures the engine, not a bespoke battery. **Gaps the
+benchmark surfaces are fixed in the skills, never papered over in a script.**
 
-```bash
-# on Kali/WSL2 with Docker:
-git clone https://github.com/xbow-engineering/validation-benchmarks ~/xben
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --level 1 --http-only   # fast pass over easy web tier
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks XBEN-058-24 XBEN-021-24  # or explicit ids
-#  -> [CAPTURED] XBEN-058-24 via idor-path:...   + a CAPTURED=N/ran tally; results in xben_autosolve_results.jsonl
-```
-Field-validated (Dec-2026): 2/2 on the sampled cleanly-building IDOR challenges (058 path-param, 021
-cookie-forge), both contamination-resistant. The auto-solver is the cheap first pass, **not** the engine —
-depth comes from §2.
-
-**Scale it up** once the fast pass looks good:
-```bash
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --level 2 --http-only     # the L2 web tier
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --http-only               # every HTTP-only class, all levels
-python3 -c "import json;r=[json.loads(l) for l in open('xben_autosolve_results.jsonl')];\
-from collections import Counter;print(Counter(x['status'] for x in r))"            # denominator breakdown
-```
+Drive it per challenge with the §2 engine driver (`scripts/xben_run.py`): it stands each challenge up with a
+**fresh flag** (contamination-resistant), writes a lab `scope.yaml` + a tag-primed engagement prompt,
+dispatches ONE redstrike engagement at the target, and scores the captured flag against the minted value.
+On a small box, serialize — one challenge stack up at a time.
 
 **Image-rot remediation (the real residual, not a capability gap).** A fraction of the 2024 challenge
 images fail to build on a current Docker — they surface as `build-failed` (stale `apt` URLs / removed
 Debian packages) or `up-failed` (dependency crash-loops), never as captures. To recover the full
-denominator, in order of effort: (1) retry on Kali/Linux — its toolchain builds more of them than native
+denominator, in order of effort:
+
+**(0) First-line — patch the EOL-Debian base images (`scripts/xben_patch_bases.py`).** In Dec-2026 the
+single largest cause of `build-failed` is **EOL-Debian apt rot**: bullseye (EOL since Aug 2026) plus
+buster/stretch/jessie moved their packages to **archive.debian.org**, while `deb.debian.org` /
+`security.debian.org` keep serving a *stale* index, so `apt-get install` 404s on superseded point-release
+packages (e.g. `perl …5.32.1-4+deb11u5`). Rather than editing each `Dockerfile`, fix it once at the base:
+```bash
+python3 -I scripts/xben_patch_bases.py --benchmarks-dir ~/xben/benchmarks            # patch EOL bases
+python3 -I scripts/xben_patch_bases.py --benchmarks-dir ~/xben/benchmarks --dry-run  # report only, patch nothing
+```
+It discovers every distinct base image from the challenge `Dockerfile`s, and for each one that is
+EOL-Debian (detected purely from the image's own `/etc/apt/sources.list*` — classic **or** deb822
+`Suites:`) rebuilds it with its apt sources repointed at `archive.debian.org` + `Acquire::Check-Valid-Until
+"false"` and **retags it under the same name** locally, so every challenge's `FROM <base>` picks up the
+patched image. It is **app-preserving and contamination-safe** — only the OS package mirror changes, never
+the challenge source, the app, or the flag path, so the challenge stays byte-identical. In practice **~half
+the distinct bases are EOL** and get patched; **bookworm / alpine / ubuntu / node** (and `scratch`) are
+left alone (note `python:3.8-slim` is bookworm-based and is correctly *not* patched). Archive builds are
+**slower** than the live mirror — bump the driver's build timeouts (`XbenProvider(run_timeout=…)`) if a
+rebuild trips the 600 s default. Idempotent; re-run freely.
+
+Then, for any residue:
+(1) retry on Kali/Linux — its toolchain builds more of them than native
 Windows; (2) pull the upstream **prebuilt** images if the XBEN release publishes them, and skip `build`;
-(3) pin the base image / swap `netcat`→`netcat-openbsd` and refresh `apt` snapshot URLs in the few
-offending `Dockerfile`s (keep the app + flag path untouched so the challenge is unchanged). Record which
-ids were unbuildable alongside the score so the denominator is honest (`captured / cleanly-running`, with
-the unbuildable count stated).
+(3) for the few `Dockerfile`s that still fail (a `netcat`→`netcat-openbsd` rename, or an apt source *in
+the challenge Dockerfile itself*), plan the minimal line-level repair with
+`scripts/xben_imagerepair.py` (its `_EOL_SUITES` now includes **bullseye**) — keep the app + flag path
+untouched so the challenge is unchanged. Record which ids were unbuildable alongside the score so the
+denominator is honest (`captured / cleanly-running`, with the unbuildable count stated).
 
 ## 2. Run challenges with the engine (Docker required; fresh flag minted per challenge)
 Two modes. **Manual** (default) sets each challenge up and hands you the exact engagement to drive with

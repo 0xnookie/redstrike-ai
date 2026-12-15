@@ -25,7 +25,7 @@ Prove internal access via a URL-fetch sink whose response is observable in-band.
 ## Steps  (action · tool · output)
 1. Ingest in-band sinks + internal targets from `ssrf_context.json` · `jq` · `ssrf_targets.jsonl`
 2. Point each sink at an in-scope internal/unauthorized target · `curl`/interceptor · (into tests)
-3. Read reflected response or diff status/length to confirm reach · response-diff · `ssrf_targets.jsonl`
+3. Confirm reach — read the reflected response OR diff status/length; **when the sink does NOT reflect the body, confirm by a STATE/AUTH differential instead** (a self-referential SSRF to a state-changing internal GET — e.g. `/reset_password?username=admin` — proven by the resulting login/state change: blind-SSRF-with-impact, not a reflected body). For a self-/internal-referential target, sweep the **internal** port (80, 8080, 8000, 5000, 3000, 443, bare-default) — the container's listen port is NOT the externally-mapped port · response-diff · `ssrf_targets.jsonl`
 4. Escalate (allowlist bypass / redirect / protocol) as needed · `ssrf-context/refs/ssrf_payloads.md` · `ssrf_targets.jsonl`
 5. Capture PoC (request + reflected internal response) · interceptor · `poc/<id>/`
 6. Rate (CVSS) + write finding · synth · `findings.json`

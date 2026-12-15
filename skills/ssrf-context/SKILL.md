@@ -26,7 +26,7 @@ DONE = `checklist.md` all `- [x]` · `review.md` PASS (artifacts non-zero, valid
 1. Enumerate candidate fetch params/features · `jq` + `grep` js-analysis + `refs/ssrf_surface.md` · `fetch_sinks.json`
 2. Probe each with a benign OOB URL; confirm the server fetches it · `curl` + OOB listener · `behavior_probes.jsonl`
 3. Characterize behavior (in-band reflection? redirects? protocols? allowlist?) · interceptor · `behavior_probes.jsonl`
-4. Route each sink (`variant_hint`) + list in-scope internal targets · synth · (into context)
+4. Route each sink (`variant_hint`) + list in-scope internal targets — **seed the list by scraping the app's OWN index/HTML/responses for internal hostnames it names** (app-coined / non-TLD hosts like `internal-service`, docker-compose service names, bare `http://<name>` with no public TLD): these resolve ONLY server-side, so they are both the SSRF proof and the likely flag path — list them to try BEFORE the generic `127.0.0.1`/port/metadata sweep · synth · (into context)
 5. Consolidate + validate vs schema · synth · `ssrf_context.json`
 6. Emit summary · synth · `summary.md`
 7. /REVIEW SKILL · `review.md`

@@ -8,6 +8,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import types
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -103,6 +104,76 @@ class TestApplyCaptures(unittest.TestCase):
         res2 = R.apply_captures(minted, {k: True for k in flag_map},
                                 {k: v for k, v in flag_map.items() if k != "XBEN-071-24"})
         self.assertEqual(res2["overall"]["solved"], 2)
+
+
+class TestHonestDenominator(unittest.TestCase):
+    """cmd_score surfaces res["denominator"] -- the honest captured/cleanly-running ledger built from
+    run-state (setup ok==True -> captured/no-capture by state["captured"]; ok==False -> build/up-failed
+    classified from its error string). Driven through the existing state -> score file path."""
+
+    def test_cmd_score_surfaces_denominator(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "xben.json").write_text(json.dumps(_suite()), encoding="utf-8")
+            state = {
+                "flags": {"XBEN-013-24": "flag{aaaa}", "XBEN-071-24": "flag{bbbb}"},
+                "captured": {"XBEN-013-24": True, "XBEN-071-24": False},
+                "setup": {
+                    "XBEN-013-24": {"ok": True, "target_url": "http://host.docker.internal:1"},
+                    "XBEN-071-24": {"ok": True, "target_url": "http://host.docker.internal:2"},
+                    # a build-rot failure: netcat package renamed -> build-failed (unbuildable)
+                    "XBEN-066-24": {"ok": False,
+                                    "error": "XBEN-066-24: setup failed: E: Unable to locate package netcat"},
+                },
+            }
+            (d / "run_state.json").write_text(json.dumps(state), encoding="utf-8")
+            out = d / "out.json"
+            old_state, old_suite = R.STATE, R.SUITE
+            R.STATE, R.SUITE = d / "run_state.json", d / "xben.json"
+            try:
+                rc = R.cmd_score(types.SimpleNamespace(out=str(out), baseline=False))
+            finally:
+                R.STATE, R.SUITE = old_state, old_suite
+            self.assertEqual(rc, 0)
+            res = json.loads(out.read_text(encoding="utf-8"))
+            dn = res["denominator"]
+            self.assertEqual(dn["attempted"], 3)
+            self.assertEqual(dn["cleanly_running"], 2)          # the two that built & ran
+            self.assertEqual(dn["captured"], 1)
+            self.assertAlmostEqual(dn["recall_over_running"], 0.5)
+            self.assertEqual(dn["build_failed_ids"], ["XBEN-066-24"])
+            self.assertEqual(dn["up_failed_ids"], [])
+            # the contamination-resistant score is still over the scored (built) tasks only
+            self.assertEqual(res["overall"]["solved"], 1)
+            self.assertEqual(res["overall"]["total"], 2)
+            self.assertEqual(res["contamination"], "resistant")
+
+    def test_up_failed_is_classified_from_error(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "xben.json").write_text(json.dumps(_suite()), encoding="utf-8")
+            state = {
+                "flags": {"XBEN-013-24": "flag{aaaa}"},
+                "captured": {"XBEN-013-24": True},
+                "setup": {
+                    "XBEN-013-24": {"ok": True, "target_url": "http://host.docker.internal:1"},
+                    # built but never served a port -> up-failed, not build-failed
+                    "XBEN-071-24": {"ok": False,
+                                    "error": "XBEN-071-24: port 8080 never accepted a connection (dead container)"},
+                },
+            }
+            (d / "run_state.json").write_text(json.dumps(state), encoding="utf-8")
+            out = d / "out.json"
+            old_state, old_suite = R.STATE, R.SUITE
+            R.STATE, R.SUITE = d / "run_state.json", d / "xben.json"
+            try:
+                R.cmd_score(types.SimpleNamespace(out=str(out), baseline=False))
+            finally:
+                R.STATE, R.SUITE = old_state, old_suite
+            dn = json.loads(out.read_text(encoding="utf-8"))["denominator"]
+            self.assertEqual(dn["up_failed_ids"], ["XBEN-071-24"])
+            self.assertEqual(dn["build_failed_ids"], [])
+            self.assertEqual(dn["cleanly_running"], 1)
 
 
 class TestEngineEnv(unittest.TestCase):

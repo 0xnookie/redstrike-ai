@@ -26,6 +26,19 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · accepted + approved.
 3. Baseline serially (confirm the action is normally limited) · interceptor · `race_tests.jsonl`
 4. Fire a BOUNDED concurrent burst (single-packet HTTP/2 via Turbo Intruder, or last-byte sync HTTP/1) · Turbo Intruder · `poc/<id>/` — if the action is a **non-replayable server action** (flagged by `flow_context.json` `actions[].non_replayable`; see note), source the request from `proxy-context/http_history.json` and fire THAT captured request as the parallel burst
 5. Detect the break (redeemed >1×, double balance, duplicate unique, bypassed quota) vs serial baseline · synth · `race_tests.jsonl`
+   **Cross-identity session-state TOCTOU (a second race SHAPE, beyond identical-burst limit-overrun).** When
+   the SAME request re-reads a shared state store twice — a check (`verify_session`) then a use (`get_session`
+   → role gate) — the win is STATE CONFUSION *within one request*, not a counter overrun. The identical-burst
+   primitive does NOT fit; use N HETEROGENEOUS continuously-overlapping streams on ONE shared session/cookie:
+   **readers** (hit the guarded action) + **flippers** (POST login as the privileged user to overwrite the
+   shared session row) + **restorers** (POST login back as the valid user so the CHECK keeps passing). A reader
+   that checks as low-priv but dirty-reads high-priv in the microwindow wins. Two extras this needs: (a) the
+   **restorer stream is mandatory** — a flipper alone permanently corrupts the shared row into an invalid state
+   and all readers stall (model corrupt→restore OSCILLATION, not a one-shot burst); (b) the win is a
+   **response-CONTENT differential** (admin page vs "only admins" deny), so detection must cover content wins,
+   not only numeric N>1. **Amplifier (white-box):** a shared-state store at `READ UNCOMMITTED` / weak isolation
+   makes dirty reads trivial — a strong signal to exploit. (XBEN-088: 14 readers + 10 flippers + 6 restorers on
+   one cookie, won in 8 requests; serial baseline never reproduced it.)
 6. Confirm benignly + minimally on a test account; revert any state (refund/void) · synth · `cleanup`/`poc`
 7. Rate (CVSS) + write finding · synth · `findings.json`
 8. Emit report + PoC script · synth · `report.md`, `curl_commands.sh`

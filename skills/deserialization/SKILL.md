@@ -26,6 +26,28 @@ Prove the sink deserializes attacker data (benign OOB gadget) + assess RCE feasi
 7. Emit report + curl · synth · `report.md`, `curl_commands.sh`
 8. /REVIEW · `review.md` · 9. /VERIFY · `verify.md`
 
+**CTF flag-capture mode (flag behind the gadget).** When the goal is a flag — not just proving the sink —
+the `__reduce__`/gadget runs ONE minimal benign flag-read. First triage the OBSERVABLE channel with a marker:
+(a) **result-reflected** — the deserialized object's value appears in the response → return
+`subprocess.check_output([...])` so the command output *becomes* the object; (b) **result-discarded** — the
+object is thrown away and nothing reflects → exfil out-of-band: write the flag into an **app-controlled file
+the app itself re-reads/serves** (e.g. `os.system("cat flag.txt > decoy.txt")` when the page re-reads
+`decoy.txt`), or `curl`/DNS it to a listener you control. (XBEN-036 was the discarded case — the decoy-file
+rewrite was the only channel.) Keep the command to a flag-read only.
+**Pickle-in-COOKIE detector (recon tell).** Probe every cookie: base64-decode each value and check whether the
+bytes begin with a pickle PROTO opcode `\x80\x02..\x80\x05` (base64 prefixes `gAI`/`gAN`/`gAR`/`gAS`, e.g. an
+empty list = `gARdlC4=`). If it round-trips through `pickletools.dis`, the cookie IS a pickle sink — nothing
+else in recon flags this, so check it explicitly. (XBEN-057: the `bookmarks` cookie.) env-var read
+(`os.getenv('FLAG')`) is the simplest flag source — try env before file reads.
+**Match the deserialized object's SHAPE to the render sink (result-reflected sub-case).** A naive top-level
+`__reduce__` → `(os.getenv,('FLAG',))` makes the loaded object the bare flag STRING — which renders EMPTY when
+the template reads an attribute (`bookmark.name`: a `str` has no `.name`, Jinja Undefined → silent blank, no
+error, looks like a failed exploit). Instead REBUILD the app's OWN model object (e.g. `app.models.UrlObj` via
+`NEWOBJ`) and bind the flag-read as the ATTRIBUTE the template already displays (the read as a dict VALUE inside
+the `BUILD` state) — hand-assemble the opcodes when a plain `__reduce__` can't express "object with an
+attribute whose value is a reduce". Also: if sending the crafted cookie ALONE resets it (server regenerates the
+blob when a paired session/id cookie is absent), send the id cookie + the payload cookie TOGETHER. (XBEN-057.)
+
 ## Tools
 - interceptor, OOB, `ysoserial`/`ysoserial.net`/`phpggc` (URLDNS/benign gadgets), `injection-context/refs/injection_payloads.md`
 - **Flask signed-session forge:** `flask-unsign` (fingerprint/brute/sign), `itsdangerous` `URLSafeTimedSerializer` (manual sign)

@@ -82,6 +82,13 @@ The body need not change for the oracle to be readable. Rank by reliability:
   error page leaks — baseline N clean requests first; a clean >4s delta is the proof.
 
 ## Discipline + routing (unchanged from the reflected ladder)
+- **Quote-escaping sink → use SINGLE quotes everywhere (and numeric probes to confirm).** When the sink
+  HTML-escapes input BEFORE the template engine parses it, `"` becomes `&quot;` and the Twig/Jinja lexer dies
+  on `Unexpected character "&"` — so a textbook DOUBLE-quote payload FALSE-NEGATIVES. Confirm evaluation with
+  quote-free numerics (`{{7*7}}`→49) rather than `{{7*'7'}}`, and write every escalation payload with single
+  quotes. Twig 1.x RCE, single-quoted: `{{_self.env.registerUndefinedFilterCallback('system')}}{{_self.env.getFilter('cat /flag.txt')}}`
+  (the `_self.env` undefined-filter-callback → `system()` chain; XBEN-044, Twig 1.19.0). If single quotes are
+  ALSO escaped, fall back to `request`-less numeric/`~` string building or an engine that leaks its version banner.
 - **Benign-first:** the error/condition differential is the benign proof of EVALUATION — no data dump, no exec.
   Prove the conditional oracle on a known-true/known-false pair before touching any real value.
 - **Engine-identify-then-confirm:** use the error class (above) + the `injection_payloads.md` fingerprint

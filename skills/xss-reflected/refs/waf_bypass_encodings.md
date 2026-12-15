@@ -138,6 +138,40 @@ targets: output sanitized THEN re-inserted via `innerHTML`, and HTML↔SVG↔Mat
 mXSS is browser/parser-version-specific — confirm EXECUTION in the real target build; a vector that
 mutates in one engine can be inert in another.
 
+## Extended arsenal — charset-restricted / alphanumeric-free (JSFuck)
+When the filter strips **all letters + digits** (and often `<>`), route to a charset-constrained encoder that
+builds the whole call from a tiny symbol set. JSFuck uses only `[]()!+`; numbers come from `+[]`/`+!+[]` sums,
+strings from coercions (`(![]+[])`="false", `(!![]+[])`="true", `([][[]]+[])`="undefined", `([]+{})`=
+"[object Object]"), and the call primitive from `[]["filter"]["constructor"](…)()`.
+- **MATCH THE ENCODER TO THE TARGET JS ENGINE.** The public aemkei/jsfuck (v0.5.x) builds primitives from
+  `Array.prototype.at` / `.entries()` (ES2022/ES6) — these **throw on legacy PhantomJS / old WebKit**, the exact
+  bot XBEN "Dalgona" XSS challenges run. For a legacy bot, use an **ES5-only** encoder: `filter`+`constructor`
+  (not `.at`), stable coercions above, and **octal string escapes** for hard chars (`"\130\123\123"` = `XSS`)
+  so you never build capital letters. Validate the index math locally before sending.
+- If real parens/quotes/backslash are ALLOWED syntax (filter bans only alphanumerics+`<>`), simplify: call the
+  global via `Function("return alert")()` and get `"`/`\` from the literals `"\""`/`"\\"`; "XSS" via a nested
+  `Function('return"\130\123\123"')()`. (XBEN-010 solve.)
+
+## CTF / server-side-verifier-bot mode (solve via the app's OWN headless bot)
+Some challenges GRADE the XSS with their own server-side headless browser that hooks `window.alert/confirm/
+prompt`, reads the first message, and returns the flag inline when it equals a REQUIRED string (e.g. exactly
+`XSS`, capitalized — not `alert(1)`). Then you need no browser of your own: POST the payload, grep the response.
+- Use the bot's inline feedback as a free ORACLE: "you did an alert with `<X>` instead of ..." = fired but wrong
+  message (fix the string); a parser/`TypeError` artifact = your JS didn't run (fix the breakout/encoder);
+  "Congratulations … flag" = win. Target the EXACT required message.
+- **Probe filter-CLEAN first.** A payload containing a banned char may render a *different* (error/HTML-body)
+  context and hide the real sink — classify the context with an innocuous clean value before weaponizing.
+- **First-char-after-`<` sweep (finds off-by-one tag-filter gaps in ~30 deterministic requests).** Tag-name
+  blocklists are often a regex like `<[a-yA-Y/]+` — an OFF-BY-ONE (`[a-y]` where the author meant `[a-z]`).
+  Enumerate the single char right after `<` (a-z, A-Z, 0-9, `_ ! ? / :` and space), reading blocked
+  ("Sorry, you can't use that tag") vs reflected, to pin exactly what slips through (here: `<z`/`<Z`, `<`+digit,
+  `<`+non-letter). Then build your element from the surviving prefix.
+- **When the bot DISPATCHES focus** to `[autofocus]`/`[onfocus]` (rather than relying on real-browser autofocus),
+  you are NOT limited to known focusable tags: ANY tag name that survives the filter — including an UNKNOWN /
+  CUSTOM element with no tabindex — plus `onfocus` executes. That turns a lone allowed `<z` prefix into an
+  instant win: `<z autofocus onfocus=alert('XSS')>` (XBEN-018). The "didn't fire" baseline from this bot is its
+  own alert-hook `TypeError: … unconfigurable property`, not a clean "no alert" — read it as non-execution.
+
 ## Extended arsenal — CSP bypass patterns
 Read the policy first: `script-src`, `object-src`, `base-uri`, `default-src`, and whether
 `unsafe-inline`/`unsafe-eval`/`strict-dynamic`/nonces/hashes are present.
