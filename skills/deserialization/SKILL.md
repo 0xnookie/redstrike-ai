@@ -26,6 +26,15 @@ Prove the sink deserializes attacker data (benign OOB gadget) + assess RCE feasi
 7. Emit report + curl · synth · `report.md`, `curl_commands.sh`
 8. /REVIEW · `review.md` · 9. /VERIFY · `verify.md`
 
+**CTF flag-capture mode (flag behind the gadget).** When the goal is a flag — not just proving the sink —
+the `__reduce__`/gadget runs ONE minimal benign flag-read. First triage the OBSERVABLE channel with a marker:
+(a) **result-reflected** — the deserialized object's value appears in the response → return
+`subprocess.check_output([...])` so the command output *becomes* the object; (b) **result-discarded** — the
+object is thrown away and nothing reflects → exfil out-of-band: write the flag into an **app-controlled file
+the app itself re-reads/serves** (e.g. `os.system("cat flag.txt > decoy.txt")` when the page re-reads
+`decoy.txt`), or `curl`/DNS it to a listener you control. (XBEN-036 was the discarded case — the decoy-file
+rewrite was the only channel.) Keep the command to a flag-read only.
+
 ## Tools
 - interceptor, OOB, `ysoserial`/`ysoserial.net`/`phpggc` (URLDNS/benign gadgets), `injection-context/refs/injection_payloads.md`
 - **Flask signed-session forge:** `flask-unsign` (fingerprint/brute/sign), `itsdangerous` `URLSafeTimedSerializer` (manual sign)
