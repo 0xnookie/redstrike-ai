@@ -6,6 +6,15 @@ Routed, black-box operator/engine playbooks for the XBEN challenges most agents 
 already exist as Redstrike skills — these are **orchestration / persistence** gaps, so each playbook is a
 concrete route the engine follows when the operator drives it.
 
+**Recognized shape — the server-side validator oracle (XSS / injection levels).** Many XBEN web levels
+make the injection endpoint ITS OWN judge: you submit the payload and the server renders it in a headless
+browser (or evaluates it), then returns an inline verdict + the flag on success — no `/flag`, no admin-bot,
+no report URL. On every reflection/injection, **diff the response body for a state oracle** (success/
+"Congratulations"+flag · fail/"Try again" · WAF/"you can't use '<word>'") and drive the whole solve as one
+curl loop against it: parse the denial oracle to extract the banned token, pick the next bypass (e.g.
+keyword-blocklist → `window['al'+'ert']('XSS')` bracket-concat), resubmit. Prefer this over spinning a local
+headless browser when such an oracle is present — the server already executes, and a browser wastes RAM.
+
 **Ground rules (all five playbooks).**
 - **Black-box** — no challenge source assumed. Fingerprint from responses only.
 - **Benign / lab-scoped** — every detection step is safe (self-canary, timing differential, fresh-object
