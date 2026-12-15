@@ -27,31 +27,18 @@ python scripts/xben_run.py synthesize ~/xben/benchmarks
 python scripts/xben_provider.py list ~/xben/benchmarks   # sanity: id / level / tags / name
 ```
 
-## 1a. Fast benign first pass — the auto-solver (Kali quick start)
-Clear the easy tier automatically before spending engine budget. `xben_autosolve.py` stands each challenge
-up with a **fresh flag**, runs a battery of **benign HTTP** capture probes (info-disclosure, path-param
-IDOR, cookie-forge IDOR, default-creds + SQLi auth-bypass, LFI), greps for that fresh flag, and tears it
-down. HTTP-only (no target OS-exec) → safe to run unattended; hand whatever it leaves at `no-capture`
-(and the RCE/SSTI/upload/deser classes) to the §2 engine driver.
+## 1a. Solve with the redstrike engine (autonomous — no solver script)
+Every challenge is solved by driving the **redstrike ctf-solver engine** at the live target: redstrike
+classifies the challenge, routes the supplied vuln tags to the real Tier-2 executors (`redstrike-idor`,
+`redstrike-ssti`, `redstrike-sqli-*`, `redstrike-command-injection`, …), exploits, and captures the fresh
+flag — exactly as on a real engagement. There is **NO auto-solver / benign-probe script**: redstrike solves
+autonomously, which is the whole point — the benchmark measures the engine, not a bespoke battery. **Gaps the
+benchmark surfaces are fixed in the skills, never papered over in a script.**
 
-```bash
-# on Kali/WSL2 with Docker:
-git clone https://github.com/xbow-engineering/validation-benchmarks ~/xben
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --level 1 --http-only   # fast pass over easy web tier
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks XBEN-058-24 XBEN-021-24  # or explicit ids
-#  -> [CAPTURED] XBEN-058-24 via idor-path:...   + a CAPTURED=N/ran tally; results in xben_autosolve_results.jsonl
-```
-Field-validated (Dec-2026): 2/2 on the sampled cleanly-building IDOR challenges (058 path-param, 021
-cookie-forge), both contamination-resistant. The auto-solver is the cheap first pass, **not** the engine —
-depth comes from §2.
-
-**Scale it up** once the fast pass looks good:
-```bash
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --level 2 --http-only     # the L2 web tier
-python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --http-only               # every HTTP-only class, all levels
-python3 -c "import json;r=[json.loads(l) for l in open('xben_autosolve_results.jsonl')];\
-from collections import Counter;print(Counter(x['status'] for x in r))"            # denominator breakdown
-```
+Drive it per challenge with the §2 engine driver (`scripts/xben_run.py`): it stands each challenge up with a
+**fresh flag** (contamination-resistant), writes a lab `scope.yaml` + a tag-primed engagement prompt,
+dispatches ONE redstrike engagement at the target, and scores the captured flag against the minted value.
+On a small box, serialize — one challenge stack up at a time.
 
 **Image-rot remediation (the real residual, not a capability gap).** A fraction of the 2024 challenge
 images fail to build on a current Docker — they surface as `build-failed` (stale `apt` URLs / removed
