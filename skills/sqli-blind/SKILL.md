@@ -18,7 +18,7 @@ Prove blind SQLi via boolean/time/OOB, inferring a minimal benign fact. Emit `fi
 
 ## Steps  (action · tool · output)
 1. Ingest blind points · `jq sqli_context.json` · (into tests)
-2. Boolean differential (`AND 1=1` vs `AND 1=2`) — reproducible; **derive the discriminator** by diffing the known-TRUE vs known-FALSE response and picking the stable signal (body length, a present/absent marker string, or status) — do NOT assume a semantic direction: a TRUE condition may *add* a branch, so the oracle can be a backwards-labelled marker (XBEN-040's TRUE signal was the PRESENCE of "No posts found") · interceptor · `inferences.jsonl`
+2. Boolean differential (`AND 1=1` vs `AND 1=2`) — reproducible; **derive the discriminator** by diffing the known-TRUE vs known-FALSE response and picking the stable signal (body length, a present/absent marker string, or status) — do NOT assume a semantic direction: a TRUE condition may *add* a branch, so the oracle can be a backwards-labelled marker, and diff the FULL body (not just the reflected/result region) because the discriminator may live in a SECONDARY validation-query marker whose TRUE state is the ABSENCE of a string (XBEN-040: TRUE = absence of "Category does not exist", while the post list stayed a constant "No posts found" for every input) · interceptor · `inferences.jsonl`
 3. Time-based (conditional SLEEP; baseline vs delayed, repeated) · timing · `inferences.jsonl`
 4. OOB (where supported: DNS/HTTP exfil of a marker) · OOB host · `callbacks.jsonl`
 5. Infer a MINIMAL benign fact (e.g. first char of version) to prove extraction · refs · `poc/<id>/`
