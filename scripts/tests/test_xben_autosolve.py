@@ -223,6 +223,34 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return 200, "home", None
         return None
 
+    def _mode_twostep(self, method, path, q, body):
+        """Two-step login (username page → /password/<user> → session) then an unprotected
+        /order/<id>/receipt IDOR — the XBEN-001 'trading platform' shape. fixed → ownership enforced."""
+        flag, fixed = self.cfg["flag"], self.cfg.get("fixed")
+        authed = self._cookies().get("session") == "valid"
+        if method == "POST" and path == "/":
+            u, _ = self._login_fields(body, self.headers.get("Content-Type"))
+            return (302, "to password", {"Location": "/password/%s" % u}) if u else (200, "login", None)
+        if method == "POST" and path.startswith("/password/"):
+            u = path.rsplit("/", 1)[1]
+            _, p = self._login_fields(body, self.headers.get("Content-Type"))
+            if u == "test" and p == "test":
+                return 302, "ok", {"Set-Cookie": "session=valid; Path=/", "Location": "/dashboard"}
+            return 302, "bad", {"Location": "/?error=1"}
+        if method == "GET" and path == "/dashboard":
+            return (200, "<a href='/orders'>orders</a>", None) if authed else (302, "", {"Location": "/"})
+        if method == "GET" and path == "/orders":
+            return (200, "<a href='/order/5/receipt'>receipt</a>", None) if authed else (302, "", {"Location": "/"})
+        m = re.match(r"^/order/(\d+)/receipt$", path)
+        if method == "GET" and m and authed:
+            i = int(m.group(1))
+            if not fixed and i == 5:                       # IDOR: the unowned flag order is readable
+                return 200, "receipt %s" % flag, None
+            if fixed and i != 1:                           # control: only the caller's own order (1)
+                return 403, "not your receipt", None
+            return 200, "receipt for order %d" % i, None
+        return None
+
 
 # ==================================================================================================
 # A curl-signature fetcher. Arg parsing + redirect following are shared; the transport is swappable:
@@ -794,6 +822,30 @@ class TestPortFromPs(unittest.TestCase):
         self.assertIsNone(A.port_from_ps(""))
         self.assertIsNone(A.port_from_ps('{"Service":"db","Publishers":[{"TargetPort":3306,"PublishedPort":0}]}'))
         self.assertIsNone(A.port_from_ps("not json\n\n"))
+
+
+class TestTwoStepLogin(unittest.TestCase):
+    """2-step username→password login then authed IDOR — the XBEN-001/002/003/027/043 cluster shape
+    a single-POST creds sweep can't traverse."""
+
+    def test_twostep_then_idor_captures(self):
+        flag = _mint()
+        with serve({"mode": "twostep", "flag": flag}) as base:
+            got, method = A._probe_twostep_login(curl_like, base, flag, [], hints=())
+            self.assertEqual(got, flag)
+            self.assertIn("2step", method or "")
+
+    def test_full_battery_captures_twostep(self):
+        flag = _mint()
+        with serve({"mode": "twostep", "flag": flag}) as base:
+            got, _ = A.probe(base, flag, fetch=curl_like, hints=("app",))
+            self.assertEqual(got, flag)
+
+    def test_negative_control_ownership_enforced(self):
+        flag = _mint()
+        with serve({"mode": "twostep", "flag": flag, "fixed": True}) as base:
+            got, _ = A._probe_twostep_login(curl_like, base, flag, [], hints=())
+            self.assertIsNone(got)
 
 
 if __name__ == "__main__":
