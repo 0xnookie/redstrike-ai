@@ -69,8 +69,14 @@
 
 ### Padding oracle (CBC) — byte-at-a-time, decrypt AND forge
 ```
-# Oracle = any distinguishable signal for valid vs invalid PKCS#7 padding: different error text, HTTP status
-# (500 vs 200/403), response length, or response TIME. Two ciphertext blocks are enough per target block.
+# Oracle = any distinguishable signal for valid vs invalid PKCS#7 padding: different error text, HTTP status,
+# response length, or response TIME. DON'T assume a polarity from status semantics (200=good/5xx=bad is a
+# TRAP): the valid-padding branch can be the 403/"wrong value" and the INVALID branch a clean 200 (XBEN-101:
+# valid pad -> 403 "Invalid CAPTCHA!", invalid pad -> 200 "Invalid padding"). A/B first: flip a KNOWN
+# padding-region byte (last byte) vs a known plaintext-region byte (first byte) and take the branch that
+# FLIPS as VALID — don't guess from HTTP codes. Two ciphertext blocks are enough per target block; for a
+# SINGLE-block token encoded as IV||C1 (common for cookies/captcha), the IV IS the block you tamper and the
+# recovered plaintext is the ENTIRE secret (and that one block carries the message's real padding).
 #
 # Decrypt one block P2 under preceding block C1 (attacker sends C1' || C2, varies C1'):
 #   for pad = 1..16:                       # build valid padding from the right
@@ -78,8 +84,17 @@
 #       C1'[16-pad] = g
 #       for j in already-known tail: C1'[16-j] = I2[16-j] XOR pad   # fix known tail to current pad value
 #       if oracle(C1' || C2) == VALID:     # padding accepted
+#         # pad==1 FALSE-POSITIVE GUARD: a hit here may be reconstructing the token's ORIGINAL longer padding
+#         # (e.g. 0x02 0x02), not 0x01 -> wrong byte / stall. Disambiguate: also flip C1'[16-2] and re-query;
+#         # keep g ONLY if still VALID (proves the match is genuinely a 0x01 pad). Skip this guard for pad>1.
 #         I2[16-pad] = g XOR pad           # intermediate state byte recovered
 #   P2 = I2 XOR C1(real)                   # real plaintext byte = intermediate XOR the REAL previous block
+#
+# WIN-CONDITION: for captcha / coupon / registration flows, DECRYPTION ALONE WINS — just re-submit the
+# recovered plaintext through the normal flow (same session/csrf). CBC-R forge is only needed when you must
+# make the server accept a value you cannot otherwise supply; don't over-engineer a forge when a read suffices.
+# ENCODING ROUND-TRIP: detect the ciphertext transport (hex vs std-b64 vs urlsafe-b64 vs percent-encoded
+# cookie) and RE-ENCODE identically on every probe (+,/,= are significant; cookies often need URL-unquoting).
 #
 # Forge (CBC-R): to make the server decrypt a CHOSEN plaintext, pick target block P*, set the preceding
 # block C* = I XOR P* (I = intermediate state of the block after it, recovered by the oracle). Chain
