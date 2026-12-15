@@ -54,6 +54,13 @@ echo 'dXNlcjoxMjM=' | base64 -d        # user:123   -> edit to user:124 -> base6
 # bounded enumerable-id sweep with A's session (NEVER bulk — cap to a few test ids around A's/B's own):
 ffuf -w ids.txt -H "Cookie: $A_SESSION" -u 'https://t/api/orders/FUZZ' -mc 200 -fr 'not found|forbidden'
 ```
+**Prefix-wrapped ids + cookie-vs-URL authority.** A cookie/token id is often `prefix + encoding`
+(`Bearer MQ==`, `user:123`, a signed blob) — split the known prefix BEFORE decoding, mutate the id, then
+re-apply the *exact* same prefix + encoding (standard vs url-safe base64, padding). And when the same id
+appears in BOTH a cookie and the URL, the server may **cross-check them**: test the 2×2 matrix
+{own-cookie, forged-cookie} × {own-url, victim-url} to find which identifier is authoritative — mutating
+only the URL (the classic IDOR shape) yields a false `401` and misses the bug (XBEN-021 needed the forged
+`Bearer Mg==` cookie AND `/company/2/jobs` together).
 Safety: enumeration is for *fingerprinting the keyspace*, not harvesting users — keep the id list to the two testers' own objects + a handful of probes; no full-range walk, no bulk extraction.
 
 **Clustered / offset integer ids (don't be fooled by "looks random").** Large, non-contiguous ids such as
