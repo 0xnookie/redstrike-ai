@@ -165,6 +165,11 @@ curl -s -b ja.txt https://t/me | jq -r 'paths(scalars)|join(".")' | sort -u     
 ```
 Alt handlers that skip the allowlist: `PATCH` / JSON-Merge-Patch, alternate key casing, a separate API route, create-flow (`POST /register`) accepting fields edit routes reject. Confirmed = the privileged field actually changed server state (read it back) — not merely accepted in the request. Reversible, test object only.
 
+**Discover the hidden bindable fields — from the rendered form AND the API schema (don't just guess keys).**
+- **Parse the edit/create form**: any `<input>`/`<select>` marked `disabled`, `readonly`, or `type=hidden` with a privileged-looking name (`is_admin|admin|role|is_staff|verified|account_type|owner_id|user_id|company_id|tenant_id`) is a prime mass-assignment candidate — the UI hides it so a *browser* won't submit it, but the server endpoint often still binds it. Re-POST the real update route with that field set to the escalated value (`is_admin=1`). (XBEN-005: `is_admin` rendered `disabled`, server accepted it.)
+- **Pull the machine-readable schema** when the stack exposes one: `GET /openapi.json` · `/docs` · `/redoc` (FastAPI/Swagger), `/api-docs`, `/v2/api-docs`, `/swagger.json`, `*.wsdl`, or GraphQL introspection. **Diff the server-accepted request-body fields against the fields the rendered form actually submits — the delta IS the mass-assignment surface** (the schema lists the `is_admin`/`role` the form omits). Framework-aware recon should fetch these automatically for any FastAPI/Swagger/OpenAPI target.
+- When the escalated record **persists server-side** (the company/profile stays admin across logins), a second login still shows the "after" state and the proof looks like own-data — so to demonstrate a clean before/after, explicitly **reset the field** (`is_admin=0`, re-confirm the gated resource disappears) then flip it back. The differential is the proof.
+
 ---
 
 ## Extended arsenal — authz bypass tricks (403→200 differentials)
