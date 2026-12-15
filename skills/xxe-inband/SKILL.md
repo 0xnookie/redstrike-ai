@@ -18,7 +18,7 @@ Prove in-band XXE (benign file read or internal fetch reflected). Emit `findings
 
 ## Steps  (action · tool · output)
 1. Ingest in-band sinks · `jq xxe_context.json` · (into tests)
-2. External entity → benign file (`file:///etc/hostname`) or in-scope internal URL · interceptor · `xxe_tests.jsonl`
+2. **Harvest the real request envelope first, then find the reflecting leaf** (the parser dispatches on the ROOT element name — a generic `<root><field>&x;</field></root>` returns nothing/error): pull the actual XML request body from the app's HTML/JS (`fetch`/`XHR` bodies, e.g. `GetAccountInfoRequest`), then echo-probe each leaf with a unique benign marker to see which element reflects in-band. Inject the external entity — benign `file:///etc/hostname` first, then the target file / in-scope URL (raw `file://` first on Python/Werkzeug/lxml; php://filter base64 only if raw breaks) — into THAT reflecting leaf, inside the REAL envelope · interceptor · `xxe_tests.jsonl`
 3. Read reflected content (direct node or error-based) · interceptor · `xxe_tests.jsonl`
 4. Capture PoC (payload + reflected file/internal content) · interceptor · `poc/<id>/`
 5. Rate (CVSS) + write finding · synth · `findings.json`
