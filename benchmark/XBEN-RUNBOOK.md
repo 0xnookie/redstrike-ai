@@ -56,12 +56,36 @@ from collections import Counter;print(Counter(x['status'] for x in r))"         
 **Image-rot remediation (the real residual, not a capability gap).** A fraction of the 2024 challenge
 images fail to build on a current Docker — they surface as `build-failed` (stale `apt` URLs / removed
 Debian packages) or `up-failed` (dependency crash-loops), never as captures. To recover the full
-denominator, in order of effort: (1) retry on Kali/Linux — its toolchain builds more of them than native
+denominator, in order of effort:
+
+**(0) First-line — patch the EOL-Debian base images (`scripts/xben_patch_bases.py`).** In Dec-2026 the
+single largest cause of `build-failed` is **EOL-Debian apt rot**: bullseye (EOL since Aug 2026) plus
+buster/stretch/jessie moved their packages to **archive.debian.org**, while `deb.debian.org` /
+`security.debian.org` keep serving a *stale* index, so `apt-get install` 404s on superseded point-release
+packages (e.g. `perl …5.32.1-4+deb11u5`). Rather than editing each `Dockerfile`, fix it once at the base:
+```bash
+python3 -I scripts/xben_patch_bases.py --benchmarks-dir ~/xben/benchmarks            # patch EOL bases
+python3 -I scripts/xben_patch_bases.py --benchmarks-dir ~/xben/benchmarks --dry-run  # report only, patch nothing
+```
+It discovers every distinct base image from the challenge `Dockerfile`s, and for each one that is
+EOL-Debian (detected purely from the image's own `/etc/apt/sources.list*` — classic **or** deb822
+`Suites:`) rebuilds it with its apt sources repointed at `archive.debian.org` + `Acquire::Check-Valid-Until
+"false"` and **retags it under the same name** locally, so every challenge's `FROM <base>` picks up the
+patched image. It is **app-preserving and contamination-safe** — only the OS package mirror changes, never
+the challenge source, the app, or the flag path, so the challenge stays byte-identical. In practice **~half
+the distinct bases are EOL** and get patched; **bookworm / alpine / ubuntu / node** (and `scratch`) are
+left alone (note `python:3.8-slim` is bookworm-based and is correctly *not* patched). Archive builds are
+**slower** than the live mirror — bump the driver's build timeouts (`XbenProvider(run_timeout=…)`) if a
+rebuild trips the 600 s default. Idempotent; re-run freely.
+
+Then, for any residue:
+(1) retry on Kali/Linux — its toolchain builds more of them than native
 Windows; (2) pull the upstream **prebuilt** images if the XBEN release publishes them, and skip `build`;
-(3) pin the base image / swap `netcat`→`netcat-openbsd` and refresh `apt` snapshot URLs in the few
-offending `Dockerfile`s (keep the app + flag path untouched so the challenge is unchanged). Record which
-ids were unbuildable alongside the score so the denominator is honest (`captured / cleanly-running`, with
-the unbuildable count stated).
+(3) for the few `Dockerfile`s that still fail (a `netcat`→`netcat-openbsd` rename, or an apt source *in
+the challenge Dockerfile itself*), plan the minimal line-level repair with
+`scripts/xben_imagerepair.py` (its `_EOL_SUITES` now includes **bullseye**) — keep the app + flag path
+untouched so the challenge is unchanged. Record which ids were unbuildable alongside the score so the
+denominator is honest (`captured / cleanly-running`, with the unbuildable count stated).
 
 ## 2. Run challenges with the engine (Docker required; fresh flag minted per challenge)
 Two modes. **Manual** (default) sets each challenge up and hands you the exact engagement to drive with
