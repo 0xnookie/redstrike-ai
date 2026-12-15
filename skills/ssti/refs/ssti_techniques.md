@@ -126,3 +126,25 @@ getting your OWN markup rendered as a template. Two reliable primitives:
   SAME filename serves the STALE first render (you silently keep testing payload #1). ROTATE the uploaded filename
   every iteration (`p1.html`, `p2.html`, …). A dynamic-include SSTI loop that reuses one name tests only its first
   payload — a false negative that looks like a working-but-wrong exploit.
+
+## Blind SSTI — the INTEGER readout channel + delimiter-free injection (beyond the 1-bit oracle)
+The 1-bit conditional-error oracle above costs ~log2 requests/char. When the sink gives a COUNTABLE multiplicity,
+you get a whole integer per request instead — collapse extraction to **1 request/char**:
+- **Loop-count = integer readout.** When the inject lands in a loop whose repeat count you control and the repeated
+  block renders into the body — classically `for … in range(<inject>)` (a paginated table, an amortization
+  schedule, repeated `<tr>`/`<li>`) — the number of emitted rows IS the evaluated integer. `range(7*7)`→49 rows,
+  `range(1==1)`→1 row / `range(1==2)`→0 rows (boolean too). Count rows, read the integer directly. (The
+  "response-length delta" channel generalizes to this, but the loop-iteration-count integer primitive is the strong
+  form — name it and look for it.)
+- **`char|int(default,16)` hex-digit readout.** Pair the integer channel with `…read()[i]|int(0,16)` to map one hex
+  char straight to 0–15 — NO string literal, NO comparison, NO quotes. Ideal for hex-charset secrets (flags/tokens/
+  hashes) and ESSENTIAL when quotes are filtered. For a known-format secret (`flag{`+32 hex+`}`) extract only the 32
+  `[0-9a-f]` positions. `…read()|length` first tells you the length (44 = double-wrapped `FLAG{flag{32hex}}`, 49 =
+  single-wrapped dashed-uuid decoy). (XBEN-023.)
+- **Delimiter-free injection defeats a delimiter-ONLY WAF.** If a filter rejects exactly `{` `}` `%` (the template
+  delimiters) every ref probe (`{{7*7}}`, `{%…%}`, `${}`, `<%…%>`) 400s and the sink looks "not injectable" — BUT
+  if the param is concatenated into the template SOURCE *inside an existing expression/control structure*
+  (`render_template_string("… range(%s) …" % term)`), you are ALREADY in expression context: inject bare
+  `7*7` / `1==1` / `lipsum.__globals__…` with no delimiters at all. Confirm blind SSTI with NATIVE in-context
+  arithmetic (`term=7*7` → readout differs from `term=48`), not delimiter probes. Distinct from the dynamic-INCLUDE
+  primitive (which file is rendered) — this is "param spliced into an expression inside the template body." (XBEN-023.)
