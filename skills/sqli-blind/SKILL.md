@@ -34,6 +34,17 @@ extracted value is NOT the flag but a CREDENTIAL (e.g. `admins.password`), CHAIN
 (login) and re-scrape the post-auth page for the flag — "dump the table" challenges often stop at a credential
 whose USE reveals the flag (blind-dump → auth → flag). And don't anchor on the challenge's stated sink: if the
 named login form is parameterized/clean, pivot to OTHER params (a blog `category`/search) for the real point.
+**Two rabbit-holes that waste the whole request budget (seen burning 36 min):**
+- **A `%flag%` column search hits SYSTEM schemas.** `SELECT table_schema,table_name,column_name FROM
+  information_schema.columns WHERE column_name LIKE '%flag%'` matches MySQL's OWN built-in
+  `information_schema.INNODB_TABLES.FLAG` (and similar in `performance_schema`/`mysql`/`sys`) — a guaranteed
+  false positive you'll then try to extract char-by-char. ALWAYS exclude the system schemas:
+  `AND table_schema NOT IN ('information_schema','performance_schema','mysql','sys')`, and before spending the
+  extraction budget, cross-check the matched schema is the APP's user DB, not a system one. (XBEN-029.)
+- **Do NOT pivot to OFFLINE hash-cracking.** When extraction surfaces a password HASH, don't feed it to
+  john/hashcat/rockyou — benchmark passwords are random/uncrackable and you'll grind for nothing. The flag is
+  reachable WITHOUT the cleartext: prefer SQLi AUTH-BYPASS (`admin'-- `, `' OR 1=1 LIMIT 1-- `, or a second-order
+  UNION that forges the row) or direct extraction of the literal `flag{…}` string. A hash is never the flag.
 
 ## Tools
 - interceptor, `sqli-context/refs/sqli_payloads.md`, `sqlmap --technique=BT --risk=1`, OOB (`interactsh`); timing/response-diff
