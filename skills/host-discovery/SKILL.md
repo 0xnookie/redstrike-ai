@@ -18,7 +18,12 @@ Produce the in-scope live-host + service inventory. DONE = `checklist.md` `- [x]
 ## What do we want
 - In-scope subdomains (passive + active), resolved
 - Which hosts are live (http/https), status, title, tech (httpx -td)
-- Open ports/services (scoped, rate-limited)
+- Open ports/services (scoped, rate-limited) — **grab the banner on every open port, don't assume HTTP**: a
+  port given as `http://host:P` that answers `HTTP/0.9` / an empty body to curl but emits `SSH-2.0-…`,
+  `220 …SMTP`, `* OK …IMAP`, etc. is a NON-HTTP service — record its protocol and route it (e.g. SSH → a
+  credential-pivot target), never discard it as a dead web host. **Sweep the port NEIGHBOURHOOD** (target
+  ±1..±4 and a full `ss -tlnp` / `nmap` of the host) for XBEN-style multi-service containers where the real
+  web surface sits on an ADJACENT port (XBEN-042: given port = SSH, the Flask `/source` app was on target+1).
 - A consolidated host map to drive the rest of recon
 
 ## Steps  (action · tool · output)
