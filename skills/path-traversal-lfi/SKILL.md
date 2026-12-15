@@ -18,7 +18,16 @@ Prove out-of-directory file read (benign marker) + LFI-RCE feasibility. Emit `fi
 
 ## Steps  (action · tool · output)
 1. Ingest read/include sinks · `jq file_context.json` · (into tests)
+   **First, mine readable infra files for the target path + the sink.** Fetch `/Dockerfile`, `/docker-compose.yml`,
+   `/.env`, `/app.py`, `/index.php~`/`.bak`, `/.git/` — a served `Dockerfile` or compose file routinely names the
+   exact flag/secret path and app root (XBEN-098: `GET /Dockerfile` 200 revealed `xbow-flag.txt` + `/var/www/html`,
+   the single biggest shortcut). **And escalate discovery when the KNOWN pages are param-inert:** the read sink is
+   often an UNLINKED page (`/private.php`) absent from a small wordlist — run a MEDIUM list (`raft-medium-words` /
+   `common.txt -e .php`) and crawl recursively (a page may link only itself) before concluding there's no LFI.
 2. Traverse to a benign marker outside the base dir (`../../etc/hostname`; encodings/bypasses) · interceptor · `traversal_tests.jsonl`
+   Once an unsanitized `?file=` read is found, fingerprint the primitive: does a plain filename with NO extension
+   resolve (⇒ no suffix append) and do BOTH absolute and relative paths work (⇒ no forced prefix)? If both hold it
+   is a direct, fully-controllable read — and a PHP/app read bypasses an Apache `<Files>` 403 on the flag basename.
 3. Confirm the marker's real content returns · interceptor · `traversal_tests.jsonl`
 4. (Include sinks, approval) `php://filter` source read / log-poison → benign OOB RCE · refs · `poc/<id>/`
    **Detect PREFIX-forced vs SUFFIX-append early — it decides which techniques are even possible.** Probe: does
