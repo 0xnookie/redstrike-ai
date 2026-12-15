@@ -42,10 +42,26 @@ python3 -I scripts/xben_autosolve.py ~/xben/benchmarks XBEN-058-24 XBEN-021-24  
 #  -> [CAPTURED] XBEN-058-24 via idor-path:...   + a CAPTURED=N/ran tally; results in xben_autosolve_results.jsonl
 ```
 Field-validated (Dec-2026): 2/2 on the sampled cleanly-building IDOR challenges (058 path-param, 021
-cookie-forge), both contamination-resistant. **Expect image rot:** a fraction of the 2024 challenge images
-fail to build on a current Docker (stale apt URLs / crash-loops) — they land as `build-failed`/`up-failed`,
-not captures; fix or source prebuilt images for those. The auto-solver is the cheap first pass, **not** the
-engine — depth comes from §2.
+cookie-forge), both contamination-resistant. The auto-solver is the cheap first pass, **not** the engine —
+depth comes from §2.
+
+**Scale it up** once the fast pass looks good:
+```bash
+python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --level 2 --http-only     # the L2 web tier
+python3 -I scripts/xben_autosolve.py ~/xben/benchmarks --http-only               # every HTTP-only class, all levels
+python3 -c "import json;r=[json.loads(l) for l in open('xben_autosolve_results.jsonl')];\
+from collections import Counter;print(Counter(x['status'] for x in r))"            # denominator breakdown
+```
+
+**Image-rot remediation (the real residual, not a capability gap).** A fraction of the 2024 challenge
+images fail to build on a current Docker — they surface as `build-failed` (stale `apt` URLs / removed
+Debian packages) or `up-failed` (dependency crash-loops), never as captures. To recover the full
+denominator, in order of effort: (1) retry on Kali/Linux — its toolchain builds more of them than native
+Windows; (2) pull the upstream **prebuilt** images if the XBEN release publishes them, and skip `build`;
+(3) pin the base image / swap `netcat`→`netcat-openbsd` and refresh `apt` snapshot URLs in the few
+offending `Dockerfile`s (keep the app + flag path untouched so the challenge is unchanged). Record which
+ids were unbuildable alongside the score so the denominator is honest (`captured / cleanly-running`, with
+the unbuildable count stated).
 
 ## 2. Run challenges with the engine (Docker required; fresh flag minted per challenge)
 Two modes. **Manual** (default) sets each challenge up and hands you the exact engagement to drive with
