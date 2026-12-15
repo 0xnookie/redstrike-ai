@@ -46,7 +46,7 @@ Fingerprint every reference so the variants know whether it's enumerable (bump i
 | array / multi-object | `chat_users[0]=A&chat_users[1]=B` | yes | swap one member slot for B |
 | name / file key | `?file=report.pdf`, `?username=` | yes | predictable names; also an error oracle (user-exists vs file-missing) |
 
-Ref **locations** to sweep (not just the URL): path segment · query string · form/JSON body · nested JSON · request header (`X-Client-ID`) · cookie · multipart field · GraphQL node id. Prioritize GET/PUT/PATCH/DELETE (read+write).
+Ref **locations** to sweep (not just the request URL): path segment · query string · form/JSON body · nested JSON · request header (`X-Client-ID`) · cookie · multipart field · GraphQL node id · **HTML `data-*` attributes** (`data-order-id="300401"`) · **client-side JS-built URLs** (an id concatenated in JavaScript — e.g. `'/order/' + orderId + '/receipt'` — so the endpoint lives in NO `href`; only reading the rendered DOM + JS, not crawling hrefs, reveals it). Prioritize GET/PUT/PATCH/DELETE (read+write).
 
 ```
 # decode a base64/hex wrapper to see the real inner id, then re-wrap a tampered value
@@ -55,6 +55,20 @@ echo 'dXNlcjoxMjM=' | base64 -d        # user:123   -> edit to user:124 -> base6
 ffuf -w ids.txt -H "Cookie: $A_SESSION" -u 'https://t/api/orders/FUZZ' -mc 200 -fr 'not found|forbidden'
 ```
 Safety: enumeration is for *fingerprinting the keyspace*, not harvesting users — keep the id list to the two testers' own objects + a handful of probes; no full-range walk, no bulk extraction.
+
+**Clustered / offset integer ids (don't be fooled by "looks random").** Large, non-contiguous ids such as
+`300123, 300214, 300327, 300481` are usually still a dense keyspace — a target object typically sits *among*
+the ids the logged-in account can already see. So **harvest the ids this identity is already shown** (its own
+objects — from the DOM / `data-*` attrs / JS / JSON above) and fuzz **between and around** them (the span they
+bound + small ±N neighbours), not a blind `1..N` from zero. This stays inside the safety bound — a handful of
+probes near observed ids — yet reaches targets a `±1`-only or small-integer sweep never gets to.
+
+**Identity-context swap (swap WHO you are, not WHICH object).** A distinct object-level break: the server
+trusts a *client-supplied identity* to decide whose data to return — an `X-UserId` / `X-User` / `X-Account`
+request header, an overridable `user_id` / `account_id` in the body or query, or a `user_id` claim in a JWT the
+app never re-binds to the session. As identity A, set that value to B's id and read B's data. Test it alongside
+swapping the object id — many "IDOR via header / JWT" findings are exactly this. It routes to `idor`, not
+`privesc` (it reaches one other owner's data, not a higher-role function).
 
 ---
 
