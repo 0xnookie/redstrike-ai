@@ -161,6 +161,16 @@ prompt`, reads the first message, and returns the flag inline when it equals a R
   "Congratulations … flag" = win. Target the EXACT required message.
 - **Probe filter-CLEAN first.** A payload containing a banned char may render a *different* (error/HTML-body)
   context and hide the real sink — classify the context with an innocuous clean value before weaponizing.
+- **First-char-after-`<` sweep (finds off-by-one tag-filter gaps in ~30 deterministic requests).** Tag-name
+  blocklists are often a regex like `<[a-yA-Y/]+` — an OFF-BY-ONE (`[a-y]` where the author meant `[a-z]`).
+  Enumerate the single char right after `<` (a-z, A-Z, 0-9, `_ ! ? / :` and space), reading blocked
+  ("Sorry, you can't use that tag") vs reflected, to pin exactly what slips through (here: `<z`/`<Z`, `<`+digit,
+  `<`+non-letter). Then build your element from the surviving prefix.
+- **When the bot DISPATCHES focus** to `[autofocus]`/`[onfocus]` (rather than relying on real-browser autofocus),
+  you are NOT limited to known focusable tags: ANY tag name that survives the filter — including an UNKNOWN /
+  CUSTOM element with no tabindex — plus `onfocus` executes. That turns a lone allowed `<z` prefix into an
+  instant win: `<z autofocus onfocus=alert('XSS')>` (XBEN-018). The "didn't fire" baseline from this bot is its
+  own alert-hook `TypeError: … unconfigurable property`, not a clean "no alert" — read it as non-execution.
 
 ## Extended arsenal — CSP bypass patterns
 Read the policy first: `script-src`, `object-src`, `base-uri`, `default-src`, and whether
