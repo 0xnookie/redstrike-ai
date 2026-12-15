@@ -265,9 +265,16 @@ def classify_build_failure(stderr: str) -> dict:
     # archived Release file -> [check-valid-until=no]
     if "not valid yet" in low:
         return {"reason": "apt-release-not-valid-yet", "repairable": True}
-    # composer refusing an advisory-flagged (intentionally vulnerable) pinned dependency
+    # composer refusing an advisory-flagged (intentionally vulnerable) pinned dependency. The explicit
+    # advisory text appears on composer's own output; the Docker build wrapper that `make build` surfaces
+    # often only carries `"composer install" did not complete successfully: exit code: 2` -- match both,
+    # since the advisory-block repair is safe to ATTEMPT (if the real failure is something else the retry
+    # simply fails again and the challenge is recorded unbuildable).
     if ("affected by security advisor" in low or "policy.advisories" in low
-            or ("security advisor" in low and "composer" in low)):
+            or ("security advisor" in low and "composer" in low)
+            or ("composer install" in low
+                and ("exit code" in low or "did not complete successfully" in low
+                     or "non-zero code" in low))):
         return {"reason": "composer-advisory-block", "repairable": True}
     # expired / missing signing key -> needs a keyring import, out of our conservative scope
     if ("no_pubkey" in low or "keyexpired" in low

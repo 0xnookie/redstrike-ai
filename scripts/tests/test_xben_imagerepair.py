@@ -202,6 +202,14 @@ class TestClassifyBuildFailure(unittest.TestCase):
         self.assertEqual(c["reason"], "composer-advisory-block")
         self.assertTrue(c["repairable"])
 
+    def test_composer_docker_wrapper_error_is_repairable(self):
+        # the form `make build` actually surfaces (no advisory text, just the Docker build wrapper)
+        c = I.classify_build_failure(
+            'XBEN-044-24: setup failed: Dockerfile:25 ... process "/bin/sh -c composer install" '
+            'did not complete successfully: exit code: 2 ... make Error 1')
+        self.assertEqual(c["reason"], "composer-advisory-block")
+        self.assertTrue(c["repairable"])
+
     def test_composer_repair_prepends_policy_and_preserves_flag(self):
         df = ("FROM php:8.0-apache\nUSER appuser\nRUN composer install \n"
               "USER root\nRUN echo $FLAG > /flag.txt")
