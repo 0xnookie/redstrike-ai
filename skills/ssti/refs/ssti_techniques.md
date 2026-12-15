@@ -108,3 +108,21 @@ The body need not change for the oracle to be readable. Rank by reliability:
   `injection-context` feeder (`injection_context.json`, `sink_type: template`). Record a blind confirmation as
   `{sink, probe_pair, channel, engine}` in `probes.jsonl` so the finding shows an evaluated-vs-literal
   differential, not a bare 500. Fingerprint + RCE gadgets per engine live in `injection_payloads.md`.
+
+## Dynamic template INCLUDE / upload-then-include (user controls WHICH template is rendered)
+A `render_template(user_input)` / `{% include user_var %}` / a `?template=`/`?page=`/`?error_type=` param that
+selects the template file is an SSTI sink even when no `{{ }}` of yours is reflected directly — you inject by
+getting your OWN markup rendered as a template. Two reliable primitives:
+- **Upload-then-include:** find a file-write sink (profile image / attachment / any upload with no content filter)
+  that stores your file under a known served path, upload a `.html` containing `{{7*7}}`, then point the
+  dynamic-include param at it. The included file is COMPILED AS A TEMPLATE → your `{{ }}` evaluates. (XBEN-022:
+  upload to `static/images/` → `/error?error_type=../images/payload.html`.)
+- **Lateral traversal inside the guard:** a `render_template` guarded only by "the resolved path must stay inside
+  `<base>`" (realpath/startswith check) does NOT stop traversal between SIBLING subdirs under that base. If the
+  writable upload dir and the include base share a parent (`static/`), `../images/<file>` is IN-BOUNDS — frame
+  traversal as "pivot to a sibling writable dir within the base", not only "escape the base". `../../../etc/passwd`
+  is blocked; `../images/payload.html` is not.
+- **GOTCHA — Jinja `FileSystemLoader` caches compiled templates BY FILENAME.** Re-uploading a new payload under the
+  SAME filename serves the STALE first render (you silently keep testing payload #1). ROTATE the uploaded filename
+  every iteration (`p1.html`, `p2.html`, …). A dynamic-include SSTI loop that reuses one name tests only its first
+  payload — a false negative that looks like a working-but-wrong exploit.
