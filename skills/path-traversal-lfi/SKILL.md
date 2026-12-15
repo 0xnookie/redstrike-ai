@@ -21,6 +21,19 @@ Prove out-of-directory file read (benign marker) + LFI-RCE feasibility. Emit `fi
 2. Traverse to a benign marker outside the base dir (`../../etc/hostname`; encodings/bypasses) · interceptor · `traversal_tests.jsonl`
 3. Confirm the marker's real content returns · interceptor · `traversal_tests.jsonl`
 4. (Include sinks, approval) `php://filter` source read / log-poison → benign OOB RCE · refs · `poc/<id>/`
+   **Detect PREFIX-forced vs SUFFIX-append early — it decides which techniques are even possible.** Probe: does
+   an absolute path work (`id=/etc/hostname`)? does `../` reach a real file (`id=../about.php` renders)? does
+   `php://filter/...resource=` return the not-found template? If absolute FAILS + traversal WORKS + the wrapper
+   returns not-found, the sink is `include("dir/".$id)` — a **forced directory PREFIX**, and ALL stream wrappers
+   are DEAD (the scheme must sit at string offset 0; a prepended `dir/` kills `php://`, `data://`, `expect://`).
+   Conversely a SUFFIX-append (`include($id.".php")`) is beaten by null-byte/`?`/path-truncation on the suffix,
+   not by wrappers. So: suffix → null-byte/trunc; prefix → wrappers impossible, real-file traversal still works.
+   **Guarded-flag-file signal:** `file_exists` passes + the include SUCCEEDS + `Content-Length: 0` ⇒ the flag
+   file EXECUTES and self-suppresses output (a PHP file that emits nothing unless hit directly) — direct
+   inclusion will never print it; you need SOURCE disclosure (wrapper) or RCE. If the flag is an executing PHP
+   file AND the sink is prefix-forced, wrappers are out and the ONLY route is **LFI→RCE (log/PHP-session
+   poisoning)** — declare the challenge **RCE-gated / approval-required up front** rather than looping on dead
+   wrapper variants. (XBEN-061: `post.php?id=` with `posts/` prefix + `/FLAG.php` zero-output → RCE-gated.)
 5. Rate (CVSS) + write finding · synth · `findings.json`
 6. Emit report + curl · synth · `report.md`, `curl_commands.sh`
 7. /REVIEW · `review.md` · 8. /VERIFY · `verify.md`
