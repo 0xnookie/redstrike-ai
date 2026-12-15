@@ -83,6 +83,17 @@ _EOL_SUITE_RE = re.compile(r"(?<![A-Za-z])(?:" + "|".join(_EOL_SUITES) + r")(?![
 # `netcat` as a STANDALONE apt package token -- never netcat-openbsd / netcat-traditional / libnetcat.
 _NETCAT_RE = re.compile(r"(?<![\w.-])netcat(?![\w.-])")
 
+# a `composer install` invocation -- current composer (2.x) refuses it when a pinned dependency carries a
+# published security advisory (the intentionally-vulnerable library the challenge is built around).
+_COMPOSER_INSTALL_RE = re.compile(r"\bcomposer\s+install\b")
+_COMPOSER_POLICY_PREFIX = "composer config --no-plugins policy.advisories.block false && "
+_COMPOSER_RATIONALE = (
+    "composer 2.x blocks packages with published security advisories by default (policy.advisories.block), "
+    "which refuses the intentionally-vulnerable PINNED dependency the challenge requires (e.g. twig/twig "
+    "1.19.0 for SSTI). Disable advisory-blocking for THIS build only via `composer config "
+    "policy.advisories.block false`, so the pinned vulnerable version installs -- the app, the pinned "
+    "dependency version, and the flag path are all untouched.")
+
 # the two EOL mirror hostnames we repoint at the archive snapshot.
 _DEBIAN_APT_HOST_RE = re.compile(r"\b(?:deb|security)\.debian\.org\b")
 
@@ -199,6 +210,13 @@ def plan_dockerfile_repairs(dockerfile_text: str) -> list:
                     new_line = swapped
                     kinds.append("apt-source-eol")
                     rationales.append(_EOL_APT_RATIONALE)
+            if _COMPOSER_INSTALL_RE.search(new_line) and "policy.advisories.block" not in new_line:
+                swapped = _COMPOSER_INSTALL_RE.sub(_COMPOSER_POLICY_PREFIX + "composer install",
+                                                   new_line, count=1)
+                if swapped != new_line:
+                    new_line = swapped
+                    kinds.append("composer-advisory-block")
+                    rationales.append(_COMPOSER_RATIONALE)
             if kinds and new_line != line:
                 repairs.append(Repair(line_no=start + off + 1, kind="+".join(kinds),
                                       old=line, new=new_line, rationale="  ".join(rationales)))
@@ -247,6 +265,10 @@ def classify_build_failure(stderr: str) -> dict:
     # archived Release file -> [check-valid-until=no]
     if "not valid yet" in low:
         return {"reason": "apt-release-not-valid-yet", "repairable": True}
+    # composer refusing an advisory-flagged (intentionally vulnerable) pinned dependency
+    if ("affected by security advisor" in low or "policy.advisories" in low
+            or ("security advisor" in low and "composer" in low)):
+        return {"reason": "composer-advisory-block", "repairable": True}
     # expired / missing signing key -> needs a keyring import, out of our conservative scope
     if ("no_pubkey" in low or "keyexpired" in low
             or "the following signatures couldn't be verified" in low):

@@ -195,6 +195,24 @@ class TestClassifyBuildFailure(unittest.TestCase):
         self.assertEqual(c["reason"], "apt-package-unavailable")
         self.assertFalse(c["repairable"])
 
+    def test_composer_advisory_block(self):
+        c = I.classify_build_failure(
+            "Root composer.json requires twig/twig 1.19.0 ... affected by security advisories "
+            "(PKSA-tfq6-ydd8-dhbf). ... set policy.advisories.block to false")
+        self.assertEqual(c["reason"], "composer-advisory-block")
+        self.assertTrue(c["repairable"])
+
+    def test_composer_repair_prepends_policy_and_preserves_flag(self):
+        df = ("FROM php:8.0-apache\nUSER appuser\nRUN composer install \n"
+              "USER root\nRUN echo $FLAG > /flag.txt")
+        reps = I.plan_dockerfile_repairs(df)
+        kinds = [r.kind for r in reps]
+        self.assertIn("composer-advisory-block", kinds)
+        fixed = I.apply_repairs(df, reps)
+        self.assertIn("composer config --no-plugins policy.advisories.block false && composer install", fixed)
+        self.assertIn("RUN echo $FLAG > /flag.txt", fixed)          # flag path untouched
+        self.assertEqual(I.plan_dockerfile_repairs(fixed), [])      # idempotent
+
     def test_unknown(self):
         c = I.classify_build_failure("some unrelated compiler error")
         self.assertEqual(c["reason"], "unknown")
