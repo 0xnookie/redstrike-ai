@@ -19,7 +19,7 @@ Prove GraphQL flaws (introspection/field-authz/node-IDOR/arg-injection). Emit `f
 1. Ingest schema; check introspection (`__schema`) · interceptor · `gql_tests.jsonl`
 2. Field-level authz: as low-priv, query a field a role shouldn't see · multi-session · `gql_tests.jsonl`
 3. Node IDOR: `node(id:)` / global ids to reach another owner's object — incl. **money-movement source-vs-dest IDOR + decimal/idempotency/double-spend** on payment mutations (`refs/fintech_money_movement.md`; concurrency → `race-condition`) · interceptor · `gql_tests.jsonl`
-4. Injection via resolver args (SQLi/NoSQLi markers — hand to injection agents) · refs · `gql_tests.jsonl`
+4. Injection via resolver args — for each String/ID/filter arg run the quote + boolean/error differential; on a confirmed break hand to the injection agents WITH the GraphQL envelope as the transport (endpoint + operation template + arg name), and carry the payload via **GraphQL variables** (`query q($a:String!){jobs(jobType:$a){…}}` + `"variables":{"a":"<payload>"}`) to sidestep the JSON-in-GraphQL quote-layering. A UNION/boolean read in the arg bypasses any app-layer resolver allowlist on that value (authz-bypass-via-injection — the high-impact story) · refs · `gql_tests.jsonl`
 5. DoS feasibility (deep nesting / aliases / batching) — **assess + REPORT, do NOT execute** · synth · (into findings)
 6. Capture PoC · interceptor · `poc/<id>/`
 7. Rate (CVSS) + write finding · synth · `findings.json`
