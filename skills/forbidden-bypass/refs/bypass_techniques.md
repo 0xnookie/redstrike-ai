@@ -80,6 +80,15 @@ PUT /FUZZ       DELETE /FUZZ    PATCH /FUZZ
 TRACE /FUZZ     CONNECT /FUZZ
 <RANDOMVERB> /FUZZ      (many stacks fall through to GET)
 ```
+**Apache `<Limit GET POST>` scoping** — when `Require valid-user` sits inside `<Limit GET POST>`, ONLY those verbs
+(HEAD folds into GET) are auth-gated; OPTIONS/PUT/DELETE/PATCH/arbitrary verbs skip the Basic-auth challenge while
+mod_php/CGI still executes the script → the protected page renders unauthenticated. (XBEN-054: `OPTIONS /index.php`
+→ 200 + flag; `GET`/`HEAD` → 401.)
+**DirectoryIndex masking (false-negative trap):** if EVERY verb denies on a DIRECTORY/index URL (`/`), don't
+conclude verb-tamper is dead — requesting `/` triggers Apache's DirectoryIndex resolution, whose internal GET-style
+subrequest RE-APPLIES the `<Limit GET POST>` ACL to the whole request. Re-test the CONCRETE DirectoryIndex target
+FILE directly (`/index.php`), where the bypass is actually live. Always re-probe the concrete resource before
+giving up on an index/directory URL.
 
 Method-override headers (app routes on the override, proxy ACL sees the real verb):
 ```
