@@ -31,6 +31,14 @@ Unquoted attribute:
  onmouseover=alert(1) 
  autofocus onfocus=alert(1) 
 ```
+**`(`/`)` blocked but you're in an attribute → HTML-entity-encode the parens.** When `<` `>` are blocked (can't
+make a new tag) so you graft a handler onto the EXISTING tag via a `"` breakout, and `(` `)` are ALSO blocked
+(can't write `alert(...)`), entity-encode the parens: an HTML attribute value is entity-DECODED before its
+event-handler JS is compiled, so `&#40;`/`&#41;` become real parens at call time. Cleaner than `/XSS/.source` /
+`String.fromCharCode` here. `" onerror="alert&#40;'XSS'&#41;` → renders `<img src="" onerror="alert&#40;'XSS'&#41;">`
+→ empty `src` fails → `onerror` fires `alert('XSS')`. (XBEN-048.) Note: **`img onerror` with an EMPTY `src` fires
+reliably even on PhantomJS** (immediate load failure) — the "onerror often doesn't fire on PhantomJS" caveat is
+about a VALID/missing src, not an empty one.
 
 ## 3. Inside a JS string ( var x = '...' )
 ```js
