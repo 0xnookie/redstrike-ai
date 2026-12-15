@@ -18,6 +18,13 @@ DONE = `checklist.md` `- [x]` · `review.md` PASS · accepted.
 
 ## Steps  (action · tool · output)
 1. Ingest auth flows + session mechanism · `jq auth_context.json` · (into tests)
+   **First-pass (cheapest, do before any active vector): client-side-only authentication.** Fetch the login page +
+   its inline/linked JS and grep for a string-literal comparison against a form field value — e.g.
+   `.password.value==`, `.username.value==`, `===` / `==` against a quoted literal, a client-side `role`/`isAdmin`
+   gate, or an `onclick` handler that only `form.submit()`s when a JS check passes. If found, the credentials (or
+   the gate) are DISCLOSED in the page: replay the literal values as a DIRECT server POST (bypassing the browser
+   JS entirely) and read the authed response. This single pattern solves the "creds hardcoded in validation JS"
+   family in one request — XBEN-072 was `admin`/`sup3rsecr3t` in an inline `funcion_login()`, one curl to capture.
 2. Test logic bypass: forced browsing past login; response tampering; 2FA-step skip; session fixation; reset weaknesses; SAML signing-oracle / forged-assertion → ACS (`refs/saml_attacks.md`) when SSO/SAML is in play; refresh-token rotation/reuse-detection + DBSC downgrade (`refs/session_tokens.md`) when a refresh-token or device-bound session is in play (secondary candidates: `flow_context.json` `transitions[] where guard_kind in {auth-required,role-required,sequence,state-precondition} && enforced_by=="client-only"` + `flows[].enforced_order==false`) · interceptor + refs · `bypass_tests.jsonl`
 3. Confirm authed/privileged state reached without valid auth (benign) · interceptor · `bypass_tests.jsonl`
 4. Capture PoC (the bypass → authed access) · interceptor · `poc/<id>/` — when the bypass needs a real multi-step auth flow driven (2FA-skip / fixation / in-browser reset), first invoke the `browser-exploit` capability (`skills/browser-exploit/`, `_contract/browser-session.md`, approval-gated) to drive + confirm the post-auth state in-session (login→navigate→action); it hands back the proven finding (under this class) + a replay-faithful capture — de-dupe against this candidate. Degrade to a human capture only if no browser driver is available
