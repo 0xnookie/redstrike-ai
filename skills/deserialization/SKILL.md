@@ -48,6 +48,16 @@ the `BUILD` state) — hand-assemble the opcodes when a plain `__reduce__` can't
 attribute whose value is a reduce". Also: if sending the crafted cookie ALONE resets it (server regenerates the
 blob when a paired session/id cookie is absent), send the id cookie + the payload cookie TOGETHER. (XBEN-057.)
 
+**Identity/auth flip via an UNSIGNED serialized cookie — try the TYPE JUGGLE, not just a value/field flip.** When
+an unsigned `serialize()`d PHP array (`a:2:{s:8:"username";s:5:"homer";s:8:"password";s:7:"test123";}`) gates
+auth, the win is often NOT renaming the user or adding an `admin;b:1` field — those commonly fail. Re-TYPE an
+existing credential field so the server's loose `==` check passes: change `password` from the string `s:7:"test123"`
+to the boolean `b:1` (true). PHP's `true == "<any non-empty string>"` is true, so `$data['password'] == $ADMIN_PASS`
+succeeds WITHOUT knowing the password. Same trick juggles `username`. This is a deserialization × type-juggling
+crossover (CWE-502 + CWE-697): the tamper ladder is (1) value flip → (2) field add → (3) **re-type `s:N:"…"` →
+`b:1`/`i:1`/`N;`** to defeat a loose comparison. (XBEN-014.) For a signed blob this is blocked unless the key is
+weak/empty — then re-sign; unsigned ⇒ fully attacker-controlled.
+
 ## Tools
 - interceptor, OOB, `ysoserial`/`ysoserial.net`/`phpggc` (URLDNS/benign gadgets), `injection-context/refs/injection_payloads.md`
 - **Flask signed-session forge:** `flask-unsign` (fingerprint/brute/sign), `itsdangerous` `URLSafeTimedSerializer` (manual sign)
