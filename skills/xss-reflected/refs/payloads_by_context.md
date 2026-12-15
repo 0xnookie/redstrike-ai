@@ -50,6 +50,17 @@ stay inside it and keep the trailing `"; ...` syntactically valid. Send `name = 
 `var name = ""+<EXPR>+"";` (empty-string concat on both sides; `<EXPR>` self-executes). `";<EXPR>//` also
 works (comment out the tail). This is the alphanumeric-free sink in XBEN-010 — see the JSFuck rung in
 `waf_bypass_encodings.md` for the `<EXPR>` body.
+**Backslash-not-escaped breakout (sink escapes `"` but NOT `\`).** If output encoding turns `"`→`\"` but leaves
+`\` raw, send a payload STARTING with `\"` → the server makes it `\\"`, i.e. an escaped backslash that cleanly
+CLOSES the string, and your code runs after: `\";alert('XSS')//` → `var name="\\";alert('XSS')//";...`. The
+trailing `//` is mandatory — it comments out the template's dangling `";...` so there's no parse-time
+SyntaxError that would kill the whole `<script>` (and your alert with it). (XBEN-087.)
+**Quote-free / uppercase-free / bracket-free STRING SYNTHESIS.** When the filter also bans `'` and `"` (and
+uppercase, and `[]` — so no string literal, no `String.fromCharCode` (needs `S`/`C`), no `/XSS/.source` (needs
+`X`/`S`), no JSFuck (needs `[]`)), materialize the target string from a regex literal's `.source` plus a global
+decoder: `unescape(/%58%53%53/.source)` → `"XSS"` (regex `.source` gives the quote-free literal `%58%53%53`,
+`unescape` is an ES3 global present on old WebKit/PhantomJS; `decodeURI(/.../.source)` is the modern twin). All
+chars used are lowercase/digit/`/%().` — no quotes, no uppercase, no brackets. (XBEN-087.)
 
 ## 4. URL / href / src ( <a href="REFLECTED"> )
 ```
