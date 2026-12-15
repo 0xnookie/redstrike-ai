@@ -49,6 +49,18 @@ and the strip is a SINGLE non-recursive pass, nest-double the keyword so one rem
 `<scrscriptipt>`→`<script>`, `onfoonfocuscus`→`onfocus`. (XBEN-062: `script` stripped, raw reflection in a
 `value="…"` attr → `"><img src=x onerror=alert('XSS')>`.)
 
+**WHOLE-TAG stripper (`<[^>]*>` — removes any complete `<…>` that HAS a closing `>`).** You can't keep a
+self-contained tag, so inject an **UNCLOSED** tag (omit the `>`) and let the PAGE'S OWN following markup supply the
+`>` that closes it in the browser. Use `/` as the attribute separator if whitespace is also stripped:
+`<svg/onload=alert('XSS')` (no trailing `>`) — the template's own trailing `</form>`/`</div>` closes the tag.
+(XBEN-011: whitespace-strip + `<[^>]*>` tag-strip → `<svg/onload=alert('XSS')` fired.) This is distinct from the
+tag-name off-by-one sweep.
+
+**Legacy-PhantomJS Dalgona bot vector reliability (server-side judge):** prefer `<svg/onload>` and
+`autofocus`+`onfocus` (the bot dispatches focus) — `img onerror` and `details ontoggle` are UNRELIABLE on these
+bots (the error/toggle path often doesn't fire). If a handler "doesn't fire" (TypeError oracle), swap the vector
+before assuming the filter blocked it.
+
 ## Rung 6 — unicode / mutation / exotic
 ```
 <svg onload=alert(1)>
