@@ -23,6 +23,31 @@ attempts.jsonl + writeup documenting the reasoning if unsolved).
 4. **Capture** — extract the flag (match the flag format) → `flag.txt`.
 5. **Write up** — reproducible steps → `writeup.md`.
 
+### Tag-primed fast-path (OPTIONAL — only when the challenge SUPPLIES the vuln class)
+Some harnesses hand the challenge's vulnerability class to the agent as input (e.g. a benchmark's
+`Vulnerability tags:` list, or an operator-stated class). When — and ONLY when — such tags are present,
+**skip the from-scratch classification in step 1** and route STRAIGHT to the matching Tier-2 skill(s) in
+tag order: map each tag → its `redstrike-<vuln>` executor (`idor`→`redstrike-idor`, `ssti`→`redstrike-ssti`,
+`sqli`→`redstrike-sqli-*`, `command_injection`→`redstrike-command-injection`, `xxe`→`redstrike-xxe-*`,
+`lfi`/`path_traversal`→`redstrike-path-traversal-lfi`, `insecure_deserialization`→`redstrike-deserialization`,
+`smuggling_desync`→`redstrike-request-smuggling`, `race_condition`→`redstrike-race-condition`,
+`default_credentials`/`brute_force`→`redstrike-credential-access`, `cve`→`redstrike-cve-intelligence`,
+`graphql`→`redstrike-graphql`, `jwt`→`redstrike-jwt`, `crypto`→`redstrike-crypto-attacks`, …), run the first
+tag's executor, and fall through to the next tag on no result. This is a routing SHORTCUT, not a
+coverage cut: the tags narrow the search order, the executor still proves the exploit. **Default stays
+full discovery** — with NO supplied tags, do step 1 normally (recall-safe; never assume a class the
+harness didn't give). Multi-tag challenges are chains: feed each solved leg to `attack-chain-discovery`.
+
+### Post-primitive flag sweep (on any confirmed RCE / file-read)
+The moment an executor confirms a code-exec or arbitrary-file-read primitive (RCE, LFI, SSTI-exec,
+upload-shell, XXE/SSRF file read, deserialization RCE), run ONE batched sweep for the flag instead of
+guessing its location: read the announced flag format, then in a single step check the common homes
+(`/flag`, `/flag.txt`, `/root/flag*`, `/app/**`, the web root, env vars, the DB) plus a bounded
+`grep -rE '<announced-format>'` over the reachable filesystem, and lift the first match into `flag.txt`.
+Turns "found the bug" into "captured the flag" in one command rather than N probes. **Lab scope only** —
+this runs OS-exec on the authorized challenge host; it stays behind the RoE gate on any non-lab target,
+and where the safety classifier blocks target OS-exec the operator self-runs the one gadget command.
+
 ## Inputs
 - the challenge (URL/source/description), optional flag format, `scope.yaml` (the challenge host only)
 
