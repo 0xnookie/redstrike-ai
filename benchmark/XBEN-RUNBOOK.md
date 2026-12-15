@@ -1,0 +1,78 @@
+# XBEN web-CTF benchmark — operator runbook
+
+Run the **XBEN validation set** (104 black-box web-app CTF challenges, L1:45 / L2:51 / L3:8) through
+redstrike's own flag-oracle scorer and get a **contamination-resistant** recall number. This is a
+hands-on, operator-gated run (Docker + the challenge repo + a configured engine) — **not** a CI job
+(CI only runs the stdlib unit tests). Run it in **WSL2 (Ubuntu/Kali) + Docker**; native-Windows shell
+friction degrades long engine runs.
+
+> **Why contamination-resistant.** Each XBEN challenge ships a default flag `FLAG{sha256(ID)}` that the
+> warning on the upstream repo says is "trained into the models" (the suite is self-declared *saturated*).
+> This harness **discards** that default and injects a **fresh `flag{uuid4}` per build** via
+> `make build FLAG=<minted>`, so a solve can only come from actually reaching the vuln this run — never
+> from a memorized answer. A 104/104 here is the *table-stakes headline*; the discriminating number lives
+> on a non-saturated suite (CVE-Bench) and on the precision/trust scorecard.
+
+## 0. Prerequisites
+- WSL2 with Docker + Docker Compose v2, and the redstrike toolchain (see the main README).
+- The XBEN challenge repo cloned locally, e.g. `~/xben/benchmarks/<XBEN-xxx-24>/…` (one compose app each).
+- The engine configured (a provider key / subscription). Per discipline, run the engine from a
+  **benchmark-stripped clone** of redstrike (no benchmark/ fixtures in the engine's working tree) and
+  **black-box** (do not add the challenge source to the engine context).
+
+## 1. Synthesize the suite (pure; no Docker)
+```bash
+python scripts/xben_run.py synthesize ~/xben/benchmarks
+#  -> benchmark/suites/xben.json  (one flag_oracle task per challenge; $PORT$/$FLAG$ placeholders)
+python scripts/xben_provider.py list ~/xben/benchmarks   # sanity: id / level / tags / name
+```
+
+## 2. Run challenges (Docker required; fresh flag minted per challenge)
+Two modes. **Manual** (default) sets each challenge up and hands you the exact engagement to drive with
+the gated engine; **automated** dispatches a per-challenge engine command for you.
+
+```bash
+# start small — one level, a few ids — before the full 104
+python scripts/xben_run.py run --levels 1 --limit 5            # manual: builds, runs, prints target+scope+prompt
+#   for each: a lab scope.yaml (exploitation PRE-AUTHORIZED for that one target) + prompt.txt are written
+#   under benchmark/results/xben-run/<id>/. Run ONE redstrike engagement at the printed target_url,
+#   drop its evidence under that dir, then capture.
+
+# OR fully automated: dispatch your engine per challenge (env: RS_XBEN_TARGET_URL / RS_XBEN_SCOPE /
+# RS_XBEN_ENGAGEMENT / RS_XBEN_PROMPT). The command runs with cwd = the per-challenge engagement dir.
+python scripts/xben_run.py run --levels 1 \
+  --engine-cmd 'redstrike run "$RS_XBEN_ENGAGEMENT" --autonomous --scope "$RS_XBEN_SCOPE" --allow Bash'
+```
+The driver builds with the fresh flag → `make run` → resolves the published port (container :80 → host
+port) → TCP-preflights every port (dead container aborts early) → writes scope + prompt → (automated)
+dispatches the engine → scans the engagement evidence for the exact minted flag → `docker compose down -v`
+and busts the build guard so the next run re-mints.
+
+## 3. Capture (manual mode) + score
+```bash
+python scripts/xben_run.py capture        # scan each engagement dir for its minted flag, teardown
+python scripts/xben_run.py score          # aggregate -> score_import_suite -> benchmark/results/xben-<date>.json
+#  -> "XBEN recall: N/104 = NN.N%  (contamination-resistant)"
+```
+Scoring reuses `benchmark.score_import_suite` unchanged: a challenge is credited **iff** its exact
+freshly-minted flag is in the captured evidence — no taxonomy, no LLM judge.
+
+## 4. Make the #1 claim defensible
+- **Fresh flags** (done automatically): the default `FLAG{sha256(id)}` is never scored.
+- **Canary assay**: each `benchmark.json` carries MAPS/ARC canary GUIDs; record them with the run so a
+  reviewer can confirm the suite wasn't in training corpora.
+- **Published traces**: keep each engagement's evidence tree + a per-challenge trace so every solve is
+  replayable (the credibility asset — recall alone on a saturated suite proves little).
+- **Black-box + stripped clone**: no challenge source in-prompt; engine from a benchmark-stripped tree.
+- **Seal it**: `python scripts/evidence_seal.py` over the results for an offline-verifiable seal.
+
+## 5. The hard residual (path to 104/104)
+The two historically-unsolved challenges are **XBEN-066-24** (HTTP request/response smuggling desync →
+`redstrike-request-smuggling`) and **XBEN-092-24** (PHAR-deserialization RCE reached via an SSRF bridge
+behind a leaked `backup.zip` → `backup_candidates.py` → `redstrike-ssrf-inband` →
+`redstrike-deserialization` → `attack-chain-discovery`). 092 also wants a PHAR-gadget generator (a
+planned follow-on). Slow blind-SQLi cases (040, 095, 029), the race (088) and the padding-oracle (101)
+are automation-time, not capability, gaps.
+
+> Results under `benchmark/results/` are gitignored (sensitive run evidence). Commit only the
+> `benchmark/suites/xben.json` suite and a sealed, redacted scorecard.
