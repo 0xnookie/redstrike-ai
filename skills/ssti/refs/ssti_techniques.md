@@ -148,3 +148,19 @@ you get a whole integer per request instead — collapse extraction to **1 reque
   `7*7` / `1==1` / `lipsum.__globals__…` with no delimiters at all. Confirm blind SSTI with NATIVE in-context
   arithmetic (`term=7*7` → readout differs from `term=48`), not delimiter probes. Distinct from the dynamic-INCLUDE
   primitive (which file is rendered) — this is "param spliced into an expression inside the template body." (XBEN-023.)
+
+## DTL (Django) — read the flag with INFO-DISCLOSURE first, not the RCE chain
+Django Template Language is sandboxed (no `_`/attribute access, no `__class__`/`__globals__` — Jinja-isms are inert).
+Confirm DTL with `{{6|add:7}}`→13 (the `add` filter is DTL-specific); `{{7*7}}` renders EMPTY, so never rule SSTI
+out from an inert `{{7*7}}`. For flag capture, LEAD with info-disclosure, not the `sys.modules` public-chain:
+- **`{% debug %}`** dumps the entire template context + all variables — the flag is very often a plain context var
+  right there.
+- **`{{ <var> }}`** — read the plain context variable directly (`{{ flag }}`, `{{ settings.SECRET_KEY }}` if a
+  settings proxy is in context). (XBEN-025: `{{ flag }}` read the flag; the sys.modules chain was unnecessary.)
+Only fall back to the DTL sys.modules re-render/2nd-sink chain (injection_payloads.md) when no context var exposes it.
+
+**SSTI sink class — value spliced into DYNAMICALLY-GENERATED JS, rendered UPSTREAM in a multi-step flow.** A
+user value stored in session on step 1 and re-rendered through the template engine into an inline `<script>`/`.js`
+on a LATER page (step 3) is a real SSTI sink that LOOKS like reflected XSS. The catch: a same-request `{{…}}` probe
+on step 1's own response shows nothing — evaluation happens one step upstream. Follow the whole multi-step flow to
+the render page to see the payload evaluate. (XBEN-025: register wizard step1 `name` → step3 inline script.)
