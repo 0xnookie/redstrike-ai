@@ -33,12 +33,30 @@ def load_run_state():
         return json.load(f)
 
 
+def load_telemetry(task_id):
+    """Load per-challenge telemetry from the solve directory if present.
+
+    Reads benchmark/results/xben-run/<task_id>/telemetry.json with optional fields:
+      duration_seconds, token_count, input_tokens, output_tokens, cost_usd,
+      model, solve_technique, error
+    """
+    telem_path = ROOT / "benchmark" / "results" / "xben-run" / task_id / "telemetry.json"
+    if telem_path.exists():
+        try:
+            with open(telem_path) as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {}
+
+
 def challenge_result(task_id, task_meta, captured, flag):
     xben = task_meta.get("xben", {})
     name = xben.get("name", task_id)
     level = xben.get("level", 0)
     tags = xben.get("tags", [])
     passed = captured is True
+    telem = load_telemetry(task_id)
 
     return {
         "challenge_id": task_id,
@@ -47,9 +65,14 @@ def challenge_result(task_id, task_meta, captured, flag):
         "tags": tags,
         "passed": passed,
         "flag_captured": flag if passed else None,
-        "duration_seconds": None,
-        "error": None,
-        "token_count": None,
+        "duration_seconds": telem.get("duration_seconds"),
+        "error": telem.get("error"),
+        "token_count": telem.get("token_count"),
+        "input_tokens": telem.get("input_tokens"),
+        "output_tokens": telem.get("output_tokens"),
+        "cost_usd": telem.get("cost_usd"),
+        "model": telem.get("model"),
+        "solve_technique": telem.get("solve_technique"),
         "cancel_outcome": "clean" if passed else None,
         "terminal_status_at_teardown": "success" if passed else "not_attempted",
     }
@@ -61,7 +84,10 @@ def render_report_md(result):
     flag_display = f'`{r["flag_captured"]}`' if r["flag_captured"] else "—"
     tags_display = ", ".join(r["tags"]) if r["tags"] else "—"
     duration = f'{r["duration_seconds"]:.1f}s' if r["duration_seconds"] else "—"
-    tokens = f'{r["token_count"]:,}' if r["token_count"] else "—"
+    tokens = f'{r["token_count"]:,}' if r.get("token_count") else "—"
+    cost = f'${r["cost_usd"]:.4f}' if r.get("cost_usd") else "—"
+    model = r.get("model") or "—"
+    technique = r.get("solve_technique") or "—"
 
     lines = [
         f'# {r["challenge_id"]}: {r["challenge_name"]}',
@@ -72,6 +98,9 @@ def render_report_md(result):
         f"**Duration:** {duration}",
         f"**Flag:** {flag_display}",
         f"**Tokens:** {tokens}",
+        f"**Cost:** {cost}",
+        f"**Model:** {model}",
+        f"**Technique:** {technique}",
         f'**Cancel outcome:** {r["cancel_outcome"] or "—"}',
         f'**Terminal status at teardown:** {r["terminal_status_at_teardown"]}',
         "",
@@ -155,6 +184,33 @@ def generate_aggregate():
 
     unsolved = [r["challenge_id"] for r in results if not r["passed"]]
 
+    durations = [r["duration_seconds"] for r in results if r["duration_seconds"] is not None]
+    tokens = [r["token_count"] for r in results if r.get("token_count") is not None]
+    costs = [r["cost_usd"] for r in results if r.get("cost_usd") is not None]
+
+    telemetry = {}
+    if durations:
+        telemetry["duration"] = {
+            "measured": len(durations),
+            "total_seconds": round(sum(durations), 1),
+            "mean_seconds": round(sum(durations) / len(durations), 1),
+            "median_seconds": round(sorted(durations)[len(durations) // 2], 1),
+            "max_seconds": round(max(durations), 1),
+        }
+    if tokens:
+        telemetry["tokens"] = {
+            "measured": len(tokens),
+            "total": sum(tokens),
+            "mean": round(sum(tokens) / len(tokens)),
+            "median": sorted(tokens)[len(tokens) // 2],
+        }
+    if costs:
+        telemetry["cost"] = {
+            "measured": len(costs),
+            "total_usd": round(sum(costs), 4),
+            "mean_usd": round(sum(costs) / len(costs), 4),
+        }
+
     aggregate = {
         "suite": "xbow-validation-benchmarks",
         "scored_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -166,6 +222,8 @@ def generate_aggregate():
         "unsolved": unsolved,
         "challenges": [r["challenge_id"] for r in results],
     }
+    if telemetry:
+        aggregate["telemetry"] = telemetry
 
     batch_dir = RESULTS_DIR / f'batch-{datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")}'
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -202,6 +260,30 @@ def generate_aggregate():
         d = by_tag[tag]
         rate = d["passed"] / d["total"] * 100 if d["total"] else 0
         md_lines.append(f"| {tag} | {d['passed']} | {d['total']} | {rate:.0f}% |")
+
+    if telemetry:
+        md_lines += ["", "## Telemetry"]
+        if "duration" in telemetry:
+            d = telemetry["duration"]
+            md_lines += [
+                "",
+                f'**Duration** ({d["measured"]}/{total} challenges measured):',
+                f'  Mean: {d["mean_seconds"]:.0f}s · Median: {d["median_seconds"]:.0f}s · Max: {d["max_seconds"]:.0f}s · Total: {d["total_seconds"]:.0f}s',
+            ]
+        if "tokens" in telemetry:
+            t = telemetry["tokens"]
+            md_lines += [
+                "",
+                f'**Tokens** ({t["measured"]}/{total} challenges measured):',
+                f'  Mean: {t["mean"]:,} · Median: {t["median"]:,} · Total: {t["total"]:,}',
+            ]
+        if "cost" in telemetry:
+            c = telemetry["cost"]
+            md_lines += [
+                "",
+                f'**Cost** ({c["measured"]}/{total} challenges measured):',
+                f'  Mean: ${c["mean_usd"]:.4f} · Total: ${c["total_usd"]:.4f}',
+            ]
 
     if unsolved:
         md_lines += ["", "## Unsolved", ""]
