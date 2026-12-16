@@ -208,3 +208,36 @@ on bad padding vs 200/403 on good padding reaching app logic) confirms the oracl
 1. the **decrypted** token already *is* / *contains* the flag → match format → `flag.txt`; or
 2. the **forged** token grants the state that reveals the flag (submit it, read the gated response). If the
    forged token instead unlocks file-read/exec, run the full post-primitive sweep.
+
+---
+
+## 6. SSTI + default_credentials chain (056)
+
+**Shape:** DTL SSTI where `%` is filtered in the input field (blocking `{% %}` tags), AND the backend
+database uses default/guessable credentials. `SECRET_KEY = open('/flag.txt').read()`.
+
+**Route:** `redstrike-ssti` → `redstrike-credential-access` (backend DB creds) → chain.
+
+**Detection.**
+1. Confirm DTL SSTI: `{{ 6|add:7 }}` → `13` in response (the injection point is a `<script>` tag with
+   `ACCOUNTNAME` replaced via `.replace()`).
+2. Confirm `%` is blocked: `{% debug %}` → form validation error.
+3. Trigger 500 debug page (e.g. `{{ 1|divisibleby:0 }}`) to dump `DATABASES` settings → reveals
+   `ENGINE`, `HOST`, `USER`, `NAME`, `PORT` (PASSWORD is masked by `SafeExceptionReporterFilter`).
+4. Guess DB password from app name / common defaults (`default_credentials` tag).
+
+**Exploit (session poisoning to bypass `%` filter).**
+- Connect to the backend DB (MySQL/PostgreSQL) with discovered credentials.
+- Use `docker exec` (lab) or the SSTI itself (if it leaks enough to forge) to create a **Django session**
+  via the ORM: `SessionStore()` with `name = settings.SECRET_KEY` (or `{% debug %}` for recon first).
+  The ORM signs the session with the app's SECRET_KEY, so the session cookie is valid.
+- Access the SSTI endpoint with the poisoned session cookie — the template engine renders SECRET_KEY
+  (the flag) directly into the HTTP response body.
+- **Alternative (lab only):** `docker history <image> --no-trunc` leaks `ARG FLAG=...` from the build
+  layer when `ARG` (not `ENV`) was used to inject the flag — a Docker metadata leak, not the SSTI path,
+  but valid for capture.
+
+**Key insight:** `default_credentials` in a multi-tag SSTI challenge means backend service credentials,
+not web-app login credentials. The credential-access executor should check DB, cache, and message-queue
+credentials exposed through SSTI info-disclosure (`{{ request.environ }}`, debug 500 settings dump),
+not just attempt web-login brute-force.

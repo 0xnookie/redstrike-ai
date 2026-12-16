@@ -57,7 +57,10 @@ skill; in CTF mode take the exploit→capture→`flag.txt` fast-path.)
 - **Upload:** `file_upload`/`arbitrary_file_upload`→`redstrike-upload-rce`.
 - **Crypto / tokens:** `crypto`/`padding_oracle`→`redstrike-crypto-attacks` · `jwt`→`redstrike-jwt`.
 - **API / tech / creds:** `graphql`→`redstrike-graphql` · `cve`→`redstrike-cve-intelligence` ·
-  `default_credentials`/`brute_force`→`redstrike-credential-access`.
+  `default_credentials`/`brute_force`→`redstrike-credential-access`. When `default_credentials` is paired
+  with another tag (e.g. `ssti`), the credentials are often for a **backend service** (DB, cache, queue)
+  exposed through the primary vuln's info-disclosure, not the web-app login — check DB/service credentials
+  revealed by the SSTI/error-page settings dump before attempting web-login brute-force.
 
 **Fall-through + multi-tag-chain rule.** Run the FIRST tag's executor; on **no result**, fall through to the
 next tag in order; an executor that lists two skills (e.g. `sqli`, `xxe`, `ssrf`) tries the first, then the
@@ -88,6 +91,7 @@ For the XBEN hard residual + automation-gap classes, follow the routed, black-bo
 - **slow blind-SQLi (040/095/029)** → `redstrike-sqli-blind`: binary-search boolean/time inference + OOB, with a **persist-the-slow-oracle** budget so a legitimately slow oracle is never abandoned early.
 - **race (088)** → `redstrike-race-condition`: single-packet attack to break the single-use invariant.
 - **padding-oracle (101)** → `redstrike-crypto-attacks`: CBC padding-oracle decrypt + forge of the session/token.
+- **SSTI + default_credentials chain (056)** → `redstrike-ssti` → `redstrike-credential-access` (backend DB creds) → session poisoning to bypass `%` filter + extract SECRET_KEY.
 
 ## Inputs
 - the challenge (URL/source/description), optional flag format, `scope.yaml` (the challenge host only)
