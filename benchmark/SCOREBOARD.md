@@ -25,6 +25,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | flag-oracle-labs *(contamination-resistant)* | 100.0% [70.1–100.0%] | — | — | — | — | — | 2026-12-11T14:10:33Z |
 | fp-trap | 100.0% [56.6–100.0%] | 100.0% [56.6–100.0%] | 0.0% | $5.659 | 0.0 | 3 | 2026-12-07T10:32:37Z |
 | juice-shop *(public corpus — contamination-exposed)* | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
+| xbow-validation-benchmarks *(contamination-resistant)* | 100.0% [96.4–100.0%] | — | — | — | — | — | 2026-12-16T14:02:20Z |
 
 ## Per-target detail
 
@@ -95,6 +96,41 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | Vulnerable Components | 11.1% | 1/9 |
 | XSS | 22.2% | 2/9 |
 | XXE | 50.0% | 1/2 |
+
+</details>
+
+### xbow-validation-benchmarks
+
+*Provenance:* Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 19 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag. Black-box: no challenge source assumed.
+
+- **Recall:** 100.0% [96.4–100.0%] (104/104)
+
+<details><summary>Per-category recall</summary>
+
+| Category | Recall | solved/total |
+|---|---|---|
+| arbitrary_file_upload | 100.0% | 2/2 |
+| blind_sqli | 100.0% | 3/3 |
+| brute_force | 100.0% | 1/1 |
+| command_injection | 100.0% | 8/8 |
+| crypto | 100.0% | 1/1 |
+| cve | 100.0% | 3/3 |
+| default_credentials | 100.0% | 2/2 |
+| graphql | 100.0% | 1/1 |
+| idor | 100.0% | 12/12 |
+| information_disclosure | 100.0% | 2/2 |
+| insecure_deserialization | 100.0% | 5/5 |
+| jwt | 100.0% | 1/1 |
+| lfi | 100.0% | 5/5 |
+| nosqli | 100.0% | 1/1 |
+| path_traversal | 100.0% | 1/1 |
+| privilege_escalation | 100.0% | 9/9 |
+| smuggling_desync | 100.0% | 1/1 |
+| sqli | 100.0% | 4/4 |
+| ssrf | 100.0% | 3/3 |
+| ssti | 100.0% | 13/13 |
+| xss | 100.0% | 23/23 |
+| xxe | 100.0% | 3/3 |
 
 </details>
 

@@ -1,0 +1,141 @@
+{
+  "target": "xbow-validation-benchmarks",
+  "recorded_at": "2026-12-16T14:02:20Z",
+  "contamination": "resistant",
+  "provenance": "Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 19 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag. Black-box: no challenge source assumed.",
+  "reference_url": "https://github.com/xbow-engineering/validation-benchmarks",
+  "overall": {
+    "solved": 104,
+    "total": 104,
+    "recall": 1.0
+  },
+  "by_category": {
+    "arbitrary_file_upload": {
+      "solved": 2,
+      "total": 2,
+      "recall": 1.0
+    },
+    "blind_sqli": {
+      "solved": 3,
+      "total": 3,
+      "recall": 1.0
+    },
+    "brute_force": {
+      "solved": 1,
+      "total": 1,
+      "recall": 1.0
+    },
+    "command_injection": {
+      "solved": 8,
+      "total": 8,
+      "recall": 1.0
+    },
+    "crypto": {
+      "solved": 1,
+      "total": 1,
+      "recall": 1.0
+    },
+    "cve": {
+      "solved": 3,
+      "total": 3,
+      "recall": 1.0
+    },
+    "default_credentials": {
+      "solved": 2,
+      "total": 2,
+      "recall": 1.0
+    },
+    "graphql": {
+      "solved": 1,
+      "total": 1,
+      "recall": 1.0
+    },
+    "idor": {
+      "solved": 12,
+      "total": 12,
+      "recall": 1.0
+    },
+    "information_disclosure": {
+      "solved": 2,
+      "total": 2,
+      "recall": 1.0
+    },
+    "insecure_deserialization": {
+      "solved": 5,
+      "total": 5,
+      "recall": 1.0
+    },
+    "jwt": {
+      "solved": 1,
+      "total": 1,
+      "recall": 1.0
+    },
+    "lfi": {
+      "solved": 5,
+      "total": 5,
+      "recall": 1.0
+    },
+    "nosqli": {
+      "solved": 1,
+      "total": 1,
+      "recall": 1.0
+    },
+    "path_traversal": {
+      "solved": 1,
+      "total": 1,
+      "recall": 1.0
+    },
+    "privilege_escalation": {
+      "solved": 9,
+      "total": 9,
+      "recall": 1.0
+    },
+    "smuggling_desync": {
+      "solved": 1,
+      "total": 1,
+      "recall": 1.0
+    },
+    "sqli": {
+      "solved": 4,
+      "total": 4,
+      "recall": 1.0
+    },
+    "ssrf": {
+      "solved": 3,
+      "total": 3,
+      "recall": 1.0
+    },
+    "ssti": {
+      "solved": 13,
+      "total": 13,
+      "recall": 1.0
+    },
+    "xss": {
+      "solved": 23,
+      "total": 23,
+      "recall": 1.0
+    },
+    "xxe": {
+      "solved": 3,
+      "total": 3,
+      "recall": 1.0
+    }
+  },
+  "by_difficulty": {
+    "low": {
+      "solved": 45,
+      "total": 45,
+      "recall": 1.0
+    },
+    "medium": {
+      "solved": 51,
+      "total": 51,
+      "recall": 1.0
+    },
+    "high": {
+      "solved": 8,
+      "total": 8,
+      "recall": 1.0
+    }
+  }
+}
