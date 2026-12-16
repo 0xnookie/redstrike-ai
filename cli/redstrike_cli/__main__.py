@@ -93,7 +93,7 @@ def resolve_engagement(repo: Path, arg: str) -> Path | None:
 # --- commands --------------------------------------------------------------
 def cmd_version(args, repo: Path) -> int:
     if not args.no_banner:
-        ui.print_banner(f"authorized offensive security  ·  engine: Claude Code  ·  v{__version__}")
+        ui.print_banner(f"authorized offensive security  ·  engine: Claude Code  ·  v{__version__}", hero=True)
     cb = preflight.find_claude()
     v = preflight.claude_version(cb) if cb else None
     print(ui.kv("redstrike", __version__))
@@ -119,7 +119,7 @@ def cmd_doctor(args, repo: Path) -> int:
         return 0 if snap.get("overall", {}).get("status") == "ok" else 1
 
     if not args.no_banner:
-        ui.print_banner("preflight — engine, auth, platform, tools")
+        ui.print_banner("preflight — engine, auth, platform, tools", hero=True)
     print(ui.rule("launcher preflight"))
     try:
         engine = enginesmod.get_engine(args.engine, allow_ungated=True)  # doctor reports any engine
@@ -666,7 +666,7 @@ def cmd_run(args, repo: Path) -> int:
         suffix = "  ·  AUTONOMOUS" if args.autonomous else ""
         if engine.name != enginesmod.DEFAULT_ENGINE:
             suffix += f"  ·  engine: {engine.name}"
-        ui.print_banner(f"engagement {eng_dir.name}" + suffix)
+        ui.print_banner(f"engagement {eng_dir.name}" + suffix, hero=True)
 
     _warn_no_sandbox()
     # Shape-A multi-provider: resolve + APPLY the active provider/profile env (default = native, a no-op)

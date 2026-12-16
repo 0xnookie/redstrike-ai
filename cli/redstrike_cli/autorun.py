@@ -33,6 +33,10 @@ class RunSummary:
     non_json_lines: int = 0                              # stream lines we could not parse as JSON
     non_json_sample: str = ""                            # first such line (truncated), for the log
     tool_names: dict = field(default_factory=dict)       # tool_use id -> tool name (internal corr.)
+    tokens_in: int = 0                                   # cumulative input tokens (prompt+cache) seen
+    tokens_out: int = 0                                  # cumulative output tokens generated
+    skills_run: int = 0                                  # Skill tool invocations observed
+    agents_run: int = 0                                  # Agent (subagent) invocations observed
 
 
 def _bump_tool_failure(s: "RunSummary", tool: str, exit_code=None, phase=None) -> None:
@@ -70,27 +74,67 @@ def _short_input(inp: dict) -> str:
     return ""
 
 
-def handle_event(o: dict, s: RunSummary, stream) -> None:
+def _usage(o: dict) -> dict:
+    """Pull the token-usage block off an assistant/result event (shapes vary across engines)."""
+    msg = o.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
+        return msg["usage"]
+    if isinstance(o.get("usage"), dict):
+        return o["usage"]
+    return {}
+
+
+def _add_usage(s: RunSummary, u: dict) -> None:
+    if not u:
+        return
+    s.tokens_in += int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) \
+        + int(u.get("cache_creation_input_tokens") or 0)
+    s.tokens_out += int(u.get("output_tokens") or 0)
+
+
+def handle_event(o: dict, s: RunSummary, stream, status=None) -> None:
+    # Permanent scrollback goes through the live status line when one is attached (it clears the
+    # spinner, prints above it, and repaints); otherwise straight to the stream — so 3-arg callers
+    # (tests, non-TTY) keep today's plain line-by-line output unchanged.
+    emit = status.log if status is not None else (lambda text: print(text, file=stream))
     t = o.get("type")
     if t == "system" and o.get("subtype") == "init":
         sc = o.get("slash_commands") or []
         s.skills_loaded = sum(1 for x in sc if "redstrike" in str(x).lower())
-        print(
+        emit(
             ui.info(
                 f"engine up · model {o.get('model')} · {s.skills_loaded} redstrike skills · "
                 f"mcp {len(o.get('mcp_servers') or [])}"
-            ),
-            file=stream,
+            )
         )
     elif t == "assistant":
+        _add_usage(s, _usage(o))
+        if status is not None:
+            status.set_tokens(s.tokens_out)
         for name, inp, tid in _tool_uses(o):
             s.tool_calls += 1
             if tid:
                 s.tool_names[tid] = name
-            si = _short_input(inp)
-            arrow = ui.style("→", ui.CYAN, stream=stream)
-            tail = f"  {ui.style(si, ui.DIM, stream=stream)}" if si else ""
-            print(f"  {arrow} {name}{tail}", file=stream)
+            if name == "Skill":
+                skill = str(inp.get("skill") or inp.get("name") or "").strip() or "(skill)"
+                s.skills_run += 1
+                emit(ui.skill_line(skill, stream=stream))
+                if status is not None:
+                    status.set_action(ui.short_skill(skill), verb="Running")
+            elif name in ("Agent", "Task"):
+                sub = str(inp.get("subagent_type") or inp.get("description") or "").strip() or "(agent)"
+                s.agents_run += 1
+                emit(ui.agent_line(sub, stream=stream))
+                if status is not None:
+                    verb = "Verifying" if ui.short_skill(sub).endswith("-verify") else "Delegating"
+                    status.set_action(ui.short_skill(sub), verb=verb)
+            else:
+                si = _short_input(inp)
+                arrow = ui.style("→", ui.CYAN, stream=stream)
+                tail = f"  {ui.style(si, ui.DIM, stream=stream)}" if si else ""
+                emit(f"  {arrow} {name}{tail}")
+                if status is not None:
+                    status.set_action(None)  # ordinary tool → rotating themed verb
     elif t == "user":
         # A tool_result flagged is_error means that tool invocation failed — count it (correlating
         # the tool_use id back to the tool name). exit_code/phase aren't in the stream → null.
@@ -107,6 +151,15 @@ def handle_event(o: dict, s: RunSummary, stream) -> None:
         if d:
             s.deferred = d if isinstance(d, list) else [d]
         s.result_text = o.get("result") or ""
+        # The terminal result may carry a cumulative usage block; take it only when it's at least
+        # as large as our per-turn running sum, so the reported total never appears to shrink
+        # (engines differ: some put final-turn usage here, some put session totals).
+        ru = _usage(o)
+        if ru:
+            ti = int(ru.get("input_tokens") or 0) + int(ru.get("cache_read_input_tokens") or 0) \
+                + int(ru.get("cache_creation_input_tokens") or 0)
+            s.tokens_in = max(s.tokens_in, ti)
+            s.tokens_out = max(s.tokens_out, int(ru.get("output_tokens") or 0))
 
 
 def _print_summary(s: RunSummary, rc: int, stream) -> None:
@@ -116,8 +169,13 @@ def _print_summary(s: RunSummary, rc: int, stream) -> None:
     head = f"outcome: {s.subtype or 'unknown'}  (stop: {s.stop_reason or '-'}, exit {rc})"
     print((ui.ok if good else ui.warn)(head, stream=stream), file=stream)
     print(ui.kv("turns", str(s.num_turns), stream=stream), file=stream)
+    print(ui.kv("tokens", f"{ui.human_count(s.tokens_in)} in / {ui.human_count(s.tokens_out)} out",
+                stream=stream), file=stream)
     print(ui.kv("cost", f"${s.cost_usd:.4f}", stream=stream), file=stream)
-    print(ui.kv("tool calls", str(s.tool_calls), stream=stream), file=stream)
+    tc = str(s.tool_calls)
+    if s.skills_run or s.agents_run:
+        tc += f"  ({s.skills_run} skill(s), {s.agents_run} agent(s))"
+    print(ui.kv("tool calls", tc, stream=stream), file=stream)
     print(ui.kv("denied", str(len(s.denials)), stream=stream), file=stream)
     n_fail = sum(int(e.get("count", 1)) for e in s.tool_failures)
     if n_fail or s.non_json_lines:
@@ -218,6 +276,10 @@ def run_autonomous(
         if audit:
             audit.close()
         return 127, s
+    # Live status line (spinner + action + elapsed + tokens + interrupt hint). Self-disables off a
+    # TTY, so piped/CI/`-p`-capture and tests keep plain output; permanent lines route through it.
+    status = ui.LiveStatus(stream)
+    status.start()
     try:
         assert proc.stdout is not None
         for raw in proc.stdout:
@@ -236,13 +298,16 @@ def run_autonomous(
                 if not s.non_json_sample:
                     s.non_json_sample = line[:200]
                 continue
-            handle_event(o, s, stream)
+            handle_event(o, s, stream, status)
         rc = proc.wait()
     except KeyboardInterrupt:
+        status.stop()
         print(ui.warn("interrupted — terminating engine", stream=stream), file=stream)
         # Bounded, cross-platform teardown of the leg + its process group (no unbounded wait that a
         # SIGTERM-ignoring leg could hang on, no second Ctrl+C escaping past the cleanup below).
         rc = _terminate_proc_group(proc, stream=stream)
+    finally:
+        status.stop()  # idempotent: clears the spinner line before the summary prints
     if audit:
         audit.close()
     if s.deferred and pending_path is not None:

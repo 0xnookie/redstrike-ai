@@ -67,7 +67,10 @@ localhost-only `/api/*` routes that shell out to this same `redstrike` CLI (so e
 applies). See `scripts/CONSOLE_CONTROL.md`.
 
 ## Autonomous mode (`--autonomous`)
-Runs headless via `claude -p` with a streamed progress view + run summary, **deny-by-default**
+Runs headless via `claude -p` with a **live Claude-Code-style progress view** — a spinner status line
+(`⠋ Running xss-reflected… (6s · 1.2k tokens · ctrl-c to stop)`) with the active skill/subagent named,
+elapsed time and a running token count, distinct `✶ skill` / `✶ agent` start markers scrolling above it,
+and a run summary — **deny-by-default**
 (`--permission-mode dontAsk`), bounded by `--max-turns` / `--max-budget-usd`, MCP-isolated
 (`--strict-mcp-config`), with every event teed to `runtime/autorun.jsonl` as an audit trail.
 

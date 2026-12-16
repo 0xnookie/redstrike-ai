@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))  # cli/
 
-from redstrike_cli import approvals, autorun, engagement, launch, roe, settings  # noqa: E402
+from redstrike_cli import approvals, autorun, engagement, launch, roe, settings, ui  # noqa: E402
 from redstrike_cli.hooks import scope_gate as sg  # noqa: E402
 import redstrike_cli.__main__ as M  # noqa: E402
 from redstrike_cli.__main__ import main  # noqa: E402
@@ -155,6 +155,34 @@ class TestAutorunParser(unittest.TestCase):
         )
         self.assertEqual(s.tool_failures, [{"tool": "Bash", "exit_code": None, "phase": None, "count": 1}])
 
+    def test_tokens_skills_agents_accounted(self):
+        s = autorun.RunSummary()
+        buf = io.StringIO()
+        autorun.handle_event(
+            {"type": "assistant", "message": {"usage": {"input_tokens": 1200, "output_tokens": 340},
+             "content": [{"type": "tool_use", "name": "Skill", "id": "k1",
+                          "input": {"skill": "redstrike-xss-reflected"}}]}}, s, buf)
+        autorun.handle_event(
+            {"type": "assistant", "message": {"usage": {"output_tokens": 210},
+             "content": [{"type": "tool_use", "name": "Agent", "id": "a1",
+                          "input": {"subagent_type": "xss-reflected-verify"}}]}}, s, buf)
+        self.assertEqual(s.skills_run, 1)
+        self.assertEqual(s.agents_run, 1)
+        self.assertEqual(s.tokens_out, 550)      # 340 + 210 summed from per-turn usage
+        self.assertEqual(s.tokens_in, 1200)
+        # the Skill/Agent starts are still counted as tool calls, and rendered as distinct markers
+        self.assertEqual(s.tool_calls, 2)
+        out = buf.getvalue()
+        self.assertIn("skill", out)
+        self.assertIn("xss-reflected", out)
+        self.assertNotIn("\x1b", out)            # 3-arg (no status) path stays plain — no escape codes
+        self.assertNotIn("\r", out)
+        # the terminal result's cumulative usage wins only when it's >= the running sum (never shrinks)
+        autorun.handle_event(
+            {"type": "result", "subtype": "success", "usage": {"input_tokens": 1500, "output_tokens": 400}}, s, buf)
+        self.assertEqual(s.tokens_in, 1500)      # 1500 > 1200 -> adopted
+        self.assertEqual(s.tokens_out, 550)      # 400 < 550 -> kept, no apparent regression
+
     def test_non_json_line_counting(self):
         import pathlib as _pl
         import tempfile as _tf
@@ -218,6 +246,89 @@ class TestInterruptTeardown(unittest.TestCase):
         rc = autorun._terminate_proc_group(proc, stream=io.StringIO(), grace=0.01)
         self.assertFalse(proc.killed)
         self.assertEqual(rc, 0)
+
+
+class TestLiveStatus(unittest.TestCase):
+    def test_formatters(self):
+        self.assertEqual(ui.human_count(999), "999")
+        self.assertEqual(ui.human_count(1540), "1.5k")
+        self.assertEqual(ui.human_count(2_300_000), "2.3M")
+        self.assertEqual(ui.fmt_elapsed(6), "6s")
+        self.assertEqual(ui.fmt_elapsed(75), "1m15s")
+        self.assertEqual(ui.short_skill("redstrike-xss-reflected"), "xss-reflected")
+        self.assertEqual(ui.short_skill("offensive-xss"), "xss")
+
+    def test_disabled_off_non_tty_is_plain(self):
+        buf = io.StringIO()                       # StringIO is not a TTY -> disabled
+        st = ui.LiveStatus(buf)
+        self.assertFalse(st.enabled)
+        st.start()                                # no-op
+        st.log("hello")
+        st.set_action("x"); st.set_tokens(10)
+        st.stop(); st.stop()                      # idempotent, no escape codes emitted
+        self.assertEqual(buf.getvalue(), "hello\n")
+
+    def test_enabled_renders_status_line(self):
+        buf = io.StringIO()
+        st = ui.LiveStatus(buf, enabled=True)
+        st.set_action("xss-reflected", verb="Running")
+        st.set_tokens(1540)
+        line = st._render()
+        self.assertIn("Running xss-reflected", line)
+        self.assertIn("1.5k tokens", line)
+        self.assertIn("ctrl-c to stop", line)
+
+    def test_enabled_log_clears_and_repaints(self):
+        buf = io.StringIO()
+        st = ui.LiveStatus(buf, enabled=True)
+        st.log("permanent line")
+        raw = buf.getvalue()
+        self.assertIn("permanent line\n", raw)
+        self.assertGreaterEqual(raw.count("\r\033[2K"), 2)   # clear-before-print + repaint-after
+
+
+class TestBannerPanda(unittest.TestCase):
+    def tearDown(self):
+        ui.set_color(None)  # reset global colour override
+
+    def test_panda_none_without_unicode(self):
+        import os
+        prev = os.environ.get("REDSTRIKE_ASCII")
+        os.environ["REDSTRIKE_ASCII"] = "1"
+        try:
+            self.assertIsNone(ui.panda())             # legacy/ASCII console -> no half-block art
+        finally:
+            if prev is None:
+                os.environ.pop("REDSTRIKE_ASCII", None)
+            else:
+                os.environ["REDSTRIKE_ASCII"] = prev
+
+    def test_panda_renders_with_red_eye(self):
+        from redstrike_cli.art import PANDA_RED
+        ui.set_color(True)
+        buf = io.StringIO()                            # StringIO has no .encoding -> unicode_ok True
+        lines = ui.panda(stream=buf)
+        self.assertIsNotNone(lines)
+        self.assertGreater(len(lines), 10)             # dense multi-row character art
+        # every line is pure printable ASCII apart from the ANSI colour codes
+        for ln in lines:
+            stripped = ln.replace(ui.BRIGHT_RED, "").replace(ui.BOLD, "").replace(ui.RESET, "")
+            self.assertTrue(all(0x20 <= ord(c) <= 0x7E for c in stripped))
+        red_rows = [i for i, ln in enumerate(lines) if ui.BRIGHT_RED in ln]
+        self.assertTrue(red_rows)                      # the eye is coloured red
+        self.assertLess(len(red_rows), len(lines))     # …only the eye, not every row
+        self.assertEqual(set(red_rows), set(PANDA_RED))  # exactly the eye spans, nothing else
+
+    def test_hero_banner_includes_panda_above_wordmark(self):
+        from redstrike_cli import art
+        ui.set_color(False)
+        buf = io.StringIO()
+        hero = ui.banner("sub", stream=buf, hero=True)
+        plain = ui.banner("sub", stream=buf, hero=False)
+        sig = max((r.strip() for r in art.PANDA), key=len)  # a distinctive panda row
+        self.assertIn(sig, hero)                       # a panda row is present…
+        self.assertNotIn(sig, plain)                   # …only when hero=True
+        self.assertIn("█████", hero)                   # the REDSTRIKE wordmark still follows
 
 
 class TestAutonomousRoe(unittest.TestCase):
