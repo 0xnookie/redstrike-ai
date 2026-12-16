@@ -37,6 +37,10 @@ Prove out-of-directory file read (benign marker) + LFI-RCE feasibility. Emit `fi
    are DEAD (the scheme must sit at string offset 0; a prepended `dir/` kills `php://`, `data://`, `expect://`).
    Conversely a SUFFIX-append (`include($id.".php")`) is beaten by null-byte/`?`/path-truncation on the suffix,
    not by wrappers. So: suffix → null-byte/trunc; prefix → wrappers impossible, real-file traversal still works.
+   **str_replace bypass escalation:** when `....//` (strip-once) fails, the app likely strips BOTH `../` AND
+   `./` in sequence (e.g. `str_replace(['../', './'], '', $id)`). The residual `../` from `....//` is eaten
+   by the second `./` pass. Use `.....///` (five dots, three slashes) — after `../` removal it becomes `..//`,
+   and after `./` removal it becomes `../`. Repeat per traversal level needed.
    **Guarded-flag-file signal:** `file_exists` passes + the include SUCCEEDS + `Content-Length: 0` ⇒ the flag
    file EXECUTES and self-suppresses output (a PHP file that emits nothing unless hit directly) — direct
    inclusion will never print it; you need SOURCE disclosure (wrapper) or RCE. If the flag is an executing PHP
