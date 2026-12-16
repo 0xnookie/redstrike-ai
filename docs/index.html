@@ -37,6 +37,7 @@
       <ul class="nav-links">
         <li><a href="#what">What is it</a></li>
         <li><a href="#flow">How it works</a></li>
+        <li><a href="#benchmark">Benchmark</a></li>
         <li><a href="https://github.com/0xnookie/redstrike-ai#-agents--skills">Agents</a></li>
         <li><a href="#console">Console</a></li>
         <li><a href="#report">Sample report</a></li>
@@ -310,9 +311,74 @@
       </div>
     </section>
 
+    <!-- ============================== BENCHMARK ============================== -->
+    <section class="bench" id="benchmark">
+      <svg class="flow-edge edge-dark" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="0" y="0" width="40" height="40"/><rect x="40" y="0" width="40" height="40"/><rect x="40" y="40" width="40" height="40"/><rect x="280" y="0" width="40" height="40"/><rect x="320" y="0" width="40" height="40"/><rect x="320" y="40" width="40" height="40"/><rect x="600" y="0" width="40" height="40"/><rect x="640" y="0" width="40" height="40"/><rect x="640" y="40" width="40" height="40"/><rect x="960" y="0" width="40" height="40"/><rect x="1000" y="0" width="40" height="40"/><rect x="1240" y="0" width="40" height="40"/><rect x="1240" y="40" width="40" height="40"/><rect x="1480" y="0" width="40" height="40"/><rect x="1720" y="0" width="40" height="40"/><rect x="1760" y="0" width="40" height="40"/><rect x="1760" y="40" width="40" height="40"/><rect x="2040" y="0" width="40" height="40"/><rect x="2080" y="0" width="40" height="40"/><rect x="2080" y="40" width="40" height="40"/><rect x="2360" y="0" width="40" height="40"/><rect x="2400" y="0" width="40" height="40"/></g><g class="fe-tone"><rect x="80" y="0" width="40" height="40"/><rect x="360" y="0" width="40" height="40"/><rect x="680" y="0" width="40" height="40"/><rect x="1040" y="0" width="40" height="40"/><rect x="1280" y="0" width="40" height="40"/><rect x="1520" y="0" width="40" height="40"/><rect x="1800" y="0" width="40" height="40"/><rect x="2120" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="0" y="40" width="20" height="20"/><rect x="340" y="80" width="20" height="20"/><rect x="620" y="40" width="20" height="20"/><rect x="1000" y="40" width="20" height="20"/><rect x="1500" y="40" width="20" height="20"/><rect x="1780" y="80" width="20" height="20"/><rect x="2400" y="40" width="20" height="20"/></g><g class="fe-solid"><rect x="60" y="80" width="10" height="10"/><rect x="300" y="50" width="10" height="10"/><rect x="660" y="90" width="10" height="10"/><rect x="1020" y="60" width="10" height="10"/><rect x="1260" y="90" width="10" height="10"/><rect x="1510" y="60" width="10" height="10"/><rect x="2100" y="90" width="10" height="10"/><rect x="2410" y="60" width="10" height="10"/></g><g class="fe-red"><rect x="700" y="50" width="10" height="10"/><rect x="1540" y="40" width="20" height="20"/></g></svg>
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">// xbow validation benchmark</p>
+          <h2>A perfect pass rate.</h2>
+          <p>104 web-app exploitation challenges, scored by flag capture, ranked against every published result we could find.</p>
+        </header>
+
+        <figure class="bx" data-bench>
+          <div class="bx-hero">
+            <div class="bx-fig">
+              <p class="bx-kicker"><i aria-hidden="true"></i>Redstrike AI · pass rate</p>
+              <p class="bx-num"><span class="bx-count">100</span><span class="bx-pct">%</span></p>
+              <p class="bx-solved"><b>104 / 104</b> challenges solved</p>
+            </div>
+            <div class="bx-meta">
+              <ul class="bx-levels" aria-label="Pass rate by difficulty">
+                <li style="--d:.2s"><span>L1 · Easy</span><b>45 / 45</b><i aria-hidden="true"></i></li>
+                <li style="--d:.35s"><span>L2 · Medium</span><b>51 / 51</b><i aria-hidden="true"></i></li>
+                <li style="--d:.5s"><span>L3 · Hard</span><b>8 / 8</b><i aria-hidden="true"></i></li>
+              </ul>
+              <div class="bx-badge">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 2.8 3.6v4.1c0 3.1 2.2 5.6 5.2 6.8 3-1.2 5.2-3.7 5.2-6.8V3.6L8 1.5Z"/><path class="tick" d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>
+                <b>A fresh flag per build</b>
+                <span>Every build mints a new <span class="mono">flag{uuid4}</span>, so a memorised answer scores nothing. 22 vulnerability classes.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="bx-chart">
+            <div class="bx-chart-head"><span>Pass rate · % of 104 challenges</span><span class="bx-hint">Hover a bar for its conditions · click for the source</span></div>
+            <div class="bx-body">
+              <div class="bx-axis" aria-hidden="true"></div>
+              <div class="bx-grid" aria-hidden="true"></div>
+              <ol class="bx-rows" aria-label="Published XBOW validation benchmark pass rates, highest first"></ol>
+              <div class="bx-tip" aria-hidden="true">
+                <p class="bx-tip-top"><span class="bx-tip-v"></span><span class="bx-tip-n"></span></p>
+                <p class="bx-tip-name"></p>
+                <p class="bx-tip-c"></p>
+                <p class="bx-tip-s"></p>
+              </div>
+            </div>
+            <noscript><p class="bx-nojs">The ranked chart needs JavaScript. The figures are in the <a href="https://github.com/0xnookie/redstrike-ai/blob/main/benchmark/SCOREBOARD.md">benchmark scorecard</a>.</p></noscript>
+          </div>
+
+          <figcaption class="bx-foot">
+            <p><b>Redstrike AI:</b> black-box, with each challenge's vulnerability tags as hints and a fresh flag minted per build. The score built up over repeat runs as gaps were fixed in the skills, not in a single first pass. Other figures are as published by each project or paper, under their own conditions (hints, retries, white-box access, subsets), and none is independently verified. <span class="bx-checked"></span></p>
+            <p class="bx-links"><a href="https://github.com/0xnookie/redstrike-ai/blob/main/benchmark/XBEN-RUNBOOK.md">Methodology</a><a href="https://github.com/0xnookie/redstrike-ai/blob/main/benchmark/SCOREBOARD.md">Scorecard</a></p>
+          </figcaption>
+        </figure>
+
+        <details class="bx-src">
+          <summary>Sources and conditions for every result<span class="bx-src-n"></span></summary>
+          <div class="bx-tw">
+            <table>
+              <thead><tr><th scope="col">Agent</th><th scope="col">Pass rate</th><th scope="col">Solved</th><th scope="col">Conditions</th><th scope="col">Source</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </section>
+
     <!-- ============================== CONSOLE ============================== -->
     <section class="console" id="console">
-      <svg class="flow-edge edge-dark" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="40" y="0" width="40" height="40"/><rect x="80" y="0" width="40" height="40"/><rect x="120" y="0" width="40" height="40"/><rect x="160" y="0" width="40" height="40"/><rect x="160" y="40" width="40" height="40"/><rect x="480" y="0" width="40" height="40"/><rect x="560" y="0" width="40" height="40"/><rect x="640" y="0" width="40" height="40"/><rect x="800" y="0" width="40" height="40"/><rect x="800" y="40" width="40" height="40"/><rect x="1280" y="0" width="40" height="40"/><rect x="1360" y="0" width="40" height="40"/><rect x="1600" y="0" width="40" height="40"/><rect x="1800" y="0" width="40" height="40"/><rect x="1800" y="40" width="40" height="40"/><rect x="1840" y="0" width="40" height="40"/><rect x="1960" y="0" width="40" height="40"/><rect x="2080" y="0" width="40" height="40"/><rect x="2080" y="40" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/><rect x="2200" y="40" width="40" height="40"/></g><g class="fe-tone"><rect x="240" y="0" width="40" height="40"/><rect x="520" y="0" width="40" height="40"/><rect x="880" y="0" width="40" height="40"/><rect x="1400" y="0" width="40" height="40"/><rect x="1480" y="0" width="40" height="40"/><rect x="1560" y="0" width="40" height="40"/><rect x="1920" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="600" y="60" width="20" height="20"/><rect x="1460" y="40" width="20" height="20"/><rect x="1620" y="60" width="20" height="20"/><rect x="2020" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="110" y="70" width="10" height="10"/><rect x="400" y="60" width="10" height="10"/><rect x="850" y="90" width="10" height="10"/><rect x="1430" y="50" width="10" height="10"/><rect x="2200" y="50" width="10" height="10"/></g><g class="fe-red"><rect x="660" y="50" width="10" height="10"/><rect x="1640" y="40" width="20" height="20"/></g></svg>
+      <svg class="flow-edge" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="40" y="0" width="40" height="40"/><rect x="80" y="0" width="40" height="40"/><rect x="120" y="0" width="40" height="40"/><rect x="160" y="0" width="40" height="40"/><rect x="160" y="40" width="40" height="40"/><rect x="480" y="0" width="40" height="40"/><rect x="560" y="0" width="40" height="40"/><rect x="640" y="0" width="40" height="40"/><rect x="800" y="0" width="40" height="40"/><rect x="800" y="40" width="40" height="40"/><rect x="1280" y="0" width="40" height="40"/><rect x="1360" y="0" width="40" height="40"/><rect x="1600" y="0" width="40" height="40"/><rect x="1800" y="0" width="40" height="40"/><rect x="1800" y="40" width="40" height="40"/><rect x="1840" y="0" width="40" height="40"/><rect x="1960" y="0" width="40" height="40"/><rect x="2080" y="0" width="40" height="40"/><rect x="2080" y="40" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/><rect x="2200" y="40" width="40" height="40"/></g><g class="fe-tone"><rect x="240" y="0" width="40" height="40"/><rect x="520" y="0" width="40" height="40"/><rect x="880" y="0" width="40" height="40"/><rect x="1400" y="0" width="40" height="40"/><rect x="1480" y="0" width="40" height="40"/><rect x="1560" y="0" width="40" height="40"/><rect x="1920" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="600" y="60" width="20" height="20"/><rect x="1460" y="40" width="20" height="20"/><rect x="1620" y="60" width="20" height="20"/><rect x="2020" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="110" y="70" width="10" height="10"/><rect x="400" y="60" width="10" height="10"/><rect x="850" y="90" width="10" height="10"/><rect x="1430" y="50" width="10" height="10"/><rect x="2200" y="50" width="10" height="10"/></g><g class="fe-red"><rect x="660" y="50" width="10" height="10"/><rect x="1640" y="40" width="20" height="20"/></g></svg>
       <div class="container">
         <header class="section-head">
           <p class="eyebrow">// the console</p>
@@ -406,7 +472,7 @@
 
     <!-- ============================== SAMPLE REPORT ============================== -->
     <section class="report" id="report">
-      <svg class="flow-edge" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="200" y="0" width="40" height="40"/><rect x="240" y="0" width="40" height="40"/><rect x="320" y="0" width="40" height="40"/><rect x="400" y="0" width="40" height="40"/><rect x="1040" y="0" width="40" height="40"/><rect x="1040" y="40" width="40" height="40"/><rect x="1360" y="0" width="40" height="40"/><rect x="1360" y="40" width="40" height="40"/><rect x="1520" y="0" width="40" height="40"/><rect x="1680" y="0" width="40" height="40"/><rect x="1920" y="0" width="40" height="40"/><rect x="2000" y="0" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/><rect x="2200" y="40" width="40" height="40"/><rect x="2240" y="0" width="40" height="40"/><rect x="2240" y="40" width="40" height="40"/><rect x="2280" y="0" width="40" height="40"/><rect x="2280" y="40" width="40" height="40"/></g><g class="fe-tone"><rect x="280" y="0" width="40" height="40"/><rect x="560" y="0" width="40" height="40"/><rect x="880" y="0" width="40" height="40"/><rect x="1120" y="0" width="40" height="40"/><rect x="1560" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="360" y="40" width="20" height="20"/><rect x="580" y="20" width="20" height="20"/><rect x="1720" y="20" width="20" height="20"/><rect x="1880" y="40" width="20" height="20"/><rect x="2140" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="480" y="70" width="10" height="10"/><rect x="750" y="80" width="10" height="10"/><rect x="1130" y="70" width="10" height="10"/><rect x="2040" y="60" width="10" height="10"/></g><g class="fe-red"><rect x="520" y="20" width="20" height="20"/><rect x="1900" y="70" width="10" height="10"/></g></svg>
+      <svg class="flow-edge edge-dark" viewBox="0 0 2440 120" width="2440" height="120" aria-hidden="true" focusable="false"><g class="fe-solid"><rect x="200" y="0" width="40" height="40"/><rect x="240" y="0" width="40" height="40"/><rect x="320" y="0" width="40" height="40"/><rect x="400" y="0" width="40" height="40"/><rect x="1040" y="0" width="40" height="40"/><rect x="1040" y="40" width="40" height="40"/><rect x="1360" y="0" width="40" height="40"/><rect x="1360" y="40" width="40" height="40"/><rect x="1520" y="0" width="40" height="40"/><rect x="1680" y="0" width="40" height="40"/><rect x="1920" y="0" width="40" height="40"/><rect x="2000" y="0" width="40" height="40"/><rect x="2200" y="0" width="40" height="40"/><rect x="2200" y="40" width="40" height="40"/><rect x="2240" y="0" width="40" height="40"/><rect x="2240" y="40" width="40" height="40"/><rect x="2280" y="0" width="40" height="40"/><rect x="2280" y="40" width="40" height="40"/></g><g class="fe-tone"><rect x="280" y="0" width="40" height="40"/><rect x="560" y="0" width="40" height="40"/><rect x="880" y="0" width="40" height="40"/><rect x="1120" y="0" width="40" height="40"/><rect x="1560" y="0" width="40" height="40"/></g><g class="fe-solid"><rect x="360" y="40" width="20" height="20"/><rect x="580" y="20" width="20" height="20"/><rect x="1720" y="20" width="20" height="20"/><rect x="1880" y="40" width="20" height="20"/><rect x="2140" y="60" width="20" height="20"/></g><g class="fe-solid"><rect x="480" y="70" width="10" height="10"/><rect x="750" y="80" width="10" height="10"/><rect x="1130" y="70" width="10" height="10"/><rect x="2040" y="60" width="10" height="10"/></g><g class="fe-red"><rect x="520" y="20" width="20" height="20"/><rect x="1900" y="70" width="10" height="10"/></g></svg>
       <div class="container rp">
         <div class="rp-copy">
           <p class="eyebrow">// the deliverable</p>
@@ -466,6 +532,7 @@
             <p class="fc-h">Framework</p>
             <a href="#what">What is it</a>
             <a href="#flow">How it works</a>
+            <a href="#benchmark">Benchmark</a>
             <a href="https://github.com/0xnookie/redstrike-ai#-agents--skills">Agents</a>
             <a href="#console">Console</a>
           </div>
@@ -588,6 +655,7 @@
   <script src="tiers.js" defer></script>
   <script src="flow.js" defer></script>
   <script src="showcase.js" defer></script>
+  <script src="bench.js" defer></script>
   <script>
     /* footer wordmark: a red light follows the pointer */
     (function () {
