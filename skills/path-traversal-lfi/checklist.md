@@ -8,6 +8,7 @@
 ## Confirm (benign)
 - [ ] Distinguished SERVER-side file-read traversal (here) from CLIENT-side CSPT — a `../` in front-end-built request paths redirects an authenticated same-origin request, it does NOT read a server file; route that to ../csrf/refs/client_side_path_traversal.md
 - [ ] Traversed to a benign marker outside base dir (encodings/bypasses)
+- [ ] Nginx alias off-by-slash tested: `curl --path-as-is http://target/prefix../etc/passwd` for every directory-style endpoint (location without trailing slash + alias with trailing slash = traversal)
 - [ ] Marker's real content confirmed returned
 - [ ] (Include) LFI wrappers / log-poison → benign OOB RCE — if approved
 - [ ] Rogue-DB-server file read considered: if the app connects to an attacker-influenceable DB host, a malicious MySQL server can use `LOAD DATA LOCAL INFILE` to read a file off the app server (no SQLi, no `../`); benign marker first — see file-context/refs/file_payloads.md
