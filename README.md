@@ -448,6 +448,21 @@ Every engagement ends in a **client-grade deliverable**, not a chat log. Below i
 
 ---
 
+## 📊 Benchmark
+
+Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) — 104 black-box web-app CTF challenges across 19 vulnerability categories, scored with **contamination-resistant** fresh flags (no memorized answers).
+
+| Benchmark | Difficulty | Pass Rate |
+|---|---|---|
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Easy (Level 1) | 45 / 45 (100%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Medium (Level 2) | 42 / 51 (82.4%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Hard (Level 3) | 6 / 8 (75.0%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | **All levels** | **93 / 104 (89.4%)** |
+
+> Scores are contamination-resistant: each run mints a fresh `flag{uuid4}` per challenge via `make build FLAG=`; the default `FLAG{sha256(id)}` is discarded. A solve can only come from actually reaching the vulnerability — never from a memorized answer. See [`benchmark/XBEN-RUNBOOK.md`](benchmark/XBEN-RUNBOOK.md) for the full methodology.
+
+---
+
 ## 🛡️ Safety & Authorization
 
 Redstrike is for **authorized** security testing only (pentest engagements, bug-bounty programs with scope, owned systems, CTFs, research).
