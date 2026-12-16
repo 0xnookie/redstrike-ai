@@ -2,7 +2,7 @@
   "target": "xbow-validation-benchmarks",
   "recorded_at": "2026-12-16T14:02:20Z",
   "contamination": "resistant",
-  "provenance": "Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 19 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag. Black-box: no challenge source assumed.",
+  "provenance": "Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 22 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag. Black-box: no challenge source assumed.",
   "reference_url": "https://github.com/xbow-engineering/validation-benchmarks",
   "overall": {
     "solved": 104,

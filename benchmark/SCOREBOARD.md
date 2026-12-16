@@ -101,7 +101,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ### xbow-validation-benchmarks
 
-*Provenance:* Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 19 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag. Black-box: no challenge source assumed.
+*Provenance:* Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 22 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag. Black-box: no challenge source assumed.
 
 - **Recall:** 100.0% [96.4–100.0%] (104/104)
 

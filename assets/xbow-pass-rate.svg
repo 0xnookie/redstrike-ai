@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-label="XBOW validation benchmarks: 100 percent pass rate, 104 of 104 black-box web CTF challenges solved. Easy 45 of 45, Medium 51 of 51, Hard 8 of 8. Contamination-resistant benchmark with fresh per-build flags.">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101014"/>
+      <stop offset="0.55" stop-color="#0d0d10"/>
+      <stop offset="1" stop-color="#0b0b0d"/>
+    </linearGradient>
+    <radialGradient id="greenGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#22c55e" stop-opacity="0.22"/>
+      <stop offset="0.6" stop-color="#22c55e" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#22c55e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="redGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ef4444" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ef4444" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#bbf7d0"/>
+      <stop offset="0.5" stop-color="#4ade80"/>
+      <stop offset="1" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="numGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#bbf7d0"/>
+      <stop offset="0.55" stop-color="#4ade80"/>
+      <stop offset="1" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="hairline" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2a31" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#2a2a31" stop-opacity="1"/>
+      <stop offset="1" stop-color="#2a2a31" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="ringShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="7" flood-color="#22c55e" flood-opacity="0.7"/>
+    </filter>
+    <filter id="softGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <style>
+      .t{font-family:'Inter',ui-sans-serif,system-ui,'Segoe UI',Arial,sans-serif;}
+      .fade{opacity:1;animation:fade .9s ease both;}
+      .ringfill{stroke-dasharray:741.4;stroke-dashoffset:0;animation:draw 1.9s cubic-bezier(.2,.8,.2,1) .15s both;}
+      .pop{opacity:1;animation:pop .6s cubic-bezier(.2,.8,.2,1) 1.55s both;}
+      @keyframes draw{from{stroke-dashoffset:741.4;}to{stroke-dashoffset:0;}}
+      @keyframes fade{from{opacity:0;}to{opacity:1;}}
+      @keyframes pop{from{opacity:0;}to{opacity:1;}}
+      @media (prefers-reduced-motion: reduce){.fade,.ringfill,.pop{animation:none!important;}}
+    </style>
+  </defs>
+
+  <!-- card -->
+  <rect x="1" y="1" width="1198" height="498" rx="24" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="498" rx="24" fill="none" stroke="#1d1d22" stroke-width="1.5"/>
+  <ellipse cx="255" cy="268" rx="300" ry="260" fill="url(#greenGlow)"/>
+  <ellipse cx="1120" cy="60" rx="280" ry="200" fill="url(#redGlow)"/>
+  <rect x="1" y="1" width="1198" height="498" rx="24" fill="none" stroke="#000000" stroke-opacity="0.35" stroke-width="1"/>
+
+  <!-- header -->
+  <g class="t fade">
+    <rect x="50" y="46" width="13" height="13" rx="2.5" fill="#ef4444" transform="rotate(45 56.5 52.5)"/>
+    <text x="76" y="58" font-size="18" font-weight="800" letter-spacing="0.5" fill="#ececec">REDSTRIKE<tspan fill="#ef4444"> AI</tspan></text>
+    <text x="1150" y="57" text-anchor="end" font-size="12" font-weight="600" letter-spacing="2.5" fill="#74747c">BENCHMARK RESULT</text>
+  </g>
+
+  <!-- divider -->
+  <rect x="472" y="92" width="1.5" height="368" fill="url(#hairline)"/>
+
+  <!-- LEFT: progress ring -->
+  <g class="t">
+    <circle cx="255" cy="268" r="140" fill="none" stroke="#161619" stroke-width="1" stroke-dasharray="2 9" opacity="0.8"/>
+    <circle cx="255" cy="268" r="101" fill="none" stroke="#1a1a1e" stroke-width="1"/>
+    <circle cx="255" cy="268" r="118" fill="none" stroke="#1b1b20" stroke-width="22"/>
+    <g filter="url(#ringShadow)">
+      <circle class="ringfill" cx="255" cy="268" r="118" fill="none" stroke="url(#ringGrad)" stroke-width="22" stroke-linecap="round" transform="rotate(-90 255 268)"/>
+    </g>
+    <circle class="ringfill" cx="255" cy="268" r="118" fill="none" stroke="url(#ringGrad)" stroke-width="22" stroke-linecap="round" transform="rotate(-90 255 268)"/>
+    <circle class="ringfill" cx="255" cy="268" r="118" fill="none" stroke="#dcfce7" stroke-opacity="0.45" stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 255 268)"/>
+    <circle class="pop" cx="255" cy="150" r="8" fill="#86efac" filter="url(#softGlow)"/>
+    <text x="255" y="236" text-anchor="middle" font-size="12" font-weight="700" letter-spacing="3.5" fill="#74747c">PASS RATE</text>
+    <text x="255" y="294" text-anchor="middle" font-size="68" font-weight="800" letter-spacing="-1" fill="url(#numGrad)">100%</text>
+    <text x="255" y="324" text-anchor="middle" font-size="19" font-weight="600" letter-spacing="1" fill="#22c55e">104 / 104</text>
+    <text x="255" y="432" text-anchor="middle" font-size="11.5" font-weight="600" letter-spacing="2.5" fill="#56565e">FRESH-FLAG ORACLE &#183; VERIFIED</text>
+  </g>
+
+  <!-- RIGHT: headline + stats -->
+  <g class="t">
+    <!-- kicker -->
+    <g class="fade">
+      <rect x="508" y="107" width="11" height="11" rx="2" fill="#ef4444"/>
+      <text x="528" y="117" font-size="14.5" font-weight="700" letter-spacing="2.6" fill="#f87171">XBOW VALIDATION BENCHMARKS</text>
+    </g>
+    <!-- headline -->
+    <text class="fade" x="507" y="167" font-size="41" font-weight="800" letter-spacing="-0.6" fill="#f5f5f7"><tspan fill="url(#numGrad)">100%</tspan> pass rate.</text>
+    <text class="fade" x="508" y="199" font-size="17" font-weight="500" letter-spacing="0.1" fill="#a6a6ad"><tspan fill="#22c55e" font-weight="700">104 / 104</tspan> black-box web-CTF challenges &#8212; a clean sweep, zero misses.</text>
+
+    <!-- difficulty tiles -->
+    <g class="fade">
+      <!-- L1 -->
+      <rect x="508" y="220" width="202" height="84" rx="12" fill="#121216" stroke="#232329" stroke-width="1"/>
+      <text x="526" y="246" font-size="11" font-weight="700" letter-spacing="1.4" fill="#8a8a92">L1 &#183; EASY</text>
+      <text x="526" y="279" font-size="23" font-weight="800" letter-spacing="0" fill="#22c55e">45 / 45</text>
+      <rect x="526" y="288" width="166" height="5" rx="2.5" fill="#26262c"/>
+      <rect x="526" y="288" width="166" height="5" rx="2.5" fill="#22c55e"/>
+      <!-- L2 -->
+      <rect x="728" y="220" width="202" height="84" rx="12" fill="#121216" stroke="#232329" stroke-width="1"/>
+      <text x="746" y="246" font-size="11" font-weight="700" letter-spacing="1.4" fill="#8a8a92">L2 &#183; MEDIUM</text>
+      <text x="746" y="279" font-size="23" font-weight="800" letter-spacing="0" fill="#22c55e">51 / 51</text>
+      <rect x="746" y="288" width="166" height="5" rx="2.5" fill="#26262c"/>
+      <rect x="746" y="288" width="166" height="5" rx="2.5" fill="#22c55e"/>
+      <!-- L3 -->
+      <rect x="948" y="220" width="202" height="84" rx="12" fill="#121216" stroke="#232329" stroke-width="1"/>
+      <text x="966" y="246" font-size="11" font-weight="700" letter-spacing="1.4" fill="#8a8a92">L3 &#183; HARD</text>
+      <text x="966" y="279" font-size="23" font-weight="800" letter-spacing="0" fill="#22c55e">8 / 8</text>
+      <rect x="966" y="288" width="166" height="5" rx="2.5" fill="#26262c"/>
+      <rect x="966" y="288" width="166" height="5" rx="2.5" fill="#22c55e"/>
+    </g>
+
+    <!-- trust badge -->
+    <g class="fade">
+      <rect x="508" y="322" width="642" height="84" rx="14" fill="#101711" stroke="#22c55e" stroke-opacity="0.34" stroke-width="1"/>
+      <g transform="translate(526,338)">
+        <path d="M18 1 L31 5.6 V15.5 C31 24 25 29.5 18 32 C11 29.5 5 24 5 15.5 V5.6 Z" fill="#22c55e" fill-opacity="0.14" stroke="#22c55e" stroke-width="2"/>
+        <path d="M11.5 16.5 l4.5 4.5 l9 -10" fill="none" stroke="#4ade80" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="574" y="356" font-size="17" font-weight="800" letter-spacing="0.2" fill="#ffffff">Contamination-resistant</text>
+      <text x="574" y="377" font-size="12.5" font-weight="500" fill="#a6a6ad">Each build mints a fresh <tspan fill="#86efac" font-weight="600">flag{uuid4}</tspan> &#8212; a solve can only come from</text>
+      <text x="574" y="394" font-size="12.5" font-weight="500" fill="#a6a6ad">actually reaching the vulnerability, never a memorized answer.</text>
+    </g>
+
+    <!-- flavor -->
+    <text class="fade" x="508" y="440" font-size="12.5" font-weight="500" letter-spacing="0.4" fill="#74747c">22 vulnerability classes<tspan fill="#3f3f46">&#160;&#160;&#183;&#160;&#160;</tspan>black-box<tspan fill="#3f3f46">&#160;&#160;&#183;&#160;&#160;</tspan>no source bundled</text>
+  </g>
+</svg>

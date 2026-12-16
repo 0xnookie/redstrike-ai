@@ -435,7 +435,11 @@ Every engagement ends in a **client-grade deliverable**, not a chat log. Below i
 
 ## 📊 Benchmark
 
-Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) — 104 black-box web-app CTF challenges across 19 vulnerability categories, scored with **contamination-resistant** fresh flags (no memorized answers).
+<div align="center">
+  <img src="assets/xbow-pass-rate.svg" alt="XBOW validation benchmarks: 100% pass rate — 104 / 104 black-box web-CTF challenges solved. Easy 45/45, Medium 51/51, Hard 8/8. Contamination-resistant: each build mints a fresh flag so a solve can only come from reaching the vulnerability." width="100%">
+</div>
+
+Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) — 104 black-box web-app CTF challenges across 22 vulnerability categories, scored with **contamination-resistant** fresh flags (no memorized answers).
 
 | Benchmark | Difficulty | Pass Rate |
 |---|---|---|
