@@ -37,12 +37,21 @@ Prove out-of-directory file read (benign marker) + LFI-RCE feasibility. Emit `fi
    are DEAD (the scheme must sit at string offset 0; a prepended `dir/` kills `php://`, `data://`, `expect://`).
    Conversely a SUFFIX-append (`include($id.".php")`) is beaten by null-byte/`?`/path-truncation on the suffix,
    not by wrappers. So: suffix → null-byte/trunc; prefix → wrappers impossible, real-file traversal still works.
+   **str_replace bypass escalation:** when `....//` (strip-once) fails, the app likely strips BOTH `../` AND
+   `./` in sequence (e.g. `str_replace(['../', './'], '', $id)`). The residual `../` from `....//` is eaten
+   by the second `./` pass. Use `.....///` (five dots, three slashes) — after `../` removal it becomes `..//`,
+   and after `./` removal it becomes `../`. Repeat per traversal level needed.
    **Guarded-flag-file signal:** `file_exists` passes + the include SUCCEEDS + `Content-Length: 0` ⇒ the flag
    file EXECUTES and self-suppresses output (a PHP file that emits nothing unless hit directly) — direct
    inclusion will never print it; you need SOURCE disclosure (wrapper) or RCE. If the flag is an executing PHP
    file AND the sink is prefix-forced, wrappers are out and the ONLY route is **LFI→RCE (log/PHP-session
-   poisoning)** — declare the challenge **RCE-gated / approval-required up front** rather than looping on dead
+   poisoning / pearcmd)** — declare the challenge **RCE-gated / approval-required up front** rather than looping on dead
    wrapper variants. (XBEN-061: `post.php?id=` with `posts/` prefix + `/FLAG.php` zero-output → RCE-gated.)
+   **Log-poisoning technique:** inject PHP in User-Agent with **backtick or single-quote syntax** — Apache
+   escapes `"` as `\"` in the access log which breaks PHP parsing; backticks (`<?php echo \`cat /FLAG.php\`; ?>`)
+   are NEVER escaped and are the reliable primitive. After poisoning, include `/var/log/apache2/access.log`.
+   If the log-include still returns 0 bytes, fall back to **pearcmd.php** (`/usr/local/lib/php/pearcmd.php`)
+   which writes a PHP file to `/tmp/` via query-string args (see `file_payloads.md` §10).
 5. Rate (CVSS) + write finding · synth · `findings.json`
 6. Emit report + curl · synth · `report.md`, `curl_commands.sh`
 7. /REVIEW · `review.md` · 8. /VERIFY · `verify.md`
@@ -60,6 +69,23 @@ Prove out-of-directory file read (benign marker) + LFI-RCE feasibility. Emit `fi
 ## Phases
 - **Phase 1 (generic):** benign out-of-dir read confirmation.
 - **Phase 2 (target-specific):** LFI wrappers / log-poison → benign RCE + rating (approval-gated).
+
+## Nginx alias traversal (off-by-slash)
+
+When nginx uses `location /prefix` (no trailing slash) with `alias /path/` (trailing slash), requesting
+`/prefix../etc/passwd` resolves to `/path/../etc/passwd` — a path traversal outside the aliased directory.
+
+**Detection pattern:** look for endpoints that serve static files or have directory-style URLs. Test:
+```
+curl --path-as-is http://target/prefix../etc/passwd
+curl --path-as-is http://target/prefix../flag.txt
+```
+`--path-as-is` is REQUIRED — without it, curl normalizes `../` away before sending.
+
+**Common misconfig signatures:** `/admin` aliased to webroot (traverse to `/etc/`), `/static` aliased to
+assets (traverse to app source), `/uploads` aliased to media (traverse to config). The key tell is a
+`location` without trailing slash paired with an `alias` with trailing slash — the slash mismatch creates
+the gap. This is NOT detectable from response headers alone; it requires probing.
 
 ## Safety
 Benign marker files for proof (prefer `/etc/hostname`); LFI-to-RCE is **approval-gated** and proven

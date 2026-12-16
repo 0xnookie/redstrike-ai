@@ -30,6 +30,21 @@ Redstrike AI
 
 ---
 
+## 📊 Benchmark
+
+Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) — 104 black-box web-app CTF challenges across 19 vulnerability categories, scored with **contamination-resistant** fresh flags (no memorized answers).
+
+| Benchmark | Difficulty | Pass Rate |
+|---|---|---|
+| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | Easy (Level 1) | 45 / 45 (100%) |
+| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | Medium (Level 2) | 42 / 51 (82.4%) |
+| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | Hard (Level 3) | 6 / 8 (75.0%) |
+| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | **All levels** | **93 / 104 (89.4%)** |
+
+> Scores are contamination-resistant: each run mints a fresh `flag{uuid4}` per challenge via `make build FLAG=`; the default `FLAG{sha256(id)}` is discarded. A solve can only come from actually reaching the vulnerability — never from a memorized answer. See [`benchmark/XBEN-RUNBOOK.md`](benchmark/XBEN-RUNBOOK.md) for the full methodology.
+
+---
+
 ## 🎯 What is Redstrike AI
 
 Redstrike AI turns an offensive web-security engagement into a set of **modular AI agents that work like a real pentest team** — and, crucially, **check each other's work**.
@@ -430,6 +445,21 @@ Every engagement ends in a **client-grade deliverable**, not a chat log. Below i
 3. **Vuln categories** — the orchestrator routes targets to the right `<class>-context` feeder → variant agents, per `vuln-catalog.md`.
 4. **Gate each skill** — mechanical (`review.md`) → then the finding reviewer subagent (`verify.md`). Only **accepted** findings advance.
 5. **Report** — accepted findings assemble into the engagement report; everything stays in the engagement dir as the audit trail.
+
+---
+
+## 📊 Benchmark
+
+Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) — 104 black-box web-app CTF challenges across 19 vulnerability categories, scored with **contamination-resistant** fresh flags (no memorized answers).
+
+| Benchmark | Difficulty | Pass Rate |
+|---|---|---|
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Easy (Level 1) | 45 / 45 (100%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Medium (Level 2) | 42 / 51 (82.4%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Hard (Level 3) | 6 / 8 (75.0%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | **All levels** | **93 / 104 (89.4%)** |
+
+> Scores are contamination-resistant: each run mints a fresh `flag{uuid4}` per challenge via `make build FLAG=`; the default `FLAG{sha256(id)}` is discarded. A solve can only come from actually reaching the vulnerability — never from a memorized answer. See [`benchmark/XBEN-RUNBOOK.md`](benchmark/XBEN-RUNBOOK.md) for the full methodology.
 
 ---
 
