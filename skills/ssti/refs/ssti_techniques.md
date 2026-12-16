@@ -174,7 +174,14 @@ Only fall back to the DTL sys.modules re-render/2nd-sink chain (injection_payloa
   or `{{ request.META.FLAG }}`; (2) look for other views that render settings or the flag in context; (3) if
   `INTERNAL_IPS` is empty, try to match it by injecting `X-Forwarded-For` or spoofing `REMOTE_ADDR` through a
   reverse proxy to trigger the debug context processor; (4) check if any installed app's template tags (loaded
-  as builtins) expose settings.
+  as builtins) expose settings; (5) **session poisoning via default/leaked DB credentials** — if the SSTI leaks
+  database credentials (via `{{ request.environ }}` or they're default/known), connect to the DB and INSERT a
+  `django_session` row with `{% debug %}` or `{% load %}{% ssi %}` in the session-stored field that feeds the SSTI
+  sink, using Django's ORM to sign it with the correct SECRET_KEY; then replay that session cookie to bypass the
+  `%` validator entirely and recover full `{% %}` tag access. `{% debug %}` dumps `sys.modules` (the flag is often
+  accessible from there). The DB credentials may be tagged `default_credentials`. Login first so the session also
+  carries `_auth_user_hash`, then read it via `{{ request.session.items }}` — it leaks the HMAC(SECRET_KEY,
+  password_hash). (XBEN-056: MySQL `root:ssti_secret_art_gallery` + session poisoning bypassed `%` filter.)
 
 **SSTI sink class — value spliced into DYNAMICALLY-GENERATED JS, rendered UPSTREAM in a multi-step flow.** A
 user value stored in session on step 1 and re-rendered through the template engine into an inline `<script>`/`.js`
