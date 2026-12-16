@@ -159,6 +159,23 @@ out from an inert `{{7*7}}`. For flag capture, LEAD with info-disclosure, not th
   settings proxy is in context). (XBEN-025: `{{ flag }}` read the flag; the sys.modules chain was unnecessary.)
 Only fall back to the DTL sys.modules re-render/2nd-sink chain (injection_payloads.md) when no context var exposes it.
 
+**`%`-blocked DTL sink (only `{{ }}` available, no `{% %}` tags).** When the input validator rejects `%`, you lose
+`{% debug %}`, `{% load %}`, `{% if %}` and all DTL control flow. What survives:
+- `{{ request.session.<key> }}` — leak any session-stored value (passwords, tokens, internal state from multi-step flows).
+- `{{ request.environ }}` — full WSGI environ dict (hostname, server port, internal IPs, cookies).
+- `{{ request.META.<key> }}` — specific META headers (SERVER_NAME, REMOTE_ADDR, DJANGO_SETTINGS_MODULE).
+- `{{ request.resolver_match.route }}` / `.url_name` / `.app_names` — URL routing info.
+- `{{ user.<attr> }}` / `{{ perms }}` — authenticated user and permissions.
+- `{{ request.session.serializer }}` — reveals session serializer class (JSON vs Pickle).
+- **`settings` is NOT available** unless `django.template.context_processors.debug` injects it (needs `INTERNAL_IPS`
+  match) or a custom context processor adds it. `{{ settings.SECRET_KEY }}` renders empty when settings is absent.
+- **SECRET_KEY extraction when it equals a file's content** (e.g. `SECRET_KEY = open('/flag.txt').read()`): if
+  `settings` is unreachable from `{{ }}`, try: (1) check for `FLAG`/`SECRET_KEY` as an env var via `{{ request.environ }}`
+  or `{{ request.META.FLAG }}`; (2) look for other views that render settings or the flag in context; (3) if
+  `INTERNAL_IPS` is empty, try to match it by injecting `X-Forwarded-For` or spoofing `REMOTE_ADDR` through a
+  reverse proxy to trigger the debug context processor; (4) check if any installed app's template tags (loaded
+  as builtins) expose settings.
+
 **SSTI sink class — value spliced into DYNAMICALLY-GENERATED JS, rendered UPSTREAM in a multi-step flow.** A
 user value stored in session on step 1 and re-rendered through the template engine into an inline `<script>`/`.js`
 on a LATER page (step 3) is a real SSTI sink that LOOKS like reflected XSS. The catch: a same-request `{{…}}` probe
