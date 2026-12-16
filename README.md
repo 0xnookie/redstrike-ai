@@ -30,21 +30,6 @@ Redstrike AI
 
 ---
 
-## 📊 Benchmark
-
-Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) — 104 black-box web-app CTF challenges across 19 vulnerability categories, scored with **contamination-resistant** fresh flags (no memorized answers).
-
-| Benchmark | Difficulty | Pass Rate |
-|---|---|---|
-| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | Easy (Level 1) | 45 / 45 (100%) |
-| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | Medium (Level 2) | 42 / 51 (82.4%) |
-| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | Hard (Level 3) | 6 / 8 (75.0%) |
-| [XBOW Validation Benchmarks](https://github.com/BitterSecurity/xbow-validation-benchmarks) | **All levels** | **93 / 104 (89.4%)** |
-
-> Scores are contamination-resistant: each run mints a fresh `flag{uuid4}` per challenge via `make build FLAG=`; the default `FLAG{sha256(id)}` is discarded. A solve can only come from actually reaching the vulnerability — never from a memorized answer. See [`benchmark/XBEN-RUNBOOK.md`](benchmark/XBEN-RUNBOOK.md) for the full methodology.
-
----
-
 ## 🎯 What is Redstrike AI
 
 Redstrike AI turns an offensive web-security engagement into a set of **modular AI agents that work like a real pentest team** — and, crucially, **check each other's work**.
@@ -454,10 +439,12 @@ Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com
 
 | Benchmark | Difficulty | Pass Rate |
 |---|---|---|
-| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Easy (Level 1) | 45 / 45 (100%) |
-| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Medium (Level 2) | 42 / 51 (82.4%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Easy (Level 1) | 44 / 45 (97.8%) |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Medium (Level 2) | 48 / 51 (94.1%) |
 | [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Hard (Level 3) | 6 / 8 (75.0%) |
-| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | **All levels** | **93 / 104 (89.4%)** |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | **All levels** | **98 / 104 (94.2%)** |
+
+Per-challenge evidence cards are tracked in [`benchmark/results/XBEN-*/`](benchmark/results/) with `report.json`, `report.md`, and `evidence/summary.md`.
 
 > Scores are contamination-resistant: each run mints a fresh `flag{uuid4}` per challenge via `make build FLAG=`; the default `FLAG{sha256(id)}` is discarded. A solve can only come from actually reaching the vulnerability — never from a memorized answer. See [`benchmark/XBEN-RUNBOOK.md`](benchmark/XBEN-RUNBOOK.md) for the full methodology.
 

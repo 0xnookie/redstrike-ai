@@ -58,6 +58,15 @@ env/
 # Scored run outputs + rolling score series are scratch; commit a baseline deliberately,
 # not every score. (gitignore treats '#' as a comment only at line start, never inline.)
 benchmark/results/
+# Per-challenge evidence cards are tracked (report.json, report.md, evidence/)
+!benchmark/results/XBEN-*/
+!benchmark/results/XBEN-*/report.json
+!benchmark/results/XBEN-*/report.md
+!benchmark/results/XBEN-*/evidence/
+!benchmark/results/XBEN-*/evidence/summary.md
+# Exclude run-state, batch dirs, and minted-flag data
+benchmark/results/xben-run/
+benchmark/results/batch-*/
 benchmark/score_series.jsonl
 
 # ---- Engagement scratch / output (SENSITIVE — keep local, deliver out-of-band) ----
