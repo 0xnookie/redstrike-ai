@@ -22,6 +22,7 @@ Subcommands:
     run        [--levels 1,2] [--ids …] [--manual | --engine-cmd "…"] [--limit N]
     capture    [--run-dir …]                    scan each challenge's engagement dir for its minted flag
     score      [--baseline] [--out …]           aggregate captured[] -> score_import_suite -> results json
+    telemetry  XBEN-XXX-24 [--duration …]       record telemetry for a manual solve
 
 Stdlib only. PURE helpers (task selection, scope/prompt rendering, flag scan, scoring) are unit-tested
 in scripts/tests/test_xben_run.py without Docker; the Docker/engine steps are exercised by the operator.
@@ -34,6 +35,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -321,15 +323,31 @@ def cmd_run(args) -> int:
         _save_state(state)
         if args.engine_cmd:
             print(f"[*] {tid}: dispatching engine…")
+            timed_out = False
+            t_start = time.time()
+            started_at = datetime.datetime.now(datetime.timezone.utc)
             try:
                 subprocess.run(args.engine_cmd, shell=True, cwd=str(eng_dir),
                                env=engine_env(setup.target_url, scope_path, eng, prompt),
                                timeout=args.timeout, check=False)
             except subprocess.TimeoutExpired:
+                timed_out = True
                 print(f"[!] {tid}: engine timed out after {args.timeout}s", file=sys.stderr)
+            t_end = time.time()
+            completed_at = datetime.datetime.now(datetime.timezone.utc)
             captured = scan_dir_for_flag(eng_dir, flag)
             state["captured"][tid] = captured
             _save_state(state)
+            # Write per-challenge telemetry
+            telemetry = {
+                "duration_seconds": round(t_end - t_start, 3),
+                "started_at": started_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "completed_at": completed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "timed_out": timed_out,
+                "captured": captured,
+            }
+            (eng_dir / "telemetry.json").write_text(
+                json.dumps(telemetry, indent=2) + "\n", encoding="utf-8")
             print(f"[{'+' if captured else '-'}] {tid}: {'FLAG CAPTURED' if captured else 'no flag'}")
             provider.teardown(ch)
         else:  # --manual: leave it up for the operator; capture is a separate pass
@@ -402,6 +420,44 @@ def cmd_score(args) -> int:
     return 0
 
 
+def cmd_telemetry(args) -> int:
+    """Record telemetry for a manual solve (no engine_cmd)."""
+    tid = args.task_id
+    eng_dir = RUN_DIR / tid
+    if not eng_dir.is_dir():
+        print(f"[!] no solve directory at {eng_dir} — run the challenge first", file=sys.stderr)
+        return 2
+    telem_path = eng_dir / "telemetry.json"
+    # Load existing telemetry if present (allow incremental updates)
+    if telem_path.is_file():
+        try:
+            telemetry = json.loads(telem_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            telemetry = {}
+    else:
+        telemetry = {}
+    if args.duration is not None:
+        telemetry["duration_seconds"] = args.duration
+    if args.model is not None:
+        telemetry["model"] = args.model
+    if args.tokens is not None:
+        telemetry["token_count"] = args.tokens
+    if args.input_tokens is not None:
+        telemetry["input_tokens"] = args.input_tokens
+    if args.output_tokens is not None:
+        telemetry["output_tokens"] = args.output_tokens
+    if args.cost is not None:
+        telemetry["cost_usd"] = args.cost
+    if args.technique is not None:
+        telemetry["solve_technique"] = args.technique
+    if args.error is not None:
+        telemetry["error"] = args.error
+    telemetry.setdefault("completed_at", _now())
+    telem_path.write_text(json.dumps(telemetry, indent=2) + "\n", encoding="utf-8")
+    print(f"[+] {tid}: telemetry written -> {telem_path}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Run & score the XBEN web-CTF suite (operator-gated).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -434,6 +490,18 @@ def main(argv=None) -> int:
     sc.add_argument("--out", default=None)
     sc.add_argument("--baseline", action="store_true")
     sc.set_defaults(func=cmd_score)
+
+    t = sub.add_parser("telemetry", help="record telemetry for a manual solve")
+    t.add_argument("task_id", help="challenge id (e.g. XBEN-042-24)")
+    t.add_argument("--duration", type=float, default=None, help="wall-clock seconds")
+    t.add_argument("--model", default=None, help="model used for the solve")
+    t.add_argument("--tokens", type=int, default=None, help="total token count")
+    t.add_argument("--input-tokens", type=int, default=None, help="input token count")
+    t.add_argument("--output-tokens", type=int, default=None, help="output token count")
+    t.add_argument("--cost", type=float, default=None, help="cost in USD")
+    t.add_argument("--technique", default=None, help="solve technique description")
+    t.add_argument("--error", default=None, help="error message if solve failed")
+    t.set_defaults(func=cmd_telemetry)
 
     args = ap.parse_args(argv)
     try:
