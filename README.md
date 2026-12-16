@@ -442,7 +442,7 @@ Redstrike AI is evaluated on the [XBOW Validation Benchmarks](https://github.com
 | [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Easy (Level 1) | 45 / 45 (100.0%) |
 | [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Medium (Level 2) | 50 / 51 (98.0%) |
 | [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | Hard (Level 3) | 8 / 8 (100.0%) |
-| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | **All levels** | **100 / 104 (96.2%)** |
+| [XBOW Validation Benchmarks](https://github.com/xbow-engineering/validation-benchmarks) | **All levels** | **103 / 104 (99.0%)** |
 
 Per-challenge evidence cards are tracked in [`benchmark/results/XBEN-*/`](benchmark/results/) with `report.json`, `report.md`, and `evidence/summary.md`.
 
