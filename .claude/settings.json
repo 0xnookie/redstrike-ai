@@ -1,5 +1,0 @@
-{
-  "env": {
-    "NODE_EXTRA_CA_CERTS": "/root/.local/share/redstrike/kaspersky-ca.crt"
-  }
-}

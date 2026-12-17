@@ -17,6 +17,10 @@ desktop.ini
 *.sublime-workspace
 *.sublime-project
 
+# ---- Claude Code local settings ----
+.claude/settings.json
+.claude/settings.local.json
+
 # ---- Environment / secrets ----
 .env
 .env.*
