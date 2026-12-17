@@ -67,20 +67,48 @@ class TestDeferGate(unittest.TestCase):
         return sg.evaluate("Bash", {"command": cmd}, _SCOPE, _PROT, pathlib.Path("/eng"), **kw)["decision"]
 
     def test_unapproved_shell_defers(self):
-        self.assertEqual(self._d("echo hi", defer=True), "defer")
+        self.assertEqual(self._d("whoami", defer=True), "defer")  # not read-only, no pre-allow → defer
 
     def test_pre_allowed_glob_passes(self):
         self.assertEqual(self._d("nmap -sV a.com", defer=True, bash_allow=["nmap *"]), "pass")
 
     def test_approved_fingerprint_passes(self):
-        fp = sg.fingerprint("Bash", {"command": "echo hi"})
-        self.assertEqual(self._d("echo hi", defer=True, approvals=frozenset([fp])), "pass")
+        fp = sg.fingerprint("Bash", {"command": "whoami"})
+        self.assertEqual(self._d("whoami", defer=True, approvals=frozenset([fp])), "pass")
 
     def test_out_of_scope_denies_even_in_defer(self):
         self.assertEqual(self._d("curl https://evil-x.example-attacker.com/", defer=True), "deny")
 
     def test_no_defer_mode_passes(self):
-        self.assertEqual(self._d("echo hi"), "pass")  # interactive: not deferred
+        self.assertEqual(self._d("whoami"), "pass")  # interactive: not deferred
+
+    def test_readonly_local_reads_pass_without_approval(self):
+        # The orchestrator inspects its own ledgers with ls/cat/find/grep; these are the shell form
+        # of the always-allowed Read/Grep/Glob tools and must PASS, not defer — otherwise an
+        # autonomous run livelocks re-deferring the same `ls` every resumed leg (see the Kali report).
+        for cmd in (
+            "ls -la /eng/engagements/x/",
+            "ls -la /eng/host-discovery/ 2>/dev/null && cat /eng/notebook.json",
+            "find . -maxdepth 2 -name '*.json' -not -path './runtime/*' 2>/dev/null | sort",
+            'ls -d */ 2>/dev/null; echo "==="; ls *.json 2>/dev/null; echo "==="; cat surface_ledger.json',
+            "cat /eng/coverage_ledger.json",
+            "grep -r token /eng/content-discovery/",
+        ):
+            self.assertEqual(self._d(cmd, defer=True), "pass", cmd)
+
+    def test_readonly_fastpath_does_not_wave_through_danger(self):
+        # the fast-path is read-only only: writes, exec, network and shell-spawn still defer/deny
+        for cmd in (
+            "cat /etc/passwd > /tmp/out",            # redirect to a file = a write
+            "find . -name '*.py' -delete",           # find that deletes
+            "find . -type f -exec rm {} ;",          # find that executes
+            "cat urls.txt | xargs curl",             # pipes into a non-read-only command
+            "echo pwned | sh",                       # pipe to shell
+            "ls $(whoami)",                           # command substitution
+            "tail -f /var/log/syslog",               # follow never returns
+            "rm -rf /eng",                            # destructive
+        ):
+            self.assertIn(self._d(cmd, defer=True), ("defer", "deny"), cmd)
 
 
 class TestAutonomousArgv(unittest.TestCase):

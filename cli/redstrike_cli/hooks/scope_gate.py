@@ -338,6 +338,62 @@ def hard_risk_tags(cmd: str) -> list:
     return tags
 
 
+# Read-only, non-network, LOCAL shell commands — the coreutils equivalents of the Read/Grep/Glob
+# tools the agent already runs freely. In an autonomous (defer) run these must PASS rather than
+# defer: the orchestrator inspects its own engagement ledgers with ls/cat/find/grep, and deferring
+# those stalls the whole run on benign reads — every resumed leg re-defers the same `ls`, burning
+# budget for zero progress. TIGHT + fail-closed: a command qualifies only when EVERY pipeline/
+# sequence segment starts with one of these heads, with no command substitution, no file
+# write/redirect (bar >/dev/null and 2>&1), no exec-capable predicate, and no following tail.
+# Out-of-scope hosts and mutating HTTP are already ruled out before this check runs.
+_READONLY_HEADS = frozenset({
+    "ls", "cat", "head", "tail", "wc", "stat", "file", "pwd", "echo", "printf",
+    "find", "tree", "du", "df", "realpath", "dirname", "basename", "readlink",
+    "cut", "sort", "uniq", "nl", "tac", "rev", "comm", "column",
+    "grep", "egrep", "fgrep", "rg", "jq", "yq",
+})
+# find predicates that RUN a command or WRITE a file — a find carrying any of these is not read-only.
+_FIND_ACTIVE = ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls")
+# The only redirects a read-only command may carry: stderr/stdout discarded or merged (never a file).
+_SAFE_REDIRECTS = ("2> /dev/null", "2>/dev/null", "&> /dev/null", "&>/dev/null", "> /dev/null",
+                   ">/dev/null", "1>/dev/null", ">&/dev/null", "2>&1")
+_SEGMENT_SPLIT = re.compile(r"\|\||&&|[|;&]")
+
+
+def readonly_local_command(cmd: str) -> bool:
+    """True when `cmd` is a safe, read-only, local-filesystem command (ls/cat/find/grep/…) with no
+    network reach, no writes and no command execution — the shell form of the always-allowed read
+    tools. Conservative: anything it is unsure about returns False (the command then defers as before)."""
+    s = (cmd or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    if "$(" in s or "`" in s or ">(" in s or "<(" in s:   # command / process substitution
+        return False
+    if any(tok in low for tok in _FIND_ACTIVE):           # find -exec/-delete/… runs or writes
+        return False
+    stripped = s
+    for r in _SAFE_REDIRECTS:                             # drop the one allowed redirect shape
+        stripped = stripped.replace(r, " ")
+    if ">" in stripped or "<" in stripped:               # any leftover redirect = a write/here-doc
+        return False
+    saw = False
+    for seg in _SEGMENT_SPLIT.split(stripped):
+        seg = seg.strip()
+        if not seg:
+            continue
+        saw = True
+        tok = seg.split()[0]
+        if "=" in tok:                                    # VAR=val prefix hides the real command
+            return False
+        head = tok.rsplit("/", 1)[-1]                     # basename: /bin/ls -> ls
+        if head not in _READONLY_HEADS:
+            return False
+        if head == "tail" and ("-f" in seg.split() or "--follow" in seg):   # follow never returns
+            return False
+    return saw
+
+
 # --- host / scope matching --------------------------------------------------
 def normalize_host(h: str) -> str:
     h = h.strip().lower().rstrip(".")
@@ -659,6 +715,13 @@ def evaluate(
             fp = fingerprint(tool_name, tool_input)
             if fp in approvals:
                 return _pass()  # operator approved this exact command earlier (human sign-off)
+            # Benign, read-only, LOCAL inspection (ls/cat/find/grep …) is the shell form of the
+            # always-allowed Read/Grep/Glob tools — it reaches no network and writes nothing, so it
+            # must PASS rather than defer. Without this the orchestrator stalls reading its own
+            # engagement ledgers: every resumed leg re-defers the same `ls`, burning budget for no
+            # progress. Out-of-scope hosts / mutating HTTP were already ruled out above.
+            if tool_name == "Bash" and readonly_local_command(cmd):
+                return _pass()
             # WRITE-DISCIPLINE (RoE §2 parity with rs_http): a mutating HTTP request to an in-scope
             # host needs a covering approval grant — else DENY (hard stop). rs_http.py commands
             # self-enforce + are skipped; RS_WRITE_GATE=0 disables this.
