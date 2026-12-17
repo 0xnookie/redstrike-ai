@@ -34,6 +34,11 @@ independent **`recall-audit` reviewer agent** (`.claude/agents/recall-audit.md`)
    - `un-reconverged` — run `python scripts/reconverge.py --validate <engagement>`: an un-converged
      re-convergence inbox (`reconvergence.md`) means surface discovered DURING the hunt (an internal host,
      a new identity, a leaked API base-url) was never routed back → a REAL-MISS to adjudicate.
+   - `observed-untracked-surface` — run `python scripts/surface_observed.py --validate <engagement>`: an
+     endpoint TOUCHED on the wire (`runtime/http_log.jsonl` / proxy history) but absent from
+     `surface_ledger.json` was discovered mid-hunt and only NARRATED, never emitted — the voluntary-inbox
+     leak (`reconvergence.md` → mechanical backstop). Each is a REAL-MISS; recover with
+     `surface_observed.py --apply` then `reconverge.py --apply`, then re-hunt the re-opened classes.
    - `objective-unresolved` — **the completion axis ORTHOGONAL to class-coverage.** When scope.yaml declares
      `objectives:` (the client's STATED questions — "is customer PII reachable?", "can an unauth user take
      over an account?"), a class-coverage-clean engagement can still never ANSWER one. A declared objective

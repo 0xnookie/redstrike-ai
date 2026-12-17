@@ -2107,8 +2107,18 @@ def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
         _surface_drift_step(repo, eng, emit=emit)
     except Exception:
         pass
+    # 3b. WIRE RECONCILIATION: endpoints TOUCHED during the hunt (runtime/http_log.jsonl + proxy history)
+    #     that were never recorded as surface — the mechanical backstop for the one VOLUNTARY seam (an
+    #     executor that only NARRATED a new endpoint instead of emitting it). Fold the untracked delta into
+    #     the re-convergence inbox so #4's fixpoint routes it + re-opens the classes. Idempotent (dedups vs
+    #     inbox + ledger); best-effort — a missing script / log is a no-op.
+    try:
+        _run_script(repo, "surface_observed.py", ["--apply", "--engagement", str(eng)])
+    except Exception:
+        pass
     # 4. DETERMINISTIC RE-CONVERGENCE to a fixpoint (DELIVER 2): fold the mid-hunt discovery inbox (incl. #3's
-    #    drift) into the ledgers, re-opening the classes the new signal/surface routes to, until convergence.
+    #    drift + #3b's wire reconciliation) into the ledgers, re-opening the classes the new signal/surface
+    #    routes to, until convergence.
     try:
         _reconverge_to_fixpoint(repo, eng, emit=emit)
     except Exception:

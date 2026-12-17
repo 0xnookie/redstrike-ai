@@ -50,9 +50,29 @@ Once a consolidated report exists **and** a non-empty `reconvergence/inbox.jsonl
 report may not ship over mid-hunt discoveries that were never re-converged. No inbox ⇒ no gate
 (re-convergence is opportunistic: a clean engagement that discovered no new surface simply has none).
 
+## Mechanical backstop — the narrated-only leak (`surface_observed.py`)
+Step 1 (Emit) is the one **voluntary** seam in the framework: surface found mid-hunt is routed back only
+if an executor chooses to append it. When a new endpoint is merely **narrated** — "found
+`Account/ChangeEMail` (ATO vector)" in the run log — and never emitted, it slips past BOTH gates: the
+surface gate covers recon-time surface only, and this gate is inbox-conditional ("no inbox ⇒ no gate").
+
+The backstop closes that the way the write-gate closed the approvals gap — mechanically, keyed on
+**evidence not memory**. To discover an endpoint at all, a request had to cross the chokepoint that logs
+it: every bespoke request funnels through `rs_http` → `runtime/http_log.jsonl`, and proxied traffic is
+exported to `proxy-context/http_history.json`. `scripts/surface_observed.py` reconciles those against the
+surface ledger:
+- `--apply` folds every in-scope, exists-status **endpoint** touched on the wire but absent from the
+  ledger into this inbox as an `endpoint` observation (idempotent — never re-emits one already in the
+  inbox or ledger). The autonomous loop runs it between legs, **before** the fixpoint, so the emission is
+  routed + re-hunted in the same pass (`run_plan_steps` step 3b).
+- `--validate` is the detect half: `verify_completion.py` runs it at close as a HARD gate, so a
+  single-shot run that never reconciled still can't ship over a touched-but-untracked endpoint.
+Endpoints only (paths) — the clean signal; wire params are fuzzing-noisy and stay the feeders' job.
+
 ## How it composes
 - [`coverage.md`] accounts for every **class**; [`surface-ledger.md`] accounts for every **recon-time
-  surface element**; **re-convergence** accounts for surface **found during the hunt** and routes it back.
+  surface element**; **re-convergence** accounts for surface **found during the hunt** and routes it back
+  (`surface_observed.py` makes the mid-hunt emission mechanical, not just voluntary).
 - [`recall-audit.md`] — the "what did we miss?" reviewer also runs `reconverge.py --validate`; an
   un-converged inbox at close is a REAL-MISS to adjudicate, alongside `shallow-clear`/`untested-surface`.
 - [`mid-engagement-ir.md`] accounts for surface that **changed BETWEEN RUNS** (the target moved): on a re-run /
