@@ -241,15 +241,18 @@ _STRAY_RELOCATION = {
 def _hint_for(err: str, finding: dict) -> str:
     """A coercion hint for one schema-violation string, inferred from the finding's content. Empty when no
     specific coercion is known."""
-    # stdlib validator: "unexpected property 'X'"; jsonschema: "Additional properties are not allowed ('X' ...)"
-    m = re.search(r"unexpected property '([^']+)'", err) or re.search(r"'([^']+)' (?:was|were) unexpected", err)
+    # stdlib validator: "unexpected property 'X'"; jsonschema: "Additional properties are not allowed ('X', 'Y' were unexpected)"
+    m = re.search(r"unexpected property '([^']+)'", err)
     if m:
-        key = m.group(1)
         return _STRAY_RELOCATION.get(
-            key, "not in the schema (additionalProperties:false) -- relocate into an allowed field or drop")
+            m.group(1), "not in the schema (additionalProperties:false) -- relocate into an allowed field or drop")
     if "Additional properties are not allowed" in err:
+        keys = re.findall(r"'([^']+)'", err.split("not allowed")[1]) if "not allowed" in err else []
+        if keys:
+            fallback = "not in the schema (additionalProperties:false) -- relocate into an allowed field or drop"
+            return "  ".join(_STRAY_RELOCATION.get(k, fallback) for k in keys)
         return "a property is not in the schema (additionalProperties:false) -- relocate into an allowed field or drop"
-    if "/id:" in err and "does not match pattern" in err:
+    if "/id:" in err and "does not match" in err:
         return "allocate a conformant id: python scripts/finding_emit.py --alloc-id --engagement <dir>"
     if "/severity:" in err and "not one of" in err:
         sev = finding.get("severity")
@@ -365,11 +368,11 @@ def selftest() -> int:
                "evidence": "prose string", "reproduction": ["x"], "endpoint": "/e", "method": "GET"}
         viols = validate_finding(bad)
         blob = " ".join(v["error"] for v in viols)
-        assert "does not match pattern" in blob            # bad id
-        assert "'Low' not one of" in blob                  # severity case
-        assert "unexpected property 'endpoint'" in blob    # extra prop
-        assert "unexpected property 'method'" in blob
-        assert "expected array" in blob                    # string evidence
+        assert "does not match" in blob                     # bad id
+        assert "'Low'" in blob and "not one of" in blob   # severity case
+        assert "'endpoint'" in blob                        # extra prop
+        assert "'method'" in blob
+        assert "expected array" in blob or "is not of type 'array'" in blob  # string evidence
         hints = " ".join(v["hint"] for v in viols)
         assert "lowercase -> 'low'" in hints               # severity coercion hint
         assert "must be a LIST of {type,ref}" in hints     # evidence coercion hint
