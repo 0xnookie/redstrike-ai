@@ -655,6 +655,15 @@ def scope_yaml_to_json(path: Path):
             "commit": str(src.get("commit", "")),
             "branch": str(src.get("branch", "")),
         }
+    # Authorized-research traffic marker (bug-bounty / pentest ToS): surface it so the console header can
+    # show what rides on every in-scope request. Projected only when declared (see traffic-identity.md).
+    ti = doc.get("traffic_identity")
+    if isinstance(ti, dict) and (str(ti.get("user_agent") or "").strip()
+                                 or str(ti.get("header") or "").strip()):
+        out["traffic_identity"] = {
+            "user_agent": str(ti.get("user_agent", "")),
+            "header": str(ti.get("header", "")),
+        }
     return out
 
 

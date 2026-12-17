@@ -208,6 +208,20 @@ def render_scope_yaml(fields: dict) -> str:
             f"  commit: {_q(src.get('commit', ''))}\n"
             f"  branch: {_q(src.get('branch', ''))}\n"
         )
+    # Authorized-research traffic marker (bug-bounty / pentest ToS): an operator-chosen User-Agent
+    # and/or `Name: Value` identifier header that rides on every in-scope request so a program's
+    # WAF/SOC attributes the traffic. Emitted only when declared, so an engagement without it is
+    # byte-identical. The launcher exports it to $RS_USER_AGENT / $RS_ID_HEADER at run time.
+    ti = fields.get("traffic_identity") or {}
+    ti_ua = str(ti.get("user_agent") or "").strip() if isinstance(ti, dict) else ""
+    ti_hdr = str(ti.get("header") or "").strip() if isinstance(ti, dict) else ""
+    ti_block = ""
+    if ti_ua or ti_hdr:
+        ti_block = "\ntraffic_identity:       # authorized-research marker stamped on every in-scope request\n"
+        if ti_ua:
+            ti_block += f"  user_agent: {_q(ti_ua)}\n"
+        if ti_hdr:
+            ti_block += f"  header: {_q(ti_hdr)}\n"
     return f"""# Per-engagement scope & rules of engagement. Authored by the `redstrike` CLI.
 # The RoE gate (_contract/roe-gate.md) reads this before any ACTIVE action;
 # out-of-scope / closed-window => HARD STOP. This file is the signed canonical
@@ -239,6 +253,6 @@ rules:
 
 oob:
   collaborator: {_q(fields.get('oob', {}).get('collaborator', ''))}
-{source_block}
+{source_block}{ti_block}
 notes: {_q(fields.get('notes', 'Written authorization on file before the window opens.'))}
 """

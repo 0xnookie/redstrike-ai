@@ -47,6 +47,15 @@
         }
       }
     },
+    "traffic_identity": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "OPTIONAL authorized-research traffic marker (bug-bounty / pentest ToS). An operator-chosen User-Agent and/or `Name: Value` identifier header that rides on every in-scope request so a program's WAF/SOC attributes the traffic as authorized research. The launcher exports it to $RS_USER_AGENT / $RS_ID_HEADER so rs_http (bespoke probes), the autonomous worker tree, and the engine's own curl/browser all stamp the same marker. Projected from scope.yaml ONLY when declared; never derived from the operator's identity.",
+      "properties": {
+        "user_agent": { "type": "string", "description": "User-Agent (or UA token) for in-scope traffic." },
+        "header": { "type": "string", "description": "A `Name: Value` identifier header, e.g. 'X-Bug-Bounty: handle'." }
+      }
+    },
     "notes": { "type": "string" },
     "status": { "type": "string" },
     "source": { "type": "string", "description": "where the projection came from, e.g. scope.yaml." },

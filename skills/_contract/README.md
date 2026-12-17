@@ -113,6 +113,8 @@ A **hunter** (`<class>-hunter`, e.g. `xss-hunter`) is a Tier-3 MISSION agent tha
 
 Recon is read-only. Any skill that sends a payload, exploits, or changes target state imports [`roe-gate.md`](roe-gate.md): hard scope allowlist check before acting, human approval gate for exploitation/post-exploitation, immutable audit log. The mechanical gate will NOT catch an out-of-scope action — that is the RoE gate's altitude.
 
+At intake, alongside scope + authorization, every web-touching skill also honors two paired asks: the interception-proxy spine ([`proxy.md`](proxy.md) §0) and the authorized-research **traffic identity** ([`traffic-identity.md`](traffic-identity.md)) — the bug-bounty / pentest User-Agent + identifier header that, when declared, is stamped on every in-scope request across every rung of the [anti-automation ladder](anti-automation-ladder.md) (and set on the driven browser, [`browser-session.md`](browser-session.md)).
+
 ## Claude Code / Agent SDK mapping
 
 If you run Redstrike on the Claude Agent SDK: `SKILL.md` → a Skill, `verify.md` → a subagent (separate context is the point), `review.md` → a hook that shells out to `verify_completion.py`. The on-disk quad stays identical.

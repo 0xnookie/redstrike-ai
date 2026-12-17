@@ -198,6 +198,33 @@ def _default_client(parsed: dict) -> str:
     return "engagement"
 
 
+def _ask_traffic_identity(ask: Ask, stream) -> Optional[dict]:
+    """Ask for the authorized-research traffic marker. Many bug-bounty programs (HackerOne, Bugcrowd,
+    Intigriti, YesWeHack) REQUIRE you to tag your test traffic — a User-Agent token and/or an
+    identifier header specified by the program policy — so their WAF/SOC attributes authorized
+    research instead of blocking it. Both optional (Enter skips each). Returns the `traffic_identity`
+    block, or None. The marker is operator-chosen and rides on every in-scope request; it is never
+    derived from the operator's identity."""
+    def say(line: str = "") -> None:
+        print(line, file=stream)
+
+    say()
+    say(ui.style("  Traffic identity", ui.BOLD, stream=stream)
+        + ui.style("  —  many bug-bounty programs require you to tag test traffic (check the "
+                   "program policy). Enter skips each.", ui.DIM, stream=stream))
+    ua = (ask("  Research User-Agent (e.g. redstrike-h1-<handle>/1) [skip]: ") or "").strip()
+    hdr = (ask("  Identifier header 'Name: Value' (e.g. 'X-Bug-Bounty: <handle>') [skip]: ") or "").strip()
+    ti: dict = {}
+    if ua:
+        ti["user_agent"] = ua
+    if hdr:
+        if ":" in hdr and hdr.partition(":")[0].strip():
+            ti["header"] = hdr
+        else:
+            say(ui.warn("  ignoring header — expected 'Name: Value' with a colon.", stream=stream))
+    return ti or None
+
+
 def new_engagement(repo: Path, ask: Ask, *, operator: str, text: Optional[str] = None,
                    stream=None) -> Optional[str]:
     """Plain-language description → reviewed, authorized, signed scope.yaml. Returns the new
@@ -245,10 +272,14 @@ def new_engagement(repo: Path, ask: Ask, *, operator: str, text: Optional[str] =
         say(ui.warn("Not confirmed — nothing was written.", stream=stream))
         return None
 
+    traffic_identity = _ask_traffic_identity(ask, stream)
+
     # draft_fields carries the path/port advisories into notes; the operator's typed
     # authorization replaces the UNSIGNED placeholder only after the explicit confirmation above.
     fields = nlscopemod.draft_fields(parsed, client=client, nl_text=text, window=(start, end))
     fields["authorized_by"] = authorized_by
+    if traffic_identity:
+        fields["traffic_identity"] = traffic_identity
     try:
         eng_dir = engagement.scaffold(repo, fields, operator=operator)
     except FileExistsError:
