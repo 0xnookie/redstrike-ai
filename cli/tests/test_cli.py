@@ -347,18 +347,52 @@ class TestModelRoutingCLI(unittest.TestCase):
             self.assertIn("--model claude-test-opus", out)
             self.assertIn("--shard-models claude-a,claude-b", out)
 
-    def test_autonomous_default_omits_model_flag(self):
+    def test_autonomous_default_model_is_opus_4_6(self):
+        # Autonomous on the native engine with no pinned model defaults to Opus 4.6
+        # (launch.AUTONOMOUS_DEFAULT_MODEL), so the flag IS present in the built argv.
+        from redstrike_cli import launch
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            eid = self._init(repo)
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("ANTHROPIC_MODEL", None)         # no ambient model → the 4.6 default applies
+                with redirect_stdout(buf):
+                    rc = main(["--repo", str(repo), "--no-color", "--no-banner",
+                               "run", eid, "--autonomous", "--dry-run"])
+            out = buf.getvalue()
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(launch.AUTONOMOUS_DEFAULT_MODEL, "claude-opus-4-6")
+            self.assertIn(f"--model {launch.AUTONOMOUS_DEFAULT_MODEL}", out)
+            self.assertNotIn("--shard-models", out)
+
+    def test_autonomous_default_respects_configured_model(self):
+        # An operator's configured/exported ANTHROPIC_MODEL wins over the 4.6 autonomous default:
+        # a "default" fills in only when nothing else chose a model (and guards third-party gateways).
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            eid = self._init(repo)
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"ANTHROPIC_MODEL": "claude-configured-x"}, clear=False):
+                with redirect_stdout(buf):
+                    rc = main(["--repo", str(repo), "--no-color", "--no-banner",
+                               "run", eid, "--autonomous", "--dry-run"])
+            out = buf.getvalue()
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("--model", out)        # no --model flag forced → env ANTHROPIC_MODEL drives
+
+    def test_interactive_default_omits_model_flag(self):
+        # Interactive is unchanged: no pinned --model -> no flag, engine keeps the global default.
         with tempfile.TemporaryDirectory() as d:
             repo = pathlib.Path(d)
             eid = self._init(repo)
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = main(["--repo", str(repo), "--no-color", "--no-banner",
-                           "run", eid, "--autonomous", "--dry-run"])
+                           "run", eid, "--dry-run"])
             out = buf.getvalue()
             self.assertEqual(rc, 0, out)
-            self.assertNotIn("--model", out)        # no flag in the argv -> engine keeps the global default
-            self.assertNotIn("--shard-models", out)
+            self.assertNotIn("--model", out)
 
     def test_interactive_model_reaches_argv(self):
         with tempfile.TemporaryDirectory() as d:

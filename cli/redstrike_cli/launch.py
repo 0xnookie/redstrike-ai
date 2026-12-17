@@ -15,6 +15,12 @@ from . import roe as roemod
 from . import scope as scopemod
 from . import settings as settingsmod
 
+# Default model for an AUTONOMOUS run on the native Claude engine when the operator pins no --model
+# and selects no provider/profile. Autonomous is long-horizon, reasoning-heavy headless work, so it
+# defaults to Opus 4.6 rather than the interactive/global engine default. Interactive runs keep the
+# engine default (ANTHROPIC_MODEL); a third-party provider/profile governs its own model instead.
+AUTONOMOUS_DEFAULT_MODEL = "claude-opus-4-6"
+
 
 @dataclass
 class Prepared:

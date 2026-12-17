@@ -19,6 +19,7 @@ from . import browser_backend as browserbackendmod
 from . import containment
 from . import approvals as approvalsmod
 from . import fleet as fleetmod
+from . import home as homemod
 from . import engines as enginesmod
 from . import login_replay as loginmod
 from . import retest as retestmod
@@ -680,6 +681,18 @@ def cmd_run(args, repo: Path) -> int:
     # Hunt-start artifacts (auth.env materialize + toolchain snapshot) for BOTH modes — runs here,
     # before the autonomous split, since _run_autonomous is reached only through this path.
     _prelaunch_artifacts(eng_dir, repo)
+
+    # Autonomous on the native engine defaults to Opus 4.6 (see launch.AUTONOMOUS_DEFAULT_MODEL) when the
+    # operator has pinned NO model by any means. Applied AFTER _apply_provider_env, which has already
+    # written ANTHROPIC_MODEL into the env for a config/provider/profile selection (and for every
+    # third-party gateway); the pure-native default leaves it unset. So the ANTHROPIC_MODEL check both
+    # respects an operator's configured/exported model and avoids feeding a bare Anthropic slug to a
+    # gateway that would reject it — the 4.6 default fills in only when nothing else chose a model.
+    if (args.autonomous and not getattr(args, "model", None)
+            and not _provider_selection_requested(args)
+            and engine.name == enginesmod.DEFAULT_ENGINE
+            and not os.environ.get("ANTHROPIC_MODEL")):
+        args.model = launch.AUTONOMOUS_DEFAULT_MODEL
 
     if args.autonomous:
         # C3: --auto-resume is DEFAULT ON for --autonomous (so a bare `redstrike run <id> --autonomous` drives
@@ -2649,15 +2662,69 @@ _DISPATCH = {
 _NO_REPO_COMMANDS = frozenset({"version", "scope", "models", "config", "bootstrap"})
 
 
+def _engagement_shortcut(argv: list[str]) -> list[str]:
+    """`redstrike <engagement>` → `redstrike run <engagement>` when the first positional names an
+    existing engagement (one with a scope.yaml). Anything else is left for argparse to judge."""
+    i, repo_override = 0, None
+    while i < len(argv):
+        tok = argv[i]
+        if tok in ("--repo", "--engine"):
+            if tok == "--repo" and i + 1 < len(argv):
+                repo_override = argv[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--repo="):
+            repo_override = tok.split("=", 1)[1]
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+    if i >= len(argv) or argv[i] in _DISPATCH:
+        return argv
+    repo = repo_root(repo_override)
+    tok = argv[i]
+    if repo and ((repo / "engagements" / tok / "scope.yaml").is_file() or (Path(tok) / "scope.yaml").is_file()):
+        return argv[:i] + ["run"] + argv[i:]
+    return argv
+
+
+def _home_launch(args, repo: Path):
+    """The home screen's hand-off: re-dispatch as `redstrike run <eid>` (keeping --repo/--engine/
+    --no-color), so the session gets exactly the gates a typed `run` gets. The home screen already
+    showed the header, so the run's own banner is suppressed."""
+    def launch(eid: str, mode: str, model: str | None = None) -> int:
+        argv = ["--repo", str(repo), "--no-banner"]
+        if args.engine:
+            argv += ["--engine", args.engine]
+        if args.no_color:
+            argv.append("--no-color")
+        argv += ["run", eid]
+        if mode == "autonomous":
+            argv.append("--autonomous")
+        elif mode == "dry-run":
+            argv.append("--dry-run")
+        if model:
+            argv += ["--model", model]
+        return _DISPATCH["run"](build_parser().parse_args(argv), repo)
+    return launch
+
+
 def main(argv: list[str] | None = None) -> int:
     _force_utf8()
     ap = build_parser()
+    argv = _engagement_shortcut(list(sys.argv[1:] if argv is None else argv))
     args = ap.parse_args(argv)
     if args.no_color:
         ui.set_color(False)
     repo = repo_root(args.repo)
 
     if not args.command:
+        # On a terminal, bare `redstrike` opens the interactive home screen (pick or set up an
+        # engagement, then prompt inside the gated session). Off a TTY it stays the help text, so
+        # scripts and pipes never block on input.
+        if repo is not None and sys.stdin.isatty() and sys.stdout.isatty():
+            return homemod.run_home(repo, launch=_home_launch(args, repo), operator=_operator(),
+                                    banner=not args.no_banner)
         if not args.no_banner:
             ui.print_banner(f"authorized offensive security  ·  engine: Claude Code  ·  v{__version__}")
         ap.print_help()

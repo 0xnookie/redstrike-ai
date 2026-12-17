@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import shutil
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ GREEN = "\033[32m"
 YELLOW = "\033[33m"
 CYAN = "\033[36m"
 BRIGHT_RED = "\033[91m"
+BRIGHT_WHITE = "\033[97m"
 
 # REDSTRIKE, FIGlet "ANSI Shadow" — 68 columns wide, 6 rows.
 _WORDMARK = [
@@ -31,6 +33,17 @@ _WORDMARK = [
     "██║  ██║███████╗██████╔╝███████║   ██║   ██║  ██║██║██║  ██╗███████╗",
     "╚═╝  ╚═╝╚══════╝╚═════╝ ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝╚══════╝",
 ]
+
+# "AI" in the same ANSI Shadow font — set beside REDSTRIKE (white) in red.
+_AI_MARK = [
+    " █████╗ ██╗",
+    "██╔══██╗██║",
+    "███████║██║",
+    "██╔══██║██║",
+    "██║  ██║██║",
+    "╚═╝  ╚═╝╚═╝",
+]
+_MARK_GAP = "  "
 
 _FORCE: bool | None = None  # set by set_color()
 
@@ -101,24 +114,55 @@ def panda(*, indent: str = "  ", stream=None) -> list[str] | None:
     return out
 
 
-def banner(subtitle: str | None = None, *, indent: str = "  ", stream=None, hero: bool = False) -> str:
-    """Render the REDSTRIKE wordmark (+ optional subtitle) as a string.
+def _wordmark(indent: str, stream, width: int | None) -> tuple[list[str], int]:
+    """The "REDSTRIKE AI" wordmark rows — REDSTRIKE in white, AI in red — and its plain width.
 
-    With ``hero=True`` the hooded-panda mascot is shown above the wordmark on capable
-    terminals — the full front-door splash (bare ``redstrike``, ``version``, ``doctor``, ``run``).
+    "AI" is set beside REDSTRIKE in the same ANSI Shadow font when the terminal is wide enough;
+    on a narrower one it is dropped rather than letting the 6-row block wrap and break.
     """
     on = color_enabled(stream)
+
+    def white(s: str) -> str:
+        return (BOLD + BRIGHT_WHITE + s + RESET) if on else s
+
+    def red(s: str) -> str:
+        return (BOLD + BRIGHT_RED + s + RESET) if on else s
+
+    if not unicode_ok(stream):
+        line = f"{indent}######  {white('R E D S T R I K E')}  {red('A I')}  ######"
+        return [line], len(f"{indent}######  R E D S T R I K E  A I  ######")
+    rs_w = max(len(r) for r in _WORDMARK)
+    full_w = len(indent) + rs_w + len(_MARK_GAP) + max(len(r) for r in _AI_MARK)
+    cols = width if width is not None else shutil.get_terminal_size(fallback=(120, 24)).columns
+    if cols > full_w:  # strictly wider: a line exactly the terminal's width can still wrap
+        rows = [indent + white(rs.ljust(rs_w)) + _MARK_GAP + red(ai) for rs, ai in zip(_WORDMARK, _AI_MARK)]
+        return rows, full_w
+    return [indent + white(rs.rstrip()) for rs in _WORDMARK], len(indent) + rs_w
+
+
+def banner(subtitle: str | None = None, *, indent: str = "  ", stream=None, hero: bool = False,
+           width: int | None = None) -> str:
+    """Render the "REDSTRIKE AI" wordmark (+ optional subtitle) as a string.
+
+    With ``hero=True`` the hooded-panda mascot is centred above the wordmark — the front-door
+    splash (bare ``redstrike``, ``version``, ``doctor``, ``run``). ``width`` overrides the detected
+    terminal width (tests pass it to make the AI/no-AI choice deterministic).
+    """
+    on = color_enabled(stream)
+    mark, mark_w = _wordmark(indent, stream, width)
     out: list[str] = []
     if hero:
-        p = panda(indent=indent, stream=stream)
+        try:
+            from .art import PANDA
+            pw = max(len(r) for r in PANDA)
+        except Exception:
+            pw = 0
+        pad = max(0, (mark_w - len(indent) - pw) // 2)
+        p = panda(indent=indent + " " * pad, stream=stream)
         if p:
             out.extend(p)
             out.append("")
-    if unicode_ok(stream):
-        rows = [(indent + ln).rstrip() for ln in _WORDMARK]
-    else:
-        rows = [indent + "######  R E D S T R I K E  ######"]
-    out.extend((BOLD + BRIGHT_RED + r + RESET) if on else r for r in rows)
+    out.extend(mark)
     if subtitle:
         sub = indent + subtitle
         out.append((DIM + sub + RESET) if on else sub)
@@ -177,7 +221,7 @@ _SPIN_UNI = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _SPIN_ASCII = "|/-\\"
 # Themed gerunds rotated while no specific skill/agent is active, so a long
 # "thinking" gap still reads as live work (like Claude Code's rotating verb).
-_VERBS = (
+HACK_VERBS = (
     "Hacking", "Probing", "Enumerating", "Scanning", "Hunting", "Fuzzing",
     "Pivoting", "Sniffing", "Snooping", "Prowling", "Digging", "Poking",
     "Recon-ing", "Mapping", "Inspecting",
@@ -300,7 +344,7 @@ class LiveStatus:
     def _label(self) -> str:
         if self._subject:
             return f"{self._verb} {self._subject}"
-        return _VERBS[int(time.monotonic() / 3.5) % len(_VERBS)]
+        return HACK_VERBS[int(time.monotonic() / 3.5) % len(HACK_VERBS)]
 
     def _render(self) -> str:
         elapsed = fmt_elapsed(time.monotonic() - self._phase_start)
