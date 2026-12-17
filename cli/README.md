@@ -66,6 +66,34 @@ backend — `python scripts/console_control.py --enable-control` — which expos
 localhost-only `/api/*` routes that shell out to this same `redstrike` CLI (so every gate still
 applies). See `scripts/CONSOLE_CONTROL.md`.
 
+## Home screen (bare `redstrike`)
+On a terminal, `redstrike` with no subcommand opens an **interactive home screen** (off a TTY — pipes,
+CI — it prints `--help` instead, so scripts never block). From it you can:
+
+- **Open an engagement** — pick it by number from the list, or type its id.
+- **Set one up in plain words** — type what you want to test (e.g. `test *.acme.com and api.acme.com,
+  exclude admin.acme.com`); the description seeds the **targets only**. It then asks who authorized the
+  test and for an explicit written-authorization confirmation — the **same gate as `redstrike init`** —
+  before anything is written. There is no unscoped prompt: every session is bound to a signed `scope.yaml`.
+
+After you pick an engagement it asks two things, then hands off to the **same gated session** `redstrike run`
+launches:
+
+- **Mode** — `[Enter]` interactive · `a` autonomous · `d` dry-run.
+- **Model** — `[Enter]` keeps the default, a number picks a catalogued native model, or you can type any
+  model id. The choice maps to `claude --model <slug>` (same as `run --model`). The autonomous default is
+  noted below.
+
+Equivalents outside the home screen: `redstrike <engagement>` is shorthand for `redstrike run <engagement>`,
+and the same flags (`--autonomous` / `--dry-run`, `--model <slug>`) do this on the command line.
+
+**In-session look.** An interactive session is styled as redstrike *through Claude Code settings* — not a
+custom agent loop; Claude Code is still the engine: the spinner shows hacking verbs (`Hacking…`, `Probing…`,
+`Fuzzing…`) instead of the stock words, redstrike tips replace the defaults, a startup line names the
+engagement and scope, and a status line under the prompt shows `engagement · scope · findings · window ·
+model · cost`. Claude Code's own header, name and input box are unchanged, and these keys live only in
+redstrike's generated `runtime/settings.json` — your normal Claude Code is untouched.
+
 ## Autonomous mode (`--autonomous`)
 Runs headless via `claude -p` with a **live Claude-Code-style progress view** — a spinner status line
 (`⠋ Running xss-reflected… (6s · 1.2k tokens · ctrl-c to stop)`) with the active skill/subagent named,
@@ -73,6 +101,11 @@ elapsed time and a running token count, distinct `✶ skill` / `✶ agent` start
 and a run summary — **deny-by-default**
 (`--permission-mode dontAsk`), bounded by `--max-turns` / `--max-budget-usd`, MCP-isolated
 (`--strict-mcp-config`), with every event teed to `runtime/autorun.jsonl` as an audit trail.
+
+On the native engine, an autonomous run with **no pinned model defaults to Opus 4.6** (`claude-opus-4-6`)
+— long-horizon, reasoning-heavy work. An explicit `--model`, a selected provider/profile, or a set
+`ANTHROPIC_MODEL` each win over it; interactive mode keeps the global engine default. Override per run with
+`--model <slug>` (or change the default in `launch.AUTONOMOUS_DEFAULT_MODEL`).
 
 Read-only recon (`Read`/`Grep`/`Glob`/`Skill`/`Agent`/`WebSearch`/`WebFetch`, in-scope) runs on its own.
 **Shell is gated by the scope-gate hook**: a command you pre-allowed with `--allow` (e.g.
@@ -123,7 +156,8 @@ claude "<begin prompt>" --add-dir <repo> --append-system-prompt-file runtime/roe
 - **`runtime/settings.json`** carries the governance: a **PreToolUse scope-gate hook**, the
   **`sandbox.network` allowlist** derived from the engagement scope, denies that keep the agent
   out of the launcher-owned governance files, a modest read-only tool allowlist, and
-  subagent/memory bounds. Offensive tools are **not** pre-approved.
+  subagent/memory bounds. Offensive tools are **not** pre-approved. In **interactive** mode it also
+  carries the redstrike session look (spinner verbs, tips, a startup announcement, a status-line command).
 - **`runtime/scope.json`** is a machine projection of the canonical, signed `scope.yaml`
   (re-derived on every run). The scope gate reads the JSON; the operator edits the YAML.
 

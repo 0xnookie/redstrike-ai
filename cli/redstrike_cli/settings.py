@@ -12,6 +12,8 @@ import shlex
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import ui
+
 # Read-only / orchestration tools safe to pre-approve so recon doesn't prompt on
 # every step. WebFetch, Bash and the write tools are intentionally absent.
 _ALLOW = ["Read", "Grep", "Glob", "Skill", "Agent", "TodoWrite", "WebSearch"]
@@ -223,6 +225,55 @@ def build_guard_command(python_exe: str, hook_dir: Path, script_name: str, scope
     return " ".join(shlex.quote(str(x)) for x in parts)
 
 
+# --- interactive session look -------------------------------------------------
+# Claude Code UI settings that make an interactive redstrike session read as redstrike rather
+# than stock Claude Code: the hacking verbs replace its spinner words (the same list the
+# headless status line rotates), redstrike tips replace its tips, the engagement is announced at
+# startup, and a status line under the prompt shows the engagement, scope, findings and cost.
+# All five keys are documented as accepted from a --settings file (how this file is passed).
+_SESSION_TIPS = [
+    "Ask for a phase directly: \"run recon\", \"hunt for IDOR on the API\", \"write the report\"",
+    "Exploitation and post-exploitation ask for your approval before they run",
+    "Every finding is re-checked by an independent reviewer agent before it is reported",
+    "Anything outside the signed scope.yaml is denied by the scope gate",
+    "`redstrike status <engagement>` in another terminal summarizes the findings so far",
+    "`redstrike console` opens the web console over your engagements",
+]
+
+
+def build_statusline_command(python_exe: str, hook_dir: Path, scope_json: Path) -> str:
+    parts = [python_exe, str(hook_dir / "statusline.py"), "--scope", str(scope_json)]
+    return " ".join(shlex.quote(str(x)) for x in parts)
+
+
+def _announcement(scope: dict | None) -> str | None:
+    if not scope:
+        return None
+    ins = scope.get("in_scope") or {}
+    n = sum(len(ins.get(k) or []) for k in ("domains", "cidrs", "urls"))
+    end = str((scope.get("window") or {}).get("end") or "")[:10]
+    head = f"Redstrike · engagement {scope.get('engagement') or '?'} · {n} target{'' if n == 1 else 's'} in scope"
+    if end:
+        head += f" · window ends {end}"
+    return head + ". Prompt as usual — the scope gate checks every tool call."
+
+
+def session_look(*, python_exe: str, hook_dir: Path, scope_json: Path, scope: dict | None) -> dict:
+    look: dict = {
+        "spinnerVerbs": {"mode": "replace", "verbs": list(ui.HACK_VERBS)},
+        "spinnerTipsOverride": {"label": "redstrike", "excludeDefault": True, "tips": list(_SESSION_TIPS)},
+        "statusLine": {
+            "type": "command",
+            "command": build_statusline_command(python_exe, hook_dir, scope_json),
+            "padding": 0,
+        },
+    }
+    ann = _announcement(scope)
+    if ann:
+        look["companyAnnouncements"] = [ann]
+    return look
+
+
 def render_settings(
     *,
     python_exe: str,
@@ -252,13 +303,13 @@ def render_settings(
             hook_extra += ["--policy", str(gate_policy)]
         if approvals:
             hook_extra += ["--approvals", str(approvals)]
+    # An Edit(path) deny covers ALL file-editing tools (Write/Edit/MultiEdit/NotebookEdit), so these two
+    # entries fully protect the agent's own runtime files and the signed scope. Separate Write(...) /
+    # MultiEdit(...) rules are redundant here — Write(path) isn't matched by file-permission checks and
+    # MultiEdit isn't a current tool name, so `claude doctor` flags them on every engagement. Omitted.
     deny = [
-        "Write(runtime/**)",
         "Edit(runtime/**)",
-        "MultiEdit(runtime/**)",
-        "Write(scope.yaml)",
         "Edit(scope.yaml)",
-        "MultiEdit(scope.yaml)",
     ]
     if extra_deny:
         deny.extend(extra_deny)
@@ -354,6 +405,9 @@ def render_settings(
     sandbox = build_sandbox(scope)
     if sandbox is not None:
         settings["sandbox"] = sandbox
+    if mode == "interactive":  # a headless -p run has no spinner, tips or status line to restyle
+        settings.update(session_look(python_exe=python_exe, hook_dir=hook_dir, scope_json=scope_json,
+                                     scope=scope))
     return settings
 
 
