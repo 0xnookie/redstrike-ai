@@ -830,6 +830,41 @@ def _try_import_surface():
         return None
 
 
+def _try_import_surface_observed():
+    # import scripts/surface_observed.py by PATH (mirrors _try_import_surface); it adds scripts/ to
+    # sys.path itself so its sibling imports (surface, rs_http) resolve when loaded this way.
+    try:
+        import importlib.util
+        p = _repo_root() / "scripts" / "surface_observed.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_surface_observed", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _observed_surface_hard_errors(eng: Path) -> list:
+    """HARD observed-surface gate — the mechanical backstop for the one VOLUNTARY re-convergence seam.
+    An endpoint TOUCHED on the wire (runtime/http_log.jsonl / proxy history) but never recorded as
+    surface was discovered mid-hunt and only narrated — invisible to both the surface gate (recon-time
+    only) and the re-convergence gate (inbox-conditional). Active once the gates arm; degrades to [] when
+    the reconciler or the wire evidence is absent (surface_observed.py itself no-ops without http_log /
+    the ledger). The autonomous loop folds these into the inbox between legs, so a converged run clears
+    this; it fires for a single-shot run that never reconciled."""
+    if not _gates_armed(eng):
+        return []
+    so = _try_import_surface_observed()
+    if so is None:
+        return []
+    try:
+        return so.observed_surface_hard_errors(eng)
+    except Exception:
+        return []
+
+
 def _surface_hard_errors(eng: Path) -> list:
     """HARD surface gate (fix #5, strict since fix: universal emission) — active once the gates arm.
 
@@ -3095,6 +3130,10 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # Re-convergence (fix #6): HARD once a report + a non-empty inbox exist — no report over un-routed
     # mid-hunt discoveries (the single-pass leak).
     coverage_errors += _reconverge_hard_errors(eng)
+    # Observed-surface reconciliation (wire backstop): HARD once the gates arm — an endpoint touched on
+    # the wire but never tracked as surface was discovered mid-hunt and never routed (the narrated-only
+    # leak the voluntary inbox can't catch). No-ops without http_log / the ledger / the reconciler.
+    coverage_errors += _observed_surface_hard_errors(eng)
     # Coordination-artifact integrity: HARD once a report exists — the inbox / surface ledger / coverage
     # ledger must obey their OWN vocabularies (no folded-in out-of-vocab signal or out-of-enum kind).
     integrity_errors = _coordination_integrity_errors(eng)

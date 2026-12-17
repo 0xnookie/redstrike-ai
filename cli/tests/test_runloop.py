@@ -1077,6 +1077,26 @@ class TestPlanPreSteps(unittest.TestCase):
         finally:
             runloop._run_script = orig
 
+    def test_wire_reconciliation_runs_before_reconverge(self):
+        # #3b: surface_observed.py --apply folds endpoints touched on the wire but never tracked into the
+        # re-convergence inbox, and must run BEFORE the fixpoint so the emission is routed the same pass.
+        # (surface_observed goes through _run_script; reconverge through _run_script_rc — mock both.)
+        calls = []
+        orig, orig_rc = runloop._run_script, runloop._run_script_rc
+        runloop._run_script = lambda repo, rel, args, **k: (calls.append((rel, list(args))) or True)
+        runloop._run_script_rc = lambda repo, rel, args, **k: (calls.append((rel, list(args))) or 0)
+        try:
+            with _Eng() as eng:
+                runloop.run_plan_steps(pathlib.Path("/repo"), eng)
+                rels = [c[0] for c in calls]
+                self.assertIn("surface_observed.py", rels)
+                so_args = next(a for r, a in calls if r == "surface_observed.py")
+                self.assertIn("--apply", so_args)
+                # ordering: the wire reconciler emits before reconverge folds the inbox to a fixpoint.
+                self.assertLess(rels.index("surface_observed.py"), rels.index("reconverge.py"))
+        finally:
+            runloop._run_script, runloop._run_script_rc = orig, orig_rc
+
     def test_coverage_plan_passes_signals_when_present(self):
         calls = []
         orig = runloop._run_script
