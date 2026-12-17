@@ -6,7 +6,7 @@ Imported by every web-touching skill (js-analysis, content-discovery, every vuln
 | # | Rung | Use when | Notes |
 |---|---|---|---|
 | 1 | `webfetch` | simple, static, unauthenticated | cheapest; no JS execution |
-| 2 | `curl` (UA + headers + auth) | rung 1 blocked / needs headers, cookies, auth | set a realistic `User-Agent`, `Referer`, `Accept`; attach `auth.env` creds |
+| 2 | `curl` (UA + headers + auth) | rung 1 blocked / needs headers, cookies, auth | set the engagement **traffic identity** `User-Agent` (`$RS_USER_AGENT`, see `traffic-identity.md`), `Referer`, `Accept`; add the identifier header (`$RS_ID_HEADER`); attach `auth.env` creds |
 | 3 | **interceptor** (mitmproxy / Caido / Burp) + manual browse | rung 2 tripped by JS challenge / dynamic nav / needs a human-driven session; **required** for RSC / server-action writes (rung 2 can't encode the bound state) | capture the real traffic; replay |
 | 4 | `chrome-devtools-mcp` (headless) | needs JS execution, Network capture, lazy-load | capture the Network panel; trigger lazy chunks |
 | 5 | `puppeteer` / `playwright` (scroll + trigger) | SPA, infinite scroll, event-gated content, strongest bot defenses | scroll, hover, click to force-load; stealth as needed |
@@ -14,6 +14,11 @@ Imported by every web-touching skill (js-analysis, content-discovery, every vuln
 ## Rules
 
 - **Stay in scope.** Every rung obeys `roe-gate.md`. A fetch outside `scope.yaml` is a hard stop.
+- **Stamp the traffic identity on EVERY rung.** When the engagement declares an authorized-research
+  marker (`traffic-identity.md`), every rung carries it: curl/scanners add `-A "$RS_USER_AGENT"` and
+  `-H "$RS_ID_HEADER"`; the browser rungs set the same User-Agent (`browser-session.md`); bespoke
+  probes through `rs_http.py` stamp it automatically. Many bug-bounty programs require it — un-tagged
+  traffic can be blocked or mistaken for a real attack.
 - **Respect blast radius.** Rate-limit; honor exclusion lists; default to passive/safe mode.
 - **Tell a per-host policy deny apart from "you're blocked" (don't over-trip the circuit-breaker).** A
   **403 on one host** (or a specific path) is usually a *policy deny* — that resource is external-denied/

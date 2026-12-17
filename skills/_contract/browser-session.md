@@ -132,6 +132,12 @@ Handling:
   defense**.
   Do **not** spoof the browser fingerprint, forge a `User-Agent` / TLS / JA3 signature, solve or bypass a
   CAPTCHA, or otherwise disguise the client to beat a WAF or bot-defense.
+- **Setting the engagement's declared traffic identity is NOT spoofing — it is the opposite.** When
+  `scope.yaml` / `$RS_USER_AGENT` declares an authorized-research `User-Agent` (`traffic-identity.md`),
+  set that same UA on the browser context (and the `$RS_ID_HEADER` identifier header via the context's
+  extra headers where supported), so the driven browser is *attributable* to authorized research — as
+  many bug-bounty programs require. That is identification, not disguise; the no-spoofing rule above
+  forbids forging a *false* identity to beat a defense, never carrying the operator's *true*, declared one.
 - A **real block** — a `429`, a `403`/`503` that suddenly appears across hosts/paths that were just
   working, a `403` on a normally-public path, or a WebSocket upgrade that resets with no HTTP status — is a
   **HALT-and-FLAG** signal (`anti-automation-ladder.md` + `roe-gate.md`).

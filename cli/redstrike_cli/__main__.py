@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -714,6 +715,12 @@ def cmd_run(args, repo: Path) -> int:
     # funnel through here — so the one-time data-egress warning fires exactly once. Robust to a missing /
     # half-built providers module (falls back to today's native behavior; the default path is unchanged).
     rc = _apply_provider_env(args)
+    if rc is not None:
+        return rc
+    # Authorized-research traffic marker (bug-bounty / pentest ToS): export the engagement's
+    # User-Agent / identifier header to the env so rs_http, the worker tree, and the engine's curl +
+    # browser all stamp the same marker on in-scope traffic. Fail-closed on a malformed --id-header.
+    rc = _apply_traffic_identity(args, eng_dir)
     if rc is not None:
         return rc
     # Hunt-start artifacts (auth.env materialize + toolchain snapshot) for BOTH modes — runs here,
@@ -1938,6 +1945,84 @@ def _masked_key_state(providers, provider_key: str, native: bool = False) -> str
     return f"not set — `redstrike models key {provider_key}`"
 
 
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")  # RFC 7230 header-name token
+
+
+def _parse_id_header_flag(raw: str):
+    """Parse a ``Name: Value`` identifier header; returns ``(name, value)`` or None when malformed
+    (no colon, empty/non-token name, empty value, or any control byte — a header-injection guard).
+    Mirrors scripts/rs_http.parse_id_header so the flag and the wire agree on what is valid."""
+    name, sep, value = str(raw).partition(":")
+    if not sep:
+        return None
+    name, value = name.strip(), value.strip()
+    if not name or not value or not _HEADER_NAME_RE.match(name):
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+        return None
+    return name, value
+
+
+def _apply_traffic_identity(args, eng_dir: Path) -> int | None:
+    """Resolve the authorized-research traffic marker (User-Agent + identifier header) and EXPORT it
+    to the env BEFORE any engine spawn, so every outbound surface stamps the SAME marker on in-scope
+    traffic: bespoke probes via scripts/rs_http.py (reads $RS_USER_AGENT / $RS_ID_HEADER), the
+    autonomous worker tree (inherits os.environ through fleet.worker_env), and the engine's own
+    curl / browser sessions (the _contract/traffic-identity.md directive, value in the env).
+
+    Precedence per field: the ``--user-agent`` / ``--id-header`` flag, else an already-exported
+    env var, else the engagement scope.yaml ``traffic_identity:`` block (the durable store the home
+    intake writes). Idempotent across resumed legs (each re-reads the same scope / inherited env). A
+    malformed ``--id-header`` flag ABORTS the run (fail-closed, rc 2); a malformed env/scope value is
+    dropped by rs_http at send time. Never derives a marker from the operator's identity — it is
+    operator-chosen and opt-in. Returns an int rc to abort, else None."""
+    scope_ti: dict = {}
+    try:
+        from . import yamlio
+        sy = eng_dir / "scope.yaml"
+        if sy.is_file():
+            ti = (yamlio.load(sy) or {}).get("traffic_identity")
+            if isinstance(ti, dict):
+                scope_ti = ti
+    except Exception:
+        scope_ti = {}
+
+    # User-Agent: flag > exported env > scope.
+    ua = (getattr(args, "user_agent", None) or "").strip()
+    if ua:
+        os.environ["RS_USER_AGENT"] = ua
+    elif not (os.environ.get("RS_USER_AGENT") or "").strip():
+        scope_ua = str(scope_ti.get("user_agent") or "").strip()
+        if scope_ua:
+            os.environ["RS_USER_AGENT"] = scope_ua
+
+    # Identifier header: flag (validated, fail-closed) > exported env > scope.
+    raw_hdr = getattr(args, "id_header", None)
+    if raw_hdr is not None and raw_hdr.strip():
+        parsed = _parse_id_header_flag(raw_hdr)
+        if parsed is None:
+            print(ui.err("--id-header must be 'Name: Value' — an HTTP token name and a value with no "
+                         "line breaks, e.g. --id-header 'X-Bug-Bounty: myhandle'"))
+            return 2
+        os.environ["RS_ID_HEADER"] = f"{parsed[0]}: {parsed[1]}"
+    elif not (os.environ.get("RS_ID_HEADER") or "").strip():
+        scope_hdr = str(scope_ti.get("header") or "").strip()
+        if scope_hdr:
+            os.environ["RS_ID_HEADER"] = scope_hdr
+
+    active_ua = (os.environ.get("RS_USER_AGENT") or "").strip()
+    active_hdr = (os.environ.get("RS_ID_HEADER") or "").strip()
+    if active_ua or active_hdr:
+        marks = []
+        if active_ua:
+            marks.append(f"User-Agent: {active_ua}")
+        if active_hdr:
+            marks.append(active_hdr)
+        print(ui.info("traffic identity active — stamped on every in-scope request · "
+                      + "  ·  ".join(marks)))
+    return None
+
+
 def _apply_provider_env(args) -> int | None:
     """Resolve + APPLY the active provider/profile env BEFORE any engine spawn (Shape A).
 
@@ -2435,6 +2520,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--console", action="store_true",
                    help="when the run finishes, bring up the web console over engagements/ (or set REDSTRIKE_CONSOLE=1)")
     r.add_argument("--console-port", type=int, default=8787, help="port for --console (default 8787)")
+    r.add_argument("--user-agent", dest="user_agent", metavar="UA",
+                   help="authorized-research User-Agent stamped on every in-scope request (bug-bounty / "
+                        "pentest ToS). Overrides scope.yaml traffic_identity and $RS_USER_AGENT.")
+    r.add_argument("--id-header", dest="id_header", metavar="NAME:VALUE",
+                   help="authorized-research identifier header 'Name: Value' (e.g. 'X-Bug-Bounty: handle'). "
+                        "Overrides scope.yaml traffic_identity and $RS_ID_HEADER.")
 
     mo = sub.add_parser(
         "models",

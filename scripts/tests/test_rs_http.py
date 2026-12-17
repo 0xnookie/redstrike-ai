@@ -13,6 +13,7 @@ engagement fixtures only. Stdlib only, runnable as `python test_rs_http.py` (the
 """
 import http.server
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -731,6 +732,87 @@ class TestCli(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
         self.assertIn("--engagement", r.stdout)
+
+
+class TestTrafficIdentity(unittest.TestCase):
+    """The authorized-research marker (bug-bounty / pentest ToS): a resolvable User-Agent + a
+    'Name: Value' identifier header, env-first then scope, stamped on every in-scope request."""
+
+    def setUp(self):
+        for k in (rs_http.RS_UA_ENV, rs_http.RS_ID_HEADER_ENV):
+            self._clear(k)
+
+    def _clear(self, k):
+        prev = os.environ.pop(k, None)
+        self.addCleanup(lambda k=k, prev=prev: os.environ.__setitem__(k, prev) if prev is not None
+                        else os.environ.pop(k, None))
+
+    # --- parse_id_header ------------------------------------------------------------------------
+    def test_parse_id_header_valid(self):
+        self.assertEqual(rs_http.parse_id_header("X-Bug-Bounty: nookie"), ("X-Bug-Bounty", "nookie"))
+        self.assertEqual(rs_http.parse_id_header("X-H1:  v:with:colons "), ("X-H1", "v:with:colons"))
+
+    def test_parse_id_header_rejects_malformed(self):
+        for bad in ("", None, "no-colon", ": empty-name", "X-Bad Name: v", "X-A: ",
+                    "X-CRLF: a\r\nInjected: 1", "X\tY: v"):
+            self.assertIsNone(rs_http.parse_id_header(bad), bad)
+
+    def test_parse_id_header_trims_surrounding_whitespace(self):
+        # leading/trailing whitespace (incl. newlines) around a clean token is trimmed, not rejected —
+        # the result is still an injection-safe Name: Value (regex-pure name, control-free value).
+        self.assertEqual(rs_http.parse_id_header("  X-H1 : v  "), ("X-H1", "v"))
+        self.assertEqual(rs_http.parse_id_header("X\n: v"), ("X", "v"))
+
+    # --- configured_ua --------------------------------------------------------------------------
+    def test_ua_env_then_scope_then_default(self):
+        self.assertEqual(rs_http.configured_ua(SCOPE), rs_http.DEFAULT_UA)
+        scoped = dict(SCOPE, traffic_identity={"user_agent": "redstrike-scope/1"})
+        self.assertEqual(rs_http.configured_ua(scoped), "redstrike-scope/1")
+        os.environ[rs_http.RS_UA_ENV] = "redstrike-env/1"
+        self.assertEqual(rs_http.configured_ua(scoped), "redstrike-env/1")   # env wins
+
+    def test_ua_blank_env_reads_as_unset(self):
+        os.environ[rs_http.RS_UA_ENV] = "   "
+        self.assertEqual(rs_http.configured_ua(SCOPE), rs_http.DEFAULT_UA)
+
+    # --- configured_id_header -------------------------------------------------------------------
+    def test_id_header_env_then_scope(self):
+        self.assertIsNone(rs_http.configured_id_header(SCOPE))
+        scoped = dict(SCOPE, traffic_identity={"header": "X-Scope: s"})
+        self.assertEqual(rs_http.configured_id_header(scoped), ("X-Scope", "s"))
+        os.environ[rs_http.RS_ID_HEADER_ENV] = "X-Env: e"
+        self.assertEqual(rs_http.configured_id_header(scoped), ("X-Env", "e"))  # env wins
+
+    def test_id_header_malformed_scope_dropped(self):
+        scoped = dict(SCOPE, traffic_identity={"header": "no-colon"})
+        self.assertIsNone(rs_http.configured_id_header(scoped))
+
+    # --- end-to-end: the marker actually reaches the Request headers ----------------------------
+    def test_request_stamps_ua_and_id_header(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        scoped = dict(SCOPE, traffic_identity={"user_agent": "redstrike-h1-x/1",
+                                               "header": "X-Bug-Bounty: x"})
+        r = rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=scoped,
+                            opener=_FakeOpener())
+        self.assertEqual(r.request_headers["User-Agent"], "redstrike-h1-x/1")
+        self.assertEqual(r.request_headers["X-Bug-Bounty"], "x")
+
+    def test_request_caller_header_overrides_marker(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        scoped = dict(SCOPE, traffic_identity={"user_agent": "redstrike-marker/1"})
+        r = rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=scoped,
+                            headers={"User-Agent": "caller/9"}, opener=_FakeOpener())
+        self.assertEqual(r.request_headers["User-Agent"], "caller/9")   # explicit per-request wins
+
+    def test_request_default_ua_when_unconfigured(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        r = rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=SCOPE,
+                            opener=_FakeOpener())
+        self.assertEqual(r.request_headers["User-Agent"], rs_http.DEFAULT_UA)
+        self.assertNotIn("X-Bug-Bounty", r.request_headers)
 
 
 if __name__ == "__main__":

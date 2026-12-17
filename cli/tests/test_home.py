@@ -156,6 +156,8 @@ class TestNewEngagement(HomeTestCase):
                       "",                       # accept the default client name
                       "sec@acme / SOW-1",       # authorized_by
                       "y",                      # confirm written authorization
+                      "",                       # traffic identity: skip User-Agent
+                      "",                       # traffic identity: skip header
                       "d",                      # dry-run
                       "")                       # default model
         rc, launch, out = self.home(ask)
@@ -170,6 +172,44 @@ class TestNewEngagement(HomeTestCase):
         auth = json.loads((eng / "runtime" / "authorization.json").read_text(encoding="utf-8"))
         self.assertTrue(auth["operator_confirmed"])
         self.assertIn("excluded", out)
+
+    def test_traffic_identity_captured_into_scope(self):
+        ask = _script("test api.acme.com",
+                      "",                                  # default client name
+                      "sec@acme / SOW-1",                  # authorized_by
+                      "y",                                 # confirm
+                      "redstrike-h1-nookie/1",             # research User-Agent
+                      "X-Bug-Bounty: nookie",              # identifier header
+                      "d",                                 # dry-run
+                      "")                                  # default model
+        rc, launch, out = self.home(ask)
+        from redstrike_cli import yamlio
+        scope = yamlio.load(self._only_scope())
+        self.assertEqual(scope["traffic_identity"]["user_agent"], "redstrike-h1-nookie/1")
+        self.assertEqual(scope["traffic_identity"]["header"], "X-Bug-Bounty: nookie")
+
+    def test_traffic_identity_skipped_leaves_scope_clean(self):
+        ask = _script("test api.acme.com", "", "sec@acme / SOW-1", "y",
+                      "", "",                              # skip both identity prompts
+                      "d", "")
+        rc, launch, out = self.home(ask)
+        self.assertNotIn("traffic_identity", self._only_scope().read_text(encoding="utf-8"))
+
+    def test_malformed_identity_header_is_ignored(self):
+        ask = _script("test api.acme.com", "", "sec@acme / SOW-1", "y",
+                      "",                                  # skip UA
+                      "no-colon-here",                     # malformed header → ignored
+                      "d", "")
+        rc, launch, out = self.home(ask)
+        self.assertNotIn("traffic_identity", self._only_scope().read_text(encoding="utf-8"))
+        self.assertIn("ignoring header", out)
+
+    def _only_scope(self):
+        """The scope.yaml of the single engagement these tests create (no pre-scaffolded ones)."""
+        engs = [p for p in (self.repo / "engagements").iterdir()
+                if p.is_dir() and p.name != "_template" and (p / "scope.yaml").is_file()]
+        self.assertEqual(len(engs), 1, f"expected exactly one engagement, got {engs}")
+        return engs[0] / "scope.yaml"
 
     def test_not_confirmed_writes_nothing(self):
         # no engagements → the setup questions start right away
@@ -193,7 +233,7 @@ class TestNewEngagement(HomeTestCase):
 
     def test_name_clash_is_reported(self):
         _scaffold(self.repo, "api.acme.com", domains=["api.acme.com"])   # same default name as below
-        rc, launch, out = self.home(_script("test api.acme.com", "", "sec", "y", "q"))
+        rc, launch, out = self.home(_script("test api.acme.com", "", "sec", "y", "", "", "q"))
         self.assertEqual(launch.calls, [])
         self.assertIn("already exists", out)
 

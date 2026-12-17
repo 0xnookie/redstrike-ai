@@ -63,7 +63,7 @@ rules:
 
 ## 3. Blast-radius controls
 
-Rate-limit to `rules.rate_limit_rps` (**enforced per-tool — §3a**); honor exclusion lists; **safe/dry-run is the default** — the real payload fires only after the dry run and (where required) approval. **At intake, ask whether an interception proxy (Burp/Caido) is running and route through it** (`_contract/proxy.md` §0) so the scope gate and the proxy transport agree.
+Rate-limit to `rules.rate_limit_rps` (**enforced per-tool — §3a**); honor exclusion lists; **safe/dry-run is the default** — the real payload fires only after the dry run and (where required) approval. **At intake, ask whether an interception proxy (Burp/Caido) is running and route through it** (`_contract/proxy.md` §0) so the scope gate and the proxy transport agree. **Also at intake, ask for the authorized-research traffic identity** — the User-Agent / identifier header many bug-bounty programs require so your traffic is attributed as authorized research (`_contract/traffic-identity.md`); if declared, it is stamped on every in-scope request on every rung.
 
 ## 3a. Rate-limit enforcement (the cap is a hard ceiling, not advice)
 

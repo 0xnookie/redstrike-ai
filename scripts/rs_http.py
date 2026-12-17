@@ -85,6 +85,19 @@ RATE_LOCK_STALE_SEC = 20.0             # steal a lock older than this (a crashed
 RATE_MAX_KEEP = 256                    # cap the persisted window so the state file can't grow unbounded
 DEFAULT_UA = "redstrike-rs_http/1"   # generic client name — never the operator's identity
 
+# --- traffic identity (authorized-research marker) --------------------------------------------
+# Bug-bounty / pentest programs (HackerOne, Bugcrowd, Intigriti, YesWeHack) REQUIRE testers to
+# IDENTIFY their traffic so a program's WAF/SOC attributes authorized research instead of blocking
+# (or reporting) it. This is the ONE sanctioned exception to the privacy rule — we never leak the
+# OPERATOR's identity, but this marker is operator-CHOSEN and intentionally identifying. Resolved
+# per request: the env first (the CLI exports it at launch from scope.yaml's `traffic_identity:`, so
+# the autonomous worker tree AND bespoke probes inherit the same marker), then the engagement scope
+# as a durable fallback. A malformed value is dropped (never sent) rather than raised.
+RS_UA_ENV = "RS_USER_AGENT"            # operator-chosen User-Agent (or UA token) for in-scope traffic
+RS_ID_HEADER_ENV = "RS_ID_HEADER"      # operator-chosen "Name: Value" research-identifier header
+# RFC 7230 header-name token (no control / space / separators beyond the token specials).
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
 # --------------------------------------------------------------------------- WAF-egress circuit breaker (D3)
 # A real catastrophic incident: ONE careless attack-signature probe got the shared egress IP banned
 # ESTATE-WIDE — every host's recon-200 landing flipped to 403/429, the whole engagement degraded to empty,
@@ -1124,6 +1137,61 @@ def env_proxy() -> str | None:
     return None
 
 
+def _clean_header_value(v) -> str | None:
+    """A header value with no CR/LF (response/header-injection guard) and no other control bytes.
+    Returns the trimmed value, or None when it is empty or unsafe."""
+    if v is None:
+        return None
+    s = str(v).strip()
+    if not s:
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in s):   # CR, LF, NUL, any control byte
+        return None
+    return s
+
+
+def parse_id_header(raw) -> tuple[str, str] | None:
+    """Parse an operator ``Name: Value`` research-identifier header into ``(name, value)``, or None
+    when it is absent / malformed. Guards against header injection (CR/LF) and a non-token name — a
+    malformed marker is DROPPED (never sent) rather than raising, so a stray value can't wedge a
+    request. The first colon separates name from value, so the value may itself contain a colon."""
+    if not raw:
+        return None
+    name, sep, value = str(raw).partition(":")
+    if not sep:
+        return None
+    name = name.strip()
+    value = _clean_header_value(value)
+    if not name or value is None or not _HEADER_NAME_RE.match(name):
+        return None
+    return name, value
+
+
+def _scope_identity(scope) -> dict:
+    ti = scope.get("traffic_identity") if isinstance(scope, dict) else None
+    return ti if isinstance(ti, dict) else {}
+
+
+def configured_ua(scope=None) -> str:
+    """The User-Agent to stamp on engagement traffic: ``$RS_USER_AGENT``, else the engagement scope's
+    ``traffic_identity.user_agent``, else the generic ``DEFAULT_UA``. Blank/whitespace reads as unset."""
+    env_ua = (os.environ.get(RS_UA_ENV) or "").strip()
+    if env_ua:
+        return env_ua
+    scope_ua = str(_scope_identity(scope).get("user_agent") or "").strip()
+    return scope_ua or DEFAULT_UA
+
+
+def configured_id_header(scope=None) -> tuple[str, str] | None:
+    """The operator research-identifier header ``(name, value)`` to stamp on engagement traffic:
+    ``$RS_ID_HEADER``, else the engagement scope's ``traffic_identity.header``. None when unset or
+    malformed (a bad value is dropped, not sent)."""
+    hdr = parse_id_header(os.environ.get(RS_ID_HEADER_ENV))
+    if hdr:
+        return hdr
+    return parse_id_header(_scope_identity(scope).get("header"))
+
+
 def _build_opener(proxy=None, insecure=True, jar=None):
     handlers = [ProxyHandler({"http": proxy, "https": proxy} if proxy else {})]
     ctx = ssl.create_default_context()
@@ -1206,7 +1274,12 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
     body_bytes = data.encode("utf-8") if isinstance(data, str) else data
     hdrs = dict(headers or {})
     if not any(k.lower() == "user-agent" for k in hdrs):
-        hdrs["User-Agent"] = DEFAULT_UA
+        hdrs["User-Agent"] = configured_ua(scope)
+    # Authorized-research identifier header (bug-bounty / pentest ToS) — stamped only when the caller
+    # didn't set a header of that name, so an explicit per-request override always wins.
+    id_hdr = configured_id_header(scope)
+    if id_hdr and not any(k.lower() == id_hdr[0].lower() for k in hdrs):
+        hdrs[id_hdr[0]] = id_hdr[1]
     req = Request(url, data=body_bytes, method=method)
     for k, v in hdrs.items():
         req.add_header(k, v)
