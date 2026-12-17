@@ -14,19 +14,57 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, accounts, curlparse, diagnostics, engagement, gate, launch, preflight, reasoning_trace, runloop, source_audit, ui
-from . import browser_backend as browserbackendmod
-from . import containment
-from . import approvals as approvalsmod
-from . import fleet as fleetmod
-from . import home as homemod
-from . import engines as enginesmod
-from . import login_replay as loginmod
-from . import retest as retestmod
-from . import nl_scope as nlscopemod
-from . import notifier as notifiermod
+# Hot-path import hygiene: the launcher is invoked constantly (version/status/--help, and the
+# console/fleet shell out to it for liveness), so only the LIGHT, always-needed modules are imported
+# eagerly here. Everything heavy or command-specific — above all the autonomous stack (`runloop` pulls
+# `concurrent.futures`; `fleet` pulls `runloop`), the curl parser, and the source-audit cloner — is a
+# `_LazyModule` that imports on first attribute access. This keeps a trivial command at ~stdlib import
+# cost (~29 ms here) instead of loading the whole package (~70 ms). build_parser() runs on EVERY
+# invocation, so it must NOT touch a lazy module (that would force the import every run): the
+# fleet / source-audit arg defaults are inlined there as literals, guarded against drift by
+# tests/test_lazy_imports.py. `accounts` stays eager because build_parser reads accounts.STATUSES for
+# an argument's `choices` (and it is stdlib-light).
+from . import __version__, accounts, gate, preflight, ui
 from . import scope as scopemod
-from . import settings as settingsmod
+
+
+class _LazyModule:
+    """A stand-in for a submodule that imports it on first attribute access and caches it, so every
+    `alias.attr` call site works unchanged while the import itself is deferred off the hot path.
+    Never reference one of these from build_parser() or at module scope — that defeats the deferral."""
+    __slots__ = ("_modname", "_mod")
+
+    def __init__(self, modname: str) -> None:
+        self._modname = modname
+        self._mod = None
+
+    def __getattr__(self, attr):
+        mod = self._mod
+        if mod is None:
+            import importlib
+            mod = importlib.import_module(self._modname, __package__)
+            self._mod = mod
+        return getattr(mod, attr)
+
+
+runloop = _LazyModule(".runloop")
+launch = _LazyModule(".launch")
+curlparse = _LazyModule(".curlparse")
+diagnostics = _LazyModule(".diagnostics")
+engagement = _LazyModule(".engagement")
+reasoning_trace = _LazyModule(".reasoning_trace")
+source_audit = _LazyModule(".source_audit")
+containment = _LazyModule(".containment")
+browserbackendmod = _LazyModule(".browser_backend")
+approvalsmod = _LazyModule(".approvals")
+fleetmod = _LazyModule(".fleet")
+homemod = _LazyModule(".home")
+enginesmod = _LazyModule(".engines")
+loginmod = _LazyModule(".login_replay")
+retestmod = _LazyModule(".retest")
+nlscopemod = _LazyModule(".nl_scope")
+notifiermod = _LazyModule(".notifier")
+settingsmod = _LazyModule(".settings")
 
 
 def _is_repo(p: Path) -> bool:
@@ -2312,8 +2350,8 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--authorized-by", help="who authorized this source audit (contact + written-auth ref)")
     au.add_argument("--branch", help="branch/tag to check out (default: the repo's default branch)")
     au.add_argument("--window-days", type=int, default=14)
-    au.add_argument("--clone-timeout", type=int, default=source_audit.DEFAULT_TIMEOUT,
-                    help=f"abort the clone after N seconds (default {source_audit.DEFAULT_TIMEOUT})")
+    au.add_argument("--clone-timeout", type=int, default=300,  # == source_audit.DEFAULT_TIMEOUT (tests/test_lazy_imports.py guards drift)
+                    help="abort the clone after N seconds (default 300)")
     au.add_argument("--i-confirm-authorization", action="store_true",
                     help="assert written authorization is on file (required non-interactively)")
     au.add_argument("--force", action="store_true", help="overwrite an existing engagement of the same id")
@@ -2470,10 +2508,10 @@ def build_parser() -> argparse.ArgumentParser:
     fl.add_argument("engagements", nargs="+", help="the engagement ids to run concurrently")
     fl.add_argument("--max-budget-usd", type=float, default=40.0,
                     help="GLOBAL USD budget across the whole fleet, partitioned across engagements (default 40)")
-    fl.add_argument("--max-concurrency", type=int, default=fleetmod.DEFAULT_MAX_CONCURRENCY,
-                    help=f"how many engagements run AT ONCE (default {fleetmod.DEFAULT_MAX_CONCURRENCY}) — the "
-                         f"first WAF-egress lever")
-    fl.add_argument("--global-rps", type=float, default=fleetmod.DEFAULT_GLOBAL_RPS,
+    fl.add_argument("--max-concurrency", type=int, default=2,  # == fleet.DEFAULT_MAX_CONCURRENCY (tests/test_lazy_imports.py guards drift)
+                    help="how many engagements run AT ONCE (default 2) — the "
+                         "first WAF-egress lever")
+    fl.add_argument("--global-rps", type=float, default=0.0,  # == fleet.DEFAULT_GLOBAL_RPS (tests/test_lazy_imports.py guards drift)
                     help="GLOBAL egress governor: the fleet's total requests/sec ceiling, split across the "
                          "concurrent runs (0 = no fleet ceiling; each run still paces by its scope rps)")
     fl.add_argument("--allow", action="append", metavar="RULE",
@@ -2490,11 +2528,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="explicit opt-in so every worker may run on an UNPROVEN third-party provider/model "
                          "(authorized lab / non-production only — each worker egresses to the endpoint). "
                          "Without it a fleet on a non-native active engine fails closed.")
-    fl.add_argument("--max-turns", type=int, default=fleetmod.DEFAULT_MAX_TURNS,
-                    help=f"per-worker per-invocation turn cap (default {fleetmod.DEFAULT_MAX_TURNS})")
-    fl.add_argument("--max-resumes", type=int, default=fleetmod.DEFAULT_MAX_RESUMES,
-                    help=f"max AUTO-RESUMES per engagement after an approval (default {fleetmod.DEFAULT_MAX_RESUMES})")
-    fl.add_argument("--poll-seconds", type=float, default=fleetmod.DEFAULT_POLL_SECONDS,
+    fl.add_argument("--max-turns", type=int, default=200,  # == fleet.DEFAULT_MAX_TURNS (tests/test_lazy_imports.py guards drift)
+                    help="per-worker per-invocation turn cap (default 200)")
+    fl.add_argument("--max-resumes", type=int, default=8,  # == fleet.DEFAULT_MAX_RESUMES (tests/test_lazy_imports.py guards drift)
+                    help="max AUTO-RESUMES per engagement after an approval (default 8)")
+    fl.add_argument("--poll-seconds", type=float, default=2.0,  # == fleet.DEFAULT_POLL_SECONDS (tests/test_lazy_imports.py guards drift)
                     help="supervisor tick cadence in seconds (default 2)")
     fl.add_argument("--max-seconds", type=float, default=0.0,
                     help="wall-clock backstop for the whole supervisor (0 = none; blocked targets resume on relaunch)")
