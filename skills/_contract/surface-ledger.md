@@ -50,7 +50,14 @@ grey+white-box engagement it isn't blocked by a sibling's pending black-box surf
    (authz-context identities, js-analysis) — and any surface found mid-hunt — are added.
    (`--fresh` forces a clean rebuild.)
 2. **Mark** (during the hunt): as an executor consumes an element,
-   `surface.py --mark <id> --status tested --by <skill>` (or `--status skipped --reason …`).
+   `surface.py --mark <id> --status tested --by <skill>` (or `--status skipped --reason …`). Mark
+   **incrementally — each route / sub-surface the moment it is actually cleared, not batched to the end of
+   the class** (`coverage.py --mark <class> --subsurface <leg>` likewise for a family class), so a crash
+   loses at most the last unmarked unit and a resumed run's breadth gate does not re-owe the already-tested
+   routes. This per-element `tested`/`consumed_by` row is the **authoritative, durable** breadth record —
+   distinct from the advisory probe journal (`counterevidence.md`), which adds only the negative REASONING
+   and the `inconclusive` state on top and carries no coverage weight: the ledger mark is the breadth fact,
+   the journal is a re-probe-ORDER hint only and never a coverage substitute.
 3. **Validate / gate**: `surface.py --validate --engagement <dir>` — a `discovered` routed element, or a
    `skipped` one with no reason, is a gap (exit 2).
 

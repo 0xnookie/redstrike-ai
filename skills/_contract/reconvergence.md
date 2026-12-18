@@ -69,6 +69,22 @@ surface ledger:
   single-shot run that never reconciled still can't ship over a touched-but-untracked endpoint.
 Endpoints only (paths) — the clean signal; wire params are fuzzing-noisy and stay the feeders' job.
 
+## Advisory sibling — the probe journal (NOT a gate, never folded back)
+The re-convergence inbox and its `surface_observed.py` backstop both fold **discovered surface** back into
+the ledgers: authoritative, gated, and ingested by the fixpoint. The **probe journal**
+(`scripts/probe_journal.py --append`; `counterevidence.md`) is the deliberate opposite number on the recall
+axis: it records **negative probes** — "probed `<route>` for `<class>` → negative/inconclusive (reason)" —
+purely as an **advisory re-probe-ORDER hint** a resumed run reads to try the un-journaled routes first.
+Keep the two apart, by design:
+- the inbox is **authoritative** (its surface becomes ledger fact) and **gated** (an un-converged inbox
+  hard-fails the report); the probe journal is **advisory** and **un-gated**.
+- a journaled negative is **never folded into any ledger**, **never ingested by the re-convergence
+  fixpoint** (`reconverge.py` neither reads nor validates it), and **never satisfies or feeds a close-gate**.
+  It is not proof of coverage and is no substitute for `coverage.py --mark` (depth) or `surface.py --mark`
+  (per-element breadth).
+Do **not** wire the journal into a gate: a recorded negative only LOWERS re-probe priority on resume — it
+never hard-skips a route/class, and losing the journal entirely costs only recomputation, never recall.
+
 ## How it composes
 - [`coverage.md`] accounts for every **class**; [`surface-ledger.md`] accounts for every **recon-time
   surface element**; **re-convergence** accounts for surface **found during the hunt** and routes it back

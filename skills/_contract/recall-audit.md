@@ -48,6 +48,10 @@ independent **`recall-audit` reviewer agent** (`.claude/agents/recall-audit.md`)
      narrow the hunt or lower the recall floor.
 2. **Adjudication** — the reviewer classifies each gap from the evidence as **REAL-MISS** /
    **JUSTIFIED-CLEAR** / **BLOCKED (open-proof-gap)**, and sanity-checks for an unconsumed recon signal.
+   The **probe journal** (`counterevidence.md`) carries no weight in this judgement: its journaled negatives
+   are an advisory re-probe-ORDER hint only and have zero coverage weight, so a class with journal entries
+   but no `coverage.py --mark` is STILL an open gap — never read a journaled negative as a closed/covered
+   surface.
 3. **Record** — `reviews/recall_audit.verdict.json`.
 
 ## The rule it enforces

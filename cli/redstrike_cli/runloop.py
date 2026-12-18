@@ -1361,6 +1361,60 @@ def _steering_clause(eng_dir: Path, *, max_list: int = 12) -> str:
     )
 
 
+# The probe journal's per-leg staged hint: scripts/probe_journal.py --consume writes this at the leg
+# boundary as a bare JSON LIST (not a {"records": […]} envelope) of {class, subsurface, routes:[…]} groups.
+PROBE_JOURNAL_ACTIVE_REL = "runtime/probe_journal_active.json"
+
+
+def _probe_journal_active_groups(eng_dir: Path) -> list:
+    """The prior-probe hint groups staged for THIS leg (runtime/probe_journal_active.json): a list of
+    {class, subsurface, routes:[{route,param,verdict,reason}]}. Pure fail-safe read ([] when absent)."""
+    doc = _read_json(Path(eng_dir) / PROBE_JOURNAL_ACTIVE_REL)
+    if isinstance(doc, list):
+        return [g for g in doc if isinstance(g, dict)]
+    return []
+
+
+def _probe_journal_clause(eng_dir: Path, *, max_list: int = 12) -> str:
+    """Render the prior-probe journal staged for this leg into a re-probe ORDER hint — a PURE sibling of
+    `_steering_clause` (it only READS; the consume/stage happens at the leg boundary in run_plan_steps).
+    The journal records routes/params a PRIOR leg concluded negative/inconclusive but that were lost before
+    `coverage.py --mark` landed; on resume this only lets the re-test start with the UN-journaled routes
+    first. ADVISORY ONLY — the directive RESTATES the invariant (a recorded negative is NOT proof of
+    coverage, NEVER skips a route/param/leg/class, NEVER satisfies a gate; every route still owes
+    `surface.py --mark`, every class still owes its depth-substantiated `coverage.py --mark`) so the engine
+    can't read a hint as a clear. '' when nothing is staged, so the healthy path is byte-for-byte unchanged."""
+    groups = _probe_journal_active_groups(eng_dir)
+    if not groups:
+        return ""
+    bullets = []
+    for g in groups:
+        cid = str(g.get("class") or "?").strip()
+        sub = g.get("subsurface")
+        head = cid + (f"/{sub}" if sub else "")
+        routes = [r for r in (g.get("routes") or []) if isinstance(r, dict)]
+        shown = routes[:max_list]
+        items = []
+        for r in shown:
+            route = str(r.get("route") or "").strip()
+            param = r.get("param")
+            items.append(route + (f" ({param})" if param else ""))
+        more = len(routes) - len(shown)
+        tail = f", …(+{more} more)" if more > 0 else ""
+        verdicts = "/".join(sorted({str(r.get("verdict") or "negative").strip() for r in routes})) or "negative"
+        bullets.append(f"  - {head}: {verdicts} last leg → " + ", ".join(items) + tail)
+    return (
+        " PRIOR-PROBE JOURNAL — re-probe ORDER hint only (negatives recorded on a prior leg that was LOST "
+        "before coverage was marked). For each class below, re-test the routes/params with NO recorded "
+        "negative FIRST, then re-confirm the journaled ones LAST and lightly. A recorded negative LOWERS "
+        "re-probe priority only — it is NOT proof of coverage, it NEVER skips a route/param/leg/class, and "
+        "it NEVER satisfies a gate: every routed route/param still owes its `surface.py --mark` and every "
+        "class still owes its depth-substantiated `coverage.py --mark`. Treat a journaled route as exactly "
+        "as re-drivable as any other:\n"
+        + "\n".join(bullets)
+    )
+
+
 def host_focus_clause(eng_dir: Path, *, shard_idx: int | None = None, n_shards: int = 1) -> str:
     """PER-HOST SCHEDULING seam (DELIVER 3 — extension point). When coverage.py --host-plan has written
     host_plan.json (a ranked host list + per-host tier), return a prompt annotation that ORDERS the wave's
@@ -1598,6 +1652,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
             + _hypothesis_clause(eng_dir)
             + _estate_focus_clause(eng_dir)
             + _steering_clause(eng_dir)
+            + _probe_journal_clause(eng_dir)
         )
     shown = outstanding[:max_list]
     bullets = []
@@ -1668,6 +1723,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
         + _hypothesis_clause(eng_dir)
         + _estate_focus_clause(eng_dir)
         + _steering_clause(eng_dir)
+        + _probe_journal_clause(eng_dir)
         + volatile
     )
 
@@ -2139,6 +2195,23 @@ def run_plan_steps(repo: Path, eng_dir: Path, *, emit=None) -> None:
             emit(ui.info(f"operator steering: folded {_plural(len(batch), 'directive')} into the next leg "
                          f"(ORDER + context for the strategist re-rank — never a skip / floor change / "
                          f"exploit approval)"))
+    except Exception:
+        pass
+    # 6b. PRIOR-PROBE JOURNAL (advisory re-probe-order hint — the negative-work cache): stage the negatives
+    #     an executor journaled on a PRIOR leg (routes it concluded negative/inconclusive but that were lost
+    #     before `coverage.py --mark` landed) for the continue-prompt's `_probe_journal_clause`. ADVISORY
+    #     ONLY — it lowers re-probe PRIORITY, never skips a route/class, never gates, never marks a ledger
+    #     (it writes exactly runtime/probe_journal_active.json). Runs AFTER re-convergence (step 4) + the
+    #     coverage pre-steps so `consume` sees the current outstanding set, and drops stale-scope / now-covered
+    #     entries. Path-loaded so it degrades to a no-op when the module is absent; never raises.
+    try:
+        pj = _load_scripts_module(repo, "probe_journal.py", "rs_probe_journal")
+        if pj is not None:
+            groups = pj.consume(eng)
+            if groups:
+                emit(ui.info(f"prior-probe journal: staged {_plural(len(groups), 'group')} of recorded "
+                             f"negatives as a re-probe ORDER hint for the next leg (never a skip / gate / "
+                             f"coverage mark)"))
     except Exception:
         pass
     # 7. REASONING-PROVENANCE TRACE at the LEG BOUNDARY (V7): re-derive + persist runtime/reasoning_trace.json
