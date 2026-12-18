@@ -1796,5 +1796,124 @@ class TestPoolSessionReuseAndPartition(unittest.TestCase):
             self.assertEqual(covered, {"xss", "sqli", "idor", "ssrf"})
 
 
+class TestProbeJournal(unittest.TestCase):
+    """The negative-probe journal's runloop seam: a PURE re-probe-ORDER clause fed by a leg-boundary
+    consume. ADVISORY ONLY — it reorders re-probing WITHIN a still-pending class; it never skips, never
+    ranks classes, never gates, never marks a ledger. See scripts/probe_journal.py."""
+
+    _REPO = pathlib.Path(__file__).resolve().parents[2]  # the real repo (has scripts/probe_journal.py)
+
+    @staticmethod
+    def _stage(eng, groups):
+        (pathlib.Path(eng) / "runtime" / "probe_journal_active.json").write_text(
+            json.dumps(groups), encoding="utf-8")
+
+    def test_clause_empty_when_nothing_staged(self):
+        with _Eng() as eng:
+            self.assertEqual(runloop._probe_journal_clause(eng), "")
+
+    def test_clause_renders_order_hint_and_restates_invariant(self):
+        with _Eng() as eng:
+            self._stage(eng, [{"class": "idor", "subsurface": None, "routes": [
+                {"route": "/a", "param": None, "verdict": "negative", "reason": "cross-owner 403"},
+                {"route": "/b", "param": "id@/b", "verdict": "inconclusive", "reason": "blocked by waf"}]}])
+            c = runloop._probe_journal_clause(eng)
+            self.assertIn("PRIOR-PROBE JOURNAL", c)
+            self.assertIn("/a", c)
+            self.assertIn("/b (id@/b)", c)
+            # order-only, with the firewall restated in the clause's own words
+            self.assertIn("re-probe ORDER hint only", c)
+            self.assertIn("NOT proof of coverage", c)
+            self.assertIn("NEVER skips", c)
+            self.assertIn("owes", c)
+
+    def test_clause_caps_routes_per_class(self):
+        with _Eng() as eng:
+            routes = [{"route": f"/r{i}", "param": None, "verdict": "negative", "reason": "ruled out"}
+                      for i in range(20)]
+            self._stage(eng, [{"class": "sqli", "subsurface": "sqli-blind", "routes": routes}])
+            c = runloop._probe_journal_clause(eng)
+            self.assertIn("sqli/sqli-blind", c)
+            self.assertIn("/r0", c)
+            self.assertIn("(+8 more)", c)   # 20 routes, 12 shown
+            self.assertNotIn("/r12", c)     # capped off
+
+    def test_continue_prompt_includes_clause_in_trailing_volatile_region(self):
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "idor", "status": "pending"}])
+            self._stage(eng, [{"class": "idor", "subsurface": None, "routes": [
+                {"route": "/a", "param": None, "verdict": "negative", "reason": "cross-owner 403"}]}])
+            p = runloop.continue_prompt("acme-eng", eng)
+            self.assertIn("PRIOR-PROBE JOURNAL", p)
+            # it is volatile: it sits AFTER the stable directive anchor, not in the cached prefix
+            self.assertLess(p.index("then write the report."), p.index("PRIOR-PROBE JOURNAL"))
+
+    def test_continue_prompt_clause_preserves_stable_prefix(self):
+        # the journal clause is volatile (after the anchor), so the ~1h-cached prefix stays byte-identical
+        with _Eng() as a, _Eng() as b:
+            _write_ledger(a, [{"id": "idor", "status": "pending"}])
+            _write_ledger(b, [{"id": "idor", "status": "pending"}])
+            self._stage(a, [{"class": "idor", "subsurface": None, "routes": [
+                {"route": "/a", "param": None, "verdict": "negative", "reason": "cross-owner 403"}]}])
+            pa = runloop.continue_prompt("acme-eng", a)   # a has a staged journal
+            pb = runloop.continue_prompt("acme-eng", b)   # b does not
+            anchor = "then write the report."
+            self.assertEqual(pa.split(anchor)[0], pb.split(anchor)[0])   # identical cached prefix
+            self.assertIn("PRIOR-PROBE JOURNAL", pa)
+            self.assertNotIn("PRIOR-PROBE JOURNAL", pb)
+
+    def test_step_6b_invokes_consume_at_leg_boundary(self):
+        # run_plan_steps step 6b path-loads probe_journal.py and calls consume(eng). Mock the loader so
+        # this asserts the WIRING deterministically, independent of the module's internals.
+        called = {}
+
+        class _FakePJ:
+            @staticmethod
+            def consume(eng):
+                called["eng"] = pathlib.Path(eng)
+                (pathlib.Path(eng) / "runtime" / "probe_journal_active.json").write_text("[]")
+                return [{"class": "idor", "subsurface": None, "routes": []}]
+
+        orig_load = runloop._load_scripts_module
+        orig, orig_rc = runloop._run_script, runloop._run_script_rc
+        runloop._run_script = lambda *a, **k: True
+        runloop._run_script_rc = lambda *a, **k: 0
+        runloop._load_scripts_module = (
+            lambda repo, rel, mod: _FakePJ if rel == "probe_journal.py" else orig_load(repo, rel, mod))
+        try:
+            with _Eng() as eng:
+                runloop.run_plan_steps(pathlib.Path("/repo"), eng)
+                self.assertEqual(called.get("eng"), eng)   # step 6b invoked consume at the boundary
+        finally:
+            runloop._load_scripts_module = orig_load
+            runloop._run_script, runloop._run_script_rc = orig, orig_rc
+
+    def test_step_6b_no_op_without_module(self):
+        # module absent (repo has no scripts/) → step 6b degrades to a no-op: no active file, no raise.
+        with _Eng() as eng:
+            runloop.run_plan_steps(pathlib.Path("/repo-no-scripts"), eng)
+            self.assertFalse((eng / "runtime" / "probe_journal_active.json").is_file())
+
+    def test_step_6b_end_to_end_with_real_module(self):
+        # integration: the REAL module stages an outstanding-class negative on resume, without raising.
+        orig, orig_rc = runloop._run_script, runloop._run_script_rc
+        runloop._run_script = lambda *a, **k: True
+        runloop._run_script_rc = lambda *a, **k: 0
+        try:
+            with _Eng() as eng:
+                (eng / "runtime" / "scope.json").write_text(
+                    json.dumps({"in_scope": {"domains": ["app.test"], "urls": []}}), encoding="utf-8")
+                _write_ledger(eng, [{"id": "idor", "status": "pending", "findings_count": 0}])
+                pj = runloop._load_scripts_module(self._REPO, "probe_journal.py", "rs_pj_rt_test")
+                self.assertIsNotNone(pj)
+                rc, _ = pj.append(eng, "idor", "/api/orders/1", "negative",
+                                  "cross-owner RWX all 403; id-band sweep clean; derive-not-assume ladder run")
+                self.assertEqual(rc, 0)
+                runloop.run_plan_steps(self._REPO, eng)   # must not raise; step 6b consumes
+                self.assertTrue((eng / "runtime" / "probe_journal_active.json").is_file())
+        finally:
+            runloop._run_script, runloop._run_script_rc = orig, orig_rc
+
+
 if __name__ == "__main__":
     unittest.main()

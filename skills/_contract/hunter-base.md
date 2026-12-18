@@ -35,7 +35,9 @@ stays in the Tier-1 skill.)
    `parameter-optimization` **proactively** on it (not only after a WAF block). One failed payload is an
    open-proof-gap, not a clean negative (`counterevidence.md`). E.g. an HTML/`innerHTML` XSS sink:
    `javascript:` does not fire in a modern browser but an `onerror`/`onload` handler does — trying only the
-   former reads as a false negative.
+   former reads as a false negative. When a context does conclude negative/inconclusive before the
+   class-level `coverage.py --mark` lands, journal it (`counterevidence.md` → probe journal) — an advisory
+   re-probe-ORDER hint only, never a skip and never a coverage substitute.
 5. **Escalate** — the class's escalation catalog (the CLASS BLOCK's escalation ref) + `attack-chain-
    discovery` for cross-finding composites. Rate to the impact actually demonstrated
    (`severity-calibration.md`). For a **high-value class with budget to spare**, a diversity pass raises
@@ -44,7 +46,13 @@ stays in the Tier-1 skill.)
 6. **Triage / de-dupe** — drop duplicates (program known issues + internal); keep `accepted` + in-scope +
    non-duplicate only. Maintain the engagement **notebook** for your class (`_contract/notebook.md`):
    `notebook.py --plan` after recon, then mark each lead `--status promoted --finding RS-…` or `--status dead
-   --verdict …` so the hunt's full trail (incl. a zero-finding run) stays legible.
+   --verdict …` so the hunt's full trail (incl. a zero-finding run) stays legible. Land `surface.py --mark …
+   tested` (and `coverage.py --mark <class> --subsurface <leg>` for a family class) INCREMENTALLY as each
+   route/leg clears — not batched to the class end — so a crash loses at most the last unmarked unit; that
+   ledger mark is the **authoritative** breadth record. Separately, journal any route/param concluded
+   negative/inconclusive that the class-level `coverage.py --mark` hasn't yet recorded (`counterevidence.md`
+   → probe journal) — an **advisory** re-probe-ORDER hint only, never a skip, never a coverage substitute,
+   carrying no coverage weight.
 7. **Package** — `reporting` + per-finding submission drafts in `submissions/`, each meeting
    `bug-bounty/refs/report_quality.md`. Submitting is outward-facing → DRAFTS a human sends.
 

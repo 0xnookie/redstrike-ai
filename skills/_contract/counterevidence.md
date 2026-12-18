@@ -61,6 +61,33 @@ succeeds → the difference is attributable to the bug, not to noise.
   count so it stays visible. **Never a silent `rejected` as false-positive** (`verify-base.md` recall audit) —
   and an unsupported one no longer *can* stand silently: the gate converts it to an open-proof-gap.
 
+> **Journal the negative before a crash eats it (advisory ONLY).** When you conclude a route/param **ruled
+> out** (→ `verdict negative`) or **open proof-gap** (→ `verdict inconclusive`) and have NOT yet landed the
+> class-level `coverage.py --mark`, append the conclusion to the probe journal so a crashed / resumed run
+> does not recompute the same analysis from scratch:
+>
+> ```
+> python scripts/probe_journal.py --append --engagement <dir> --class <id> --route <path> \
+>     --verdict negative|inconclusive --reason "<what you tried / what blocked it>" \
+>     [--subsurface <leg>] [--param <name>] [--source <slug>]
+> ```
+>
+> This is an **advisory re-probe-ORDER hint, nothing more.** It never hard-skips the route/class, never
+> satisfies or feeds a close-gate, and is NOT proof of coverage — it does **not** substitute for
+> `coverage.py --mark` (which still owes the class's depth substance) or `surface.py --mark` (which still
+> owes per-element breadth). All it buys on resume is ordering: the re-test starts with the routes that were
+> never journaled, and a journaled negative is simply re-probed later rather than first — never skipped.
+
+## Mark breadth as you clear it — incrementally, not batched (authoritative, distinct from the journal)
+Separate from the advisory journal above, the surface ledger's per-element `consumed_by`/`tested` is the
+**authoritative, durable** breadth record. Land `surface.py --mark <element> --status tested` (and, for a
+family class, `coverage.py --mark <class> --subsurface <leg>`) as each route / sub-surface is actually
+cleared — **incrementally, not batched to the end of the class**. A crash then loses at most the last
+unmarked unit, and on resume the breadth gate does not re-owe the already-tested routes — strictly stronger
+than an advisory hint for the *breadth* dimension, because it is ledger fact, not a priority nudge. Keep the
+two ideas apart: this ledger mark is the authoritative breadth fact; the probe journal only adds the negative
+REASONING and the `inconclusive` state on top, and carries zero coverage weight.
+
 ## Measure the impact; don't adjective it
 An impact stated as a number with a denominator is far harder to inflate than one stated as a word. When the
 demonstration produced a count, record it on the finding: `measured_impact: {numerator, denominator, unit,
