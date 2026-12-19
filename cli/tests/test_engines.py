@@ -182,7 +182,9 @@ class TestOpencodePrepare(unittest.TestCase):
             inv = oc.build_invocation(prep, repo, "do the thing")
             self.assertIn("--prompt", inv.argv)
             self.assertIn("do the thing", inv.argv)
-            self.assertIn(str(eng_dir), inv.argv)
+            # prepare() resolves the engagement path (8.3 short -> long on Windows CI runners),
+            # so compare the same resolved form the engine puts in argv, not the raw temp path.
+            self.assertIn(str(pathlib.Path(eng_dir).resolve()), inv.argv)
 
             # autonomous invocation: headless `run --auto`, per-leg model
             inv2 = oc.build_invocation(prep, repo, "p", mode="autonomous",
