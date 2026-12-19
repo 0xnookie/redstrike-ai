@@ -34,18 +34,20 @@ class TestRegistry(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             codex.prepare("x", "y", "py")
 
-    def test_opencode_registered_skeleton_lab_gated(self):
-        # opencode is wired into the seam but not yet live-eligible (its dynamic scope gate is unbuilt),
-        # so it is refused by default and absent from available() — exactly like the other skeletons.
+    def test_opencode_registered_lab_gated(self):
+        # opencode is a REAL adapter now, but deliberately lab-gated (its scope gate is proven
+        # fail-closed; the rest of the adapter isn't live-hardened yet), so it is still refused by
+        # default and absent from available() — only allow_ungated hands it back.
         with self.assertRaises(RuntimeError):
             engines.get_engine("opencode")
         oc = engines.get_engine("opencode", allow_ungated=True)  # lab/offline escape hatch
         self.assertEqual(oc.name, "opencode")
         self.assertFalse(oc.supports_tool_gating)
-        self.assertTrue(oc.supports_subagents)   # native subagent capability (even while unimplemented)
+        self.assertTrue(oc.supports_subagents)
         self.assertNotIn("opencode", engines.available())
-        with self.assertRaises(NotImplementedError):
-            oc.prepare("x", "y", "py")
+        # the scope-gate bridge ships with the package
+        from redstrike_cli.engines import opencode as ocmod
+        self.assertTrue(ocmod._bridge_path().is_file())
 
 
 class _FakeEngine(engines.Engine):
@@ -145,6 +147,51 @@ class TestRunWiring(unittest.TestCase):
             self.assertTrue((eng / "runtime" / "settings.json").is_file())
             self.assertIn("--append-system-prompt-file", out)
             self.assertIn("--add-dir", out)
+
+
+class TestOpencodePrepare(unittest.TestCase):
+    """The opencode adapter renders real artifacts (reusing launch.prepare_runtime) and builds
+    opencode argv — exercised without needing the opencode binary present."""
+
+    def _scaffold(self, repo: pathlib.Path) -> tuple[str, pathlib.Path]:
+        (repo / "engagements").mkdir()
+        fields = engagement.build_fields(client="Acme", authorized_by="s", domains=["*.a.com"])
+        engagement.scaffold(repo, fields, operator="t")
+        eid = fields["engagement"]
+        return eid, repo / "engagements" / eid
+
+    def test_prepare_renders_config_plugin_roe_and_builds_argv(self):
+        import sys as _sys
+        oc = engines.get_engine("opencode", allow_ungated=True)
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            _eid, eng_dir = self._scaffold(repo)
+            prep = oc.prepare(eng_dir, repo, _sys.executable)
+
+            # rendered opencode runtime
+            oc_jsonc = eng_dir / "opencode.jsonc"
+            plug = eng_dir / ".opencode" / "plugins" / "redstrike-scope-gate"
+            self.assertTrue(oc_jsonc.is_file())
+            self.assertTrue((plug / "index.mjs").is_file())
+            self.assertTrue((plug / "package.json").is_file())
+            self.assertTrue((eng_dir / "AGENTS.md").is_file())
+            self.assertIn("redstrike-scope-gate", oc_jsonc.read_text(encoding="utf-8"))
+            self.assertIn("permission.hook", (plug / "index.mjs").read_text(encoding="utf-8"))
+
+            # interactive invocation: TUI in the engagement dir with the prompt
+            inv = oc.build_invocation(prep, repo, "do the thing")
+            self.assertIn("--prompt", inv.argv)
+            self.assertIn("do the thing", inv.argv)
+            # prepare() resolves the engagement path (8.3 short -> long on Windows CI runners),
+            # so compare the same resolved form the engine puts in argv, not the raw temp path.
+            self.assertIn(str(pathlib.Path(eng_dir).resolve()), inv.argv)
+
+            # autonomous invocation: headless `run --auto`, per-leg model
+            inv2 = oc.build_invocation(prep, repo, "p", mode="autonomous",
+                                       model="opencode/deepseek-v4.1-flash-free")
+            self.assertEqual(inv2.argv[1], "run")
+            self.assertIn("--auto", inv2.argv)
+            self.assertIn("opencode/deepseek-v4.1-flash-free", inv2.argv)
 
 
 if __name__ == "__main__":

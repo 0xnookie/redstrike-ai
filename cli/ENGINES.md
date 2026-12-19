@@ -3,8 +3,10 @@
 **Status: wired.** `redstrike_cli/engines/__init__.py` defines the seam and names today's Claude
 Code engine; `redstrike run` / `doctor` resolve an engine via `get_engine()` and drive it through
 the adapter. A `--engine <id>` flag (default `$REDSTRIKE_ENGINE` or `claude-code`) selects it. The
-other adapters are still skeletons — selecting one is refused fail-closed for live runs. The
-`claude-code` path is behaviorally unchanged (same runtime artifacts, same argv, same gates).
+`opencode` adapter is **implemented** with a proven fail-closed scope gate but stays **lab-gated**
+(refused for live targets unless opted out); `codex` / `agent-sdk` are still skeletons. Selecting any
+non-live engine is refused fail-closed for live runs. The `claude-code` path is behaviorally unchanged
+(same runtime artifacts, same argv, same gates).
 
 ## Why
 
@@ -65,36 +67,51 @@ it at a real target.
 | Engine | id | gating | subagents | state |
 |---|---|---|---|---|
 | Claude Code (native `claude`) | `claude-code` | ✅ PreToolUse hook | ✅ `Agent` tool | **implemented** (factored from `launch.py`) |
-| opencode (anomalyco/opencode) | `opencode` | ⬜ needs plugin/MCP scope-gate parity | ✅ native `subagent` tool | skeleton (**strongest-fit**) |
+| opencode (anomalyco/opencode) | `opencode` | ✅ plugin `permission.evaluate` gate (**proven fail-closed**) | ✅ native `subagent` tool | **implemented · lab-gated** |
 | OpenAI Codex CLI | `codex` | ⬜ needs sandbox/approval parity | ⬜ | skeleton |
 | Claude Agent SDK / own loop | `agent-sdk` | ⬜ in-process interceptor | ⬜ | skeleton |
 
 ## Per-engine work
 
-**`opencode`** — the strongest fit (open-source terminal agent; repo `anomalyco/opencode`, formerly
-`sst/opencode`; docs opencode.ai). Most of the adapter is *projection*, not reimplementation, because
-opencode supplies the hard primitives natively:
-- **Skills load unchanged.** opencode's skill system discovers `.claude/skills/` (and `~/.claude/skills`)
-  directly; its `skill` tool / `@id` mirror Claude Code's Skill tool. Redstrike's 136 skills +
-  `.claude/skills` tree are picked up with **no conversion** (do NOT set `OPENCODE_DISABLE_CLAUDE_CODE`).
-- **Per-agent model pinning + subagents.** Agents/subagents live in `.opencode/agents/*.md` (or JSONC)
-  with `model: provider/model`, spawned via a built-in `subagent` tool into fresh child context. The
+**`opencode`** — the strongest fit, and now **implemented** in `engines/opencode.py` (open-source
+terminal agent; repo `anomalyco/opencode`, formerly `sst/opencode`; docs opencode.ai; verified against
+the installed **v2.5.1**). Most of the adapter is *projection*, not reimplementation, because opencode
+supplies the hard primitives natively:
+- **Skills load unchanged.** opencode discovers `.claude/skills/` (and `~/.claude/skills`) directly as a
+  compatibility source; its `skill` tool / `@id` mirror Claude Code's Skill tool, so Redstrike's skills are
+  picked up with **no conversion**.
+- **Per-agent model pinning + subagents.** Agents/subagents live in `.opencode/agents/*.md` with
+  `model: provider/model#variant`, spawned via a built-in `subagent` tool into fresh child context — the
   `*-verify` reviewer pattern AND the reviewer-on-one-model / executor-on-another split both map cleanly.
-- **MCP** (local + remote), **per-agent allow/ask/deny permissions**, **`AGENTS.md`** (falls back to
-  `CLAUDE.md`) rules, and headless **`opencode run` / `opencode serve --attach`** for programmatic driving.
-- `prepare()`: project the RoE into `AGENTS.md`; render an opencode permission config (`opencode.jsonc`)
-  from the **same** `scope.json` projection used for `settings.json`; isolate ambient config.
-- `build_invocation()`: build `opencode run`/`serve` argv with per-leg model routing.
-- `run()`: parse opencode's event stream into the audit / defer path.
-- **gating parity — the one real risk:** opencode's permission model is **static** `{action, resource,
-  effect}` rules, but Redstrike's scope gate is **dynamic per-request** ("is *this* asset in scope?") and
-  must FAIL CLOSED. Reproduce it with an opencode **plugin / pre-tool hook** or an **MCP-mediated gate**
-  reusing `hooks/scope_gate` logic. Until that denies out-of-scope assets + governance-file writes and
-  fails closed, `supports_tool_gating` stays False (so `get_engine` refuses it for live targets).
+- **MCP**, **per-agent allow/ask/deny permissions**, **`AGENTS.md`** rules, and headless **`opencode run`**
+  (flags `--agent`, `--format json`, `--session/-c/--fork`, `--archived`, `--auto`).
+
+What the adapter does (all exercised end-to-end on v2.5.1):
+- `prepare()` reuses `launch.prepare_runtime` (same `scope.json` projection as Claude Code) and renders
+  `.opencode/` into the engagement: `opencode.jsonc` (registers the gate plugin + a coarse `policies`
+  backstop), the **scope-gate plugin**, and `AGENTS.md` from the RoE.
+- `build_invocation()` builds the `opencode run` argv (interactive TUI with `--prompt`; autonomous
+  `run --auto --format json -m <model>`); `run()` execs opencode with the gate env + an audit head/footer.
+- **the scope gate (defense layer 2) — PROVEN, not theoretical.** opencode's `execute.before` hook can
+  inspect but not reliably block; its load-bearing dynamic-deny path is the plugin
+  **`ctx.permission.hook("evaluate")`**, which fires per tool call with `{action, resources, agent}` and
+  can set `effect = "deny"`. The rendered plugin shells to `hooks/opencode_scope_gate.py`, a thin bridge
+  that reuses `scope_gate.evaluate()` **verbatim** (one source of truth) and maps opencode actions ⇄ the
+  gate's tool shape. Verified live: out-of-scope `curl` denied with Redstrike's own message, in-scope
+  allowed, and a thrown / missing-scope / bridge-error evaluation **fails CLOSED** (opencode denies across
+  read/shell/grep/glob, even under `--auto`). The plugin spawns the bridge **through the shell** so a
+  Windows Store-Python App Execution Alias resolves as it would in a terminal.
+- **Still `supports_tool_gating = False` (lab-gated) on purpose.** The *gate* is proven; the rest is not
+  yet live-hardened: MCP isn't isolated to a deny-all config, `opencode run` has **no turn/budget caps**
+  (so the bounded autonomous contract has no equivalent — autonomous is best-effort), and there is no
+  OS-sandbox layer-3 on Windows. So `get_engine` still refuses it for live targets unless the caller opts
+  out (`allow_ungated=True`). Flip the flag to `True` only once those hold.
 - **Any model, incl. DeepSeek:** opencode runs any provider/model (models.dev catalog, custom
-  OpenAI-compatible providers, local Ollama/vLLM, OpenRouter). DeepSeek V4.1 Flash is `deepseek/deepseek-flash`
-  (provider id `deepseek`, key via `/connect` or `DEEPSEEK_API_KEY`, opencode ≥ v1.18.30). Per-agent pinning
-  is how you **avoid the single-model cross-review collapse** below (pin the reviewer/adversary to a 2nd model).
+  OpenAI-compatible providers, local Ollama/vLLM, OpenRouter). DeepSeek V4.1 Flash ships in the bundled
+  catalog as **`opencode/deepseek-v4.1-flash-free`** (confirmed via `opencode models` on v2.5.1, runs
+  unauthenticated); a direct-provider `deepseek/…` slug needs a configured provider + key, so take the
+  exact id from opencode's own `/models` catalog rather than hardcoding one. Per-agent pinning is how you
+  **avoid the single-model cross-review collapse** below (pin the reviewer/adversary to a 2nd model).
 
 **`codex`** — plausible: Codex reads `AGENTS.md` and has approval modes.
 - `prepare()`: project the RoE into `AGENTS.md`; render a Codex-shaped tool-permission/sandbox
@@ -157,8 +174,9 @@ A selection expands into `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL` + the tier pins
 > current docs the live ids are `deepseek-flash` (served by DeepSeek-V4.1-Flash) and `deepseek-v4-pro`
 > (base URLs unchanged — `https://api.deepseek.com` / `…/anthropic`, no `/v1`); the older
 > `deepseek-chat` / `deepseek-reasoner` ids appear deprecated. Confirm against DeepSeek's live docs
-> before updating the `providers.py` / `console_control.py` defaults. (opencode spells the same model
-> `deepseek/deepseek-flash`.)
+> before updating the `providers.py` / `console_control.py` defaults. (This is the Claude-path provider
+> axis; opencode is separate — its bundled catalog exposes DeepSeek V4.1 Flash as
+> `opencode/deepseek-v4.1-flash-free`, confirmed via `opencode models` on v2.5.1.)
 
 ### The three gotchas (why a careless setup 404s / 400s / double-bills)
 
@@ -224,7 +242,9 @@ live run is refused rather than running ungated — adding an engine can't silen
 
 ## Next (per-engine, still open)
 
-Implement an `OpencodeEngine` (closest to drop-in — opencode loads `.claude/skills/` natively and has
-per-agent model pinning + a `subagent` tool; see **Per-engine work**) / `CodexEngine` / `AgentSDKEngine`,
-and flip its capability flags to `True` only once its tool-gating reaches fail-closed parity (then it
-appears in `engines.available()` and `get_engine` stops refusing it).
+`OpencodeEngine` is **implemented** with a proven fail-closed gate, but stays lab-gated
+(`supports_tool_gating = False`). To make it live-eligible: isolate MCP to a deny-all config, give the
+autonomous path real turn/budget caps (opencode's experimental HTTP API + our own accounting, since
+`opencode run` has none), and settle the OS-sandbox layer-3 story (absent on Windows). Only then flip
+the flag to `True` (it then appears in `engines.available()` and `get_engine` stops refusing it).
+Implement a `CodexEngine` / `AgentSDKEngine` per **Per-engine work** on the same terms.
