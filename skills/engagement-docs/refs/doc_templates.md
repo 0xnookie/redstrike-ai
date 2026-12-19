@@ -5,7 +5,7 @@
 # PACKAGING (the deliverable): each markdown document below is the SOURCE OF TRUTH; the handed-over
 # deliverable is the rendered PROFESSIONAL document file produced by scripts/render_report.py (NEVER a raw
 # markdown dump, NEVER a Claude artifact / inline HTML page). DELIVERY IS PDF ONLY (render with --format pdf;
-# no .docx / .html delivered — the renderer keeps those as a CI-safe fallback only). Map document -> --doc-type:
+# no .html delivered — the renderer keeps it as a CI-safe fallback only). Map document -> --doc-type:
 #   Rules of Engagement (RoE.md) -> --doc-type roe           (structured doc: cover + ToC + sections)
 #   Penetration Test Report (report.md) -> --doc-type report (structured doc: cover + ToC + findings)
 #   Attestation Letter (attestation.md) -> --doc-type attestation (LETTER: letterhead + date + addressee + signature)

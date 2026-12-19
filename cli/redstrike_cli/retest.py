@@ -596,7 +596,7 @@ def render_retest_markdown(verdict: dict, finding: dict, scan_diff_report: dict 
 
 def write_retest_doc(eng_dir: Path, markdown: str) -> Path:
     """Write ``<engagement>/engagement-docs/retest.md`` — the source render_report.py packages as the
-    ``retest`` doc-type (``report/package/retest.{pdf,docx,html}``)."""
+    ``retest`` doc-type (``report/package/retest.{pdf,html}``)."""
     out = Path(eng_dir) / "engagement-docs" / "retest.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(markdown, encoding="utf-8")

@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
 """
-Unit tests for scripts/render_report.py -- the markdown -> branded PDF/DOCX/HTML packaging layer.
+Unit tests for scripts/render_report.py -- the markdown -> branded PDF/HTML packaging layer.
 
 Focus (the deterministic parts): markdown -> structured ReportModel, section numbering + ToC build, the
-branded HTML render, the stdlib DOCX render (valid zip + well-formed WordprocessingML), and the
-graceful-degradation path when the OPTIONAL `reportlab` library is absent (so CI, which has no reportlab,
-stays green). Stdlib only, runnable as `python test_render_report.py` (the CI convention).
+branded HTML render, and the graceful-degradation path when the OPTIONAL `reportlab` library is absent
+(so CI, which has no reportlab, stays green). Stdlib only, runnable as `python test_render_report.py`
+(the CI convention).
 """
-import io
 import json
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
-import xml.dom.minidom as minidom
-import zipfile
 
 HERE = pathlib.Path(__file__).resolve()
 SCRIPTS = HERE.parents[1]
@@ -159,33 +156,6 @@ class RenderHtml(unittest.TestCase):
         self.assertEqual(re.findall(r"\{[a-z_]+\}", self.doc), [])
 
 
-class RenderDocx(unittest.TestCase):
-    def setUp(self):
-        self.model = rr.parse_markdown_report(SAMPLE)
-        self.data = rr.render_docx_bytes(self.model, rr.BrandConfig(), now="2026-01-01T00:00:00Z")
-
-    def test_valid_zip_with_required_parts(self):
-        zf = zipfile.ZipFile(io.BytesIO(self.data))
-        self.assertIsNone(zf.testzip())
-        names = set(zf.namelist())
-        for req in ("[Content_Types].xml", "_rels/.rels", "word/document.xml",
-                    "word/styles.xml", "word/footer1.xml", "word/_rels/document.xml.rels"):
-            self.assertIn(req, names)
-
-    def test_all_parts_well_formed_xml(self):
-        zf = zipfile.ZipFile(io.BytesIO(self.data))
-        for n in zf.namelist():
-            minidom.parseString(zf.read(n))  # raises on malformed XML
-
-    def test_content_carried_through(self):
-        doc_xml = zipfile.ZipFile(io.BytesIO(self.data)).read("word/document.xml").decode("utf-8")
-        self.assertIn("Reflected XSS in search", doc_xml)
-        self.assertIn("Table of Contents", doc_xml)
-        self.assertIn("footerReference", doc_xml)       # pagination footer wired in
-        # the markdown payload is XML-escaped in the docx too
-        self.assertIn("&lt;script&gt;", doc_xml)
-
-
 class GracefulDegradation(unittest.TestCase):
     """The optional-dependency contract: PDF must degrade, never raise, when reportlab is absent."""
 
@@ -214,10 +184,9 @@ class GracefulDegradation(unittest.TestCase):
         try:
             rr.reportlab_available = lambda: False
             with tempfile.TemporaryDirectory() as d:
-                results = rr.render_document(model, d, ["html", "docx", "pdf"], rr.BrandConfig())
+                results = rr.render_document(model, d, ["html", "pdf"], rr.BrandConfig())
                 by = {r.backend: r for r in results}
                 self.assertTrue(by["html"].rendered)
-                self.assertTrue(by["docx"].rendered)
                 self.assertTrue(by["pdf"].degraded)     # degraded, not an exception
         finally:
             rr.reportlab_available = real
@@ -249,7 +218,6 @@ class Fonts(unittest.TestCase):
 
     def test_mono_stack_leads_with_source_code_pro(self):
         self.assertTrue(rr._MONO_STACK.startswith('"Source Code Pro"'))
-        self.assertEqual(rr._DOCX_MONO_FONT, "Source Code Pro")
 
     def test_html_uses_source_code_pro_for_code_and_embeds_when_bundled(self):
         doc = rr.render_html(rr.parse_markdown_report(CODE_SAMPLE), rr.BrandConfig())
@@ -271,15 +239,6 @@ class Fonts(unittest.TestCase):
             self.assertEqual(css.count("@font-face"), css.count("src:url(data:font/woff2"))
             self.assertIn("Source Code Pro", css)
 
-    def test_docx_names_source_code_pro_for_mono(self):
-        # inline code + dark code blocks name the clean mono; the CodeBlock style names it too.
-        data = rr.render_docx_bytes(rr.parse_markdown_report(CODE_SAMPLE), rr.BrandConfig())
-        zf = zipfile.ZipFile(io.BytesIO(data))
-        doc_xml = zf.read("word/document.xml").decode("utf-8")
-        styles_xml = zf.read("word/styles.xml").decode("utf-8")
-        self.assertIn('w:ascii="Source Code Pro"', doc_xml)
-        self.assertIn('w:ascii="Source Code Pro"', styles_xml)
-
     def test_html_uses_report_sans_and_embeds_font_when_bundled(self):
         doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
         self.assertIn('font-family: "Report Sans"', doc)
@@ -292,12 +251,6 @@ class Fonts(unittest.TestCase):
                                     spec=rr.DOC_SPECS["attestation"])
         self.assertIn('font-family: "Report Sans"', doc)
 
-    def test_docx_styles_name_report_sans(self):
-        data = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
-        styles = zipfile.ZipFile(io.BytesIO(data)).read("word/styles.xml").decode("utf-8")
-        self.assertIn('w:ascii="Report Sans"', styles)
-        self.assertIn('w:hAnsi="Report Sans"', styles)
-
     def test_reportlab_registration_never_raises(self):
         # returns a dict when reportlab (+ TTF support) is importable, None otherwise -- never raises.
         res = rr._register_inter_reportlab()
@@ -305,10 +258,9 @@ class Fonts(unittest.TestCase):
 
     def test_wordmark_renders_in_inter_across_backends(self):
         # The brand WORDMARK (the "Redstrike AI" logo text) is Inter specifically, while the body + headings
-        # stay Report Sans. HTML embeds Inter (@font-face) and names the Inter stack on the wordmark elements;
-        # DOCX names Inter on the wordmark runs. CI-safe: exercises only the stdlib HTML/DOCX backends.
+        # stay Report Sans. HTML embeds Inter (@font-face) and names the Inter stack on the wordmark elements.
+        # CI-safe: exercises only the stdlib HTML backend.
         self.assertTrue(rr._WORDMARK_STACK.startswith('"Inter"'))
-        self.assertEqual(rr._DOCX_WORDMARK_FONT, "Inter")
         brand = rr.BrandConfig(firm_name="Redstrike AI")
         html = rr.render_html(rr.parse_markdown_report(SAMPLE), brand)
         self.assertIn("font-family: " + rr._WORDMARK_STACK, html)   # the cover-brand + running-wordmark CSS
@@ -320,10 +272,6 @@ class Fonts(unittest.TestCase):
                                       spec=rr.DOC_SPECS["attestation"])
         self.assertIn("font-family: " + rr._WORDMARK_STACK, lhtml)  # letterhead wordmark/logo
         self.assertIn('font-family: "Report Sans"', lhtml)
-        doc_xml = zipfile.ZipFile(io.BytesIO(
-            rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), brand))).read(
-            "word/document.xml").decode("utf-8")
-        self.assertIn('w:ascii="Inter"', doc_xml)                   # wordmark runs name Inter
 
     def test_font_face_css_is_well_formed_or_empty(self):
         css = rr._inter_font_face_css()
@@ -423,14 +371,6 @@ class FindingDetailReflow(unittest.TestCase):
         self.assertIn('class="finding-sub">Reproduction', doc)
         self.assertIn("sev-pill", doc)          # severity renders as a pill inside the table
 
-    def test_docx_renders_pills_and_detail_table(self):
-        data = rr.render_docx_bytes(self.model, rr.BrandConfig())
-        dx = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
-        minidom.parseString(dx)                 # well-formed
-        self.assertIn("EEF1F5", dx)             # tag-pill shading
-        self.assertIn("CVSS vector", dx)
-        self.assertIn("http://localhost/mcp", dx)
-
     def test_unstructured_finding_falls_back(self):
         model = rr.parse_markdown_report(PLAIN_FINDING)
         sec = next(s for s in model.sections if s.finding_id == "RS-2026-002")
@@ -476,13 +416,6 @@ class DarkCodeBlock(unittest.TestCase):
     def test_inline_code_stays_a_light_pill_not_dark(self):
         # single-backtick inline code is still a plain <code> element (the light pill), never a dark panel
         self.assertIn("<code>inline code</code>", self.doc)
-
-    def test_docx_block_code_is_dark_shaded(self):
-        data = rr.render_docx_bytes(self.model, rr.BrandConfig())
-        dx = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
-        minidom.parseString(dx)
-        self.assertIn("0D1014", dx)             # dark code-line shading
-        self.assertIn("7EE787", dx)             # green shell prompt run
 
 
 # --- Document suite (report / roe / attestation / retest) -----------------------------------------
@@ -626,31 +559,6 @@ class LetterLayout(unittest.TestCase):
         self.assertEqual(rr._date_only("not-a-date"), "not-a-date")
 
 
-class LetterDocx(unittest.TestCase):
-    def setUp(self):
-        self.model = rr.parse_markdown_report(LETTER_SAMPLE)
-        self.data = rr.render_letter_docx_bytes(self.model, rr.BrandConfig(), now="2026-01-15T00:00:00Z")
-
-    def test_valid_zip_with_required_parts(self):
-        zf = zipfile.ZipFile(io.BytesIO(self.data))
-        self.assertIsNone(zf.testzip())
-        for req in ("[Content_Types].xml", "_rels/.rels", "word/document.xml",
-                    "word/styles.xml", "word/footer1.xml", "word/_rels/document.xml.rels"):
-            self.assertIn(req, set(zf.namelist()))
-
-    def test_all_parts_well_formed_xml(self):
-        zf = zipfile.ZipFile(io.BytesIO(self.data))
-        for n in zf.namelist():
-            minidom.parseString(zf.read(n))
-
-    def test_content_and_signature_carried(self):
-        dx = zipfile.ZipFile(io.BytesIO(self.data)).read("word/document.xml").decode("utf-8")
-        self.assertIn("Letter of Attestation", dx)
-        self.assertIn("TESTER NAME", dx)              # signatory block
-        self.assertIn("footerReference", dx)          # pagination footer
-        self.assertIn("&lt;FIRM&gt;", dx)             # payload XML-escaped
-
-
 class LetterGracefulDegradation(unittest.TestCase):
     def test_letter_pdf_degrades_to_letter_html(self):
         model = rr.parse_markdown_report(LETTER_SAMPLE)
@@ -679,13 +587,6 @@ class RoeRetestLayout(unittest.TestCase):
         self.assertIn('class="cover"', doc)
         self.assertIn("Authorization", doc)
 
-    def test_retest_docx_valid(self):
-        model = rr.parse_markdown_report(RETEST_SAMPLE)
-        data = rr.render_doc_docx_bytes(model, rr.BrandConfig(), spec=rr.DOC_SPECS["retest"])
-        zf = zipfile.ZipFile(io.BytesIO(data))
-        self.assertIsNone(zf.testzip())
-        self.assertIn("RS-2026-001", zf.read("word/document.xml").decode("utf-8"))
-
 
 class CliSuite(unittest.TestCase):
     def test_render_full_suite_from_engagement(self):
@@ -699,12 +600,12 @@ class CliSuite(unittest.TestCase):
             (eng / "engagement-docs" / "retest.md").write_text(RETEST_SAMPLE, encoding="utf-8")
             r = subprocess.run([sys.executable, str(SCRIPTS / "render_report.py"),
                                 "--engagement", str(eng), "--doc-type", "all",
-                                "--format", "pdf,docx", "--json"],
+                                "--format", "pdf,html", "--json"],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             pkg = eng / "report" / "package"
             for stem in ("report", "RoE", "attestation", "retest"):
-                self.assertTrue((pkg / f"{stem}.docx").is_file(), stem)
+                self.assertTrue((pkg / f"{stem}.html").is_file(), stem)
                 # native PDF when reportlab is installed; the print-ready HTML fallback when it is absent
                 self.assertTrue((pkg / f"{stem}.pdf").is_file() or (pkg / f"{stem}.html").is_file(), stem)
             payload = json.loads(r.stdout)
@@ -721,11 +622,10 @@ class CliSuite(unittest.TestCase):
             out = pathlib.Path(d) / "pkg"
             r = subprocess.run([sys.executable, str(SCRIPTS / "render_report.py"),
                                 "--input", str(src), "--doc-type", "roe",
-                                "--out-dir", str(out), "--format", "html,docx", "--json"],
+                                "--out-dir", str(out), "--format", "html", "--json"],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((out / "RoE.html").is_file())
-            self.assertTrue((out / "RoE.docx").is_file())
             payload = json.loads(r.stdout)
             self.assertEqual(payload["doc_type"], "roe")
             self.assertIn("sections", payload)
@@ -742,7 +642,7 @@ class Cli(unittest.TestCase):
     def test_selftest(self):
         rr.selftest()
 
-    def test_cli_input_renders_html_docx(self):
+    def test_cli_input_renders_html(self):
         with tempfile.TemporaryDirectory() as d:
             dp = pathlib.Path(d)
             src = dp / "report_input.md"
@@ -750,11 +650,10 @@ class Cli(unittest.TestCase):
             out = dp / "pkg"
             r = subprocess.run([sys.executable, str(SCRIPTS / "render_report.py"),
                                 "--input", str(src), "--out-dir", str(out),
-                                "--format", "html,docx", "--json"],
+                                "--format", "html", "--json"],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((out / "report.html").is_file())
-            self.assertTrue((out / "report.docx").is_file())
             payload = json.loads(r.stdout)
             self.assertEqual(payload["sections"], 6)
 
@@ -782,18 +681,12 @@ BUNDLED_LOGO = str(rr._REPO_ROOT / "assets" / "redstrike-app-logo.png")
 
 
 class InlineCodePill(unittest.TestCase):
-    """Inline `code` in prose renders as a light-grey pill (PDF backColor / HTML bg / DOCX shading)."""
+    """Inline `code` in prose renders as a light-grey pill (PDF backColor / HTML bg)."""
 
     def test_html_inline_code_is_a_grey_pill(self):
         doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
         self.assertIn("<code>", doc)
         self.assertIn("#edf0f2", doc)            # the inline-code pill fill in the CSS
-
-    def test_docx_inline_code_is_shaded(self):
-        data = rr.render_docx_bytes(rr.parse_markdown_report(META_FINDING), rr.BrandConfig())
-        dx = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
-        minidom.parseString(dx)
-        self.assertIn('w:fill="EDF0F2"', dx)     # inline-code run shading
 
 
 class LogoBranding(unittest.TestCase):
@@ -823,20 +716,6 @@ class LogoBranding(unittest.TestCase):
         doc = rr.render_html(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
         self.assertIn('<span class="cover-mark"></span>', doc)     # empty tile, no <img>
         self.assertNotIn("data:image/png;base64,", doc)
-
-    def test_docx_embeds_logo_media_part(self):
-        data = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), rr.BrandConfig(logo_image=BUNDLED_LOGO))
-        zf = zipfile.ZipFile(io.BytesIO(data))
-        self.assertIsNone(zf.testzip())
-        self.assertIn("word/media/logo.png", set(zf.namelist()))
-        dx = zf.read("word/document.xml").decode("utf-8")
-        minidom.parseString(dx)                                    # well-formed even with the drawing
-        self.assertIn('r:embed="rId3"', dx)
-        self.assertIn("media/logo.png", zf.read("word/_rels/document.xml.rels").decode("utf-8"))
-
-    def test_docx_without_logo_has_no_media(self):
-        data = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), rr.BrandConfig())
-        self.assertNotIn("word/media/logo.png", set(zipfile.ZipFile(io.BytesIO(data)).namelist()))
 
 
 # --- Native reportlab PDF path (the DELIVERABLE). These are SKIPPED when reportlab is absent (so CI, which
