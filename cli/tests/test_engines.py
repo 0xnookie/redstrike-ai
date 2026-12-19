@@ -34,6 +34,19 @@ class TestRegistry(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             codex.prepare("x", "y", "py")
 
+    def test_opencode_registered_skeleton_lab_gated(self):
+        # opencode is wired into the seam but not yet live-eligible (its dynamic scope gate is unbuilt),
+        # so it is refused by default and absent from available() — exactly like the other skeletons.
+        with self.assertRaises(RuntimeError):
+            engines.get_engine("opencode")
+        oc = engines.get_engine("opencode", allow_ungated=True)  # lab/offline escape hatch
+        self.assertEqual(oc.name, "opencode")
+        self.assertFalse(oc.supports_tool_gating)
+        self.assertTrue(oc.supports_subagents)   # native subagent capability (even while unimplemented)
+        self.assertNotIn("opencode", engines.available())
+        with self.assertRaises(NotImplementedError):
+            oc.prepare("x", "y", "py")
+
 
 class _FakeEngine(engines.Engine):
     """A gated engine that records the dispatch and delegates prepare to the real launcher
