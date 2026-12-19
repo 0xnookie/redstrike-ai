@@ -369,11 +369,47 @@ class AgentSDKEngine(_UnimplementedEngine):
     supports_subagents = False
 
 
+class OpencodeEngine(_UnimplementedEngine):
+    """opencode adapter (skeleton) — open-source terminal agent (anomalyco/opencode, docs opencode.ai).
+
+    The STRONGEST-FIT of the three skeletons, because opencode natively supplies almost every
+    primitive the methodology needs, so most of the adapter is projection, not reimplementation:
+      * Skills: opencode's own skill system discovers ``.claude/skills/`` (and ``~/.claude/skills``)
+        directly — Redstrike's SKILL.md skills load UNCHANGED (its ``skill`` tool / ``@id`` mirror
+        the Skill tool). Set ``OPENCODE_DISABLE_CLAUDE_CODE`` is what would turn that OFF, so leave it.
+      * Subagents + per-agent MODEL PINNING: agents/subagents each set ``model: provider/model`` and
+        are spawned via a built-in ``subagent`` tool with fresh child context — the ``*-verify``
+        reviewer pattern AND the reviewer-on-one-model / executor-on-another split map cleanly.
+      * MCP (local + remote), per-agent allow/ask/deny permissions, ``AGENTS.md`` (falls back to
+        ``CLAUDE.md``) rules, and headless ``opencode run`` / ``opencode serve --attach`` for driving.
+      * Any model incl. DeepSeek V4.1 Flash (``deepseek/deepseek-flash``) runs natively; per-agent
+        pinning is how you AVOID the single-model cross-review collapse (pin reviewers to a 2nd model).
+
+    What must be built before this is live-eligible:
+      * prepare(): project the RoE into ``AGENTS.md`` and render an opencode tool-permission config
+        (``opencode.jsonc``) from the SAME ``scope.json`` projection used for ``settings.json``;
+        isolate ambient config (``OPENCODE_DISABLE_PROJECT_CONFIG`` etc.).
+      * build_invocation(): build ``opencode run``/``serve`` argv with per-leg model routing.
+      * run(): parse opencode's event stream into the audit / defer path.
+      * GATING PARITY — the one real risk: opencode's permission model is STATIC
+        ``{action,resource,effect}`` rules, but Redstrike's scope gate is DYNAMIC per request
+        ("is THIS asset in scope?") and must FAIL CLOSED. Reproduce it with an opencode plugin /
+        pre-tool hook or an MCP-mediated gate reusing ``hooks/scope_gate`` logic. Until that denies
+        out-of-scope assets + governance writes and fails closed, ``supports_tool_gating`` stays
+        False and ``get_engine`` refuses it for live targets (lab/offline only via allow_ungated).
+    Flip the capability flags to True only once gating reaches fail-closed parity.
+    """
+    name = "opencode"
+    supports_tool_gating = False   # until an opencode plugin/hook (or MCP-mediated) scope gate is fail-closed
+    supports_subagents = True      # native: agents/subagents + the `subagent` tool (capability, not yet wired)
+
+
 # --- registry ---------------------------------------------------------------
 _REGISTRY: dict[str, type[Engine]] = {
     ClaudeCodeEngine.name: ClaudeCodeEngine,
     CodexEngine.name: CodexEngine,
     AgentSDKEngine.name: AgentSDKEngine,
+    OpencodeEngine.name: OpencodeEngine,
 }
 
 DEFAULT_ENGINE = ClaudeCodeEngine.name
@@ -420,7 +456,7 @@ def get_engine(name: str | None = None, *, allow_ungated: bool = False) -> Engin
 
 
 __all__ = [
-    "Engine", "ClaudeCodeEngine", "CodexEngine", "AgentSDKEngine",
+    "Engine", "ClaudeCodeEngine", "CodexEngine", "AgentSDKEngine", "OpencodeEngine",
     "RunResult", "Invocation", "PreparedRuntime",
     "get_engine", "available", "register", "DEFAULT_ENGINE",
 ]
