@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-render_report.py -- brand + paginate the markdown engagement report into a client-ready PDF / DOCX / HTML.
+render_report.py -- brand + paginate the markdown engagement report into a client-ready PDF / HTML.
 
 WHY THIS EXISTS:
   Reporting is markdown-only today (`reporting` + `engagement-docs` emit `report.md`). Clients and
@@ -14,11 +14,10 @@ WHY THIS EXISTS:
 PIPELINE:
   report.md  --parse-->  ReportModel (title + meta + risk-ordered sections/blocks)
              --number->  section numbers + table-of-contents
-             --render->  HTML (always; print-ready) · DOCX (always; stdlib WordprocessingML) · PDF (optional)
+             --render->  HTML (always; print-ready) · PDF (optional)
 
 DEPENDENCY POLICY (stdlib-first; CI stays green without heavy libs):
   * HTML  -- pure stdlib. A branded, paginated, print-to-PDF-ready document. The always-available deliverable.
-  * DOCX  -- pure stdlib. A minimal, valid WordprocessingML .docx (zipfile + XML) a client opens in Word.
   * PDF   -- OPTIONAL `reportlab`. Imported LAZILY, only inside the PDF backend, so this module imports and
              unit-tests with reportlab ABSENT. When it is not installed and PDF is requested, we DEGRADE
              GRACEFULLY: emit a clear "install reportlab for native PDF" message and fall back to the
@@ -36,10 +35,10 @@ numbered sections); `attestation` uses the LETTER layout. Select with `--doc-typ
 retest`, a comma list, or `all` for the whole suite. The markdown (reporting's `report.md`, engagement-docs'
 `RoE.md` / `attestation.md` / `retest.md`) stays the SOURCE OF TRUTH -- this is a packaging layer only.
 
-THE DELIVERABLE is the rendered professional document FILE(S) (`report/package/<doc>.{pdf,docx,html}`), never
+THE DELIVERABLE is the rendered professional document FILE(S) (`report/package/<doc>.{pdf,html}`), never
 a markdown dump and never a "Claude artifact" / inline HTML page served in a chat.
 
-Pure logic (parse / number / build_toc / render_html / render_docx / render_letter_*) so it unit-tests with
+Pure logic (parse / number / build_toc / render_html / render_letter_*) so it unit-tests with
 no network and no optional libs; a thin CLI wires it to an engagement.  `python scripts/render_report.py
 --selftest`.
 """
@@ -51,10 +50,8 @@ import html as _html
 import json
 import re
 import sys
-import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -151,7 +148,6 @@ COVER_GLOW = "#be1e1e"     # the deep-red glow rising from the cover's bottom-ce
 #   * PDF   -- reportlab registers the bundled Report Sans + Source Code Pro TTFs; if the TTFs (or reportlab)
 #              are absent it falls back to Helvetica / Courier. reportlab stays OPTIONAL-lazy -- never
 #              imported at module load.
-#   * DOCX  -- the stylesheet NAMES "Report Sans" / "Source Code Pro"; the reader supplies the glyphs.
 # Inter stays bundled as a near-match graceful fallback. The monospace is a CLEAN Source Code Pro (not the
 # clunky Courier typewriter) for code + evidence blocks, with Courier/Consolas only as the last-ditch fallback.
 # --------------------------------------------------------------------------------------------------
@@ -190,7 +186,7 @@ _SCP_FACES = (
     ("medium",  "SourceCodePro-Medium.ttf",  "SourceCodePro-Medium.woff2",  "500", "normal"),
 )
 # ExtraLight (weight 200) instance -- the thin terminal body in the dark "command window" panels. Rendered
-# as its OWN CSS/DOCX family so the terminal forces the thin weight regardless of the element's font-weight,
+# as its OWN CSS family so the terminal forces the thin weight regardless of the element's font-weight,
 # falling back cleanly to the regular Source Code Pro stack when it is not bundled.
 _SCP_LIGHT_FACE = ("extralight", "SourceCodePro-ExtraLight.ttf", "SourceCodePro-ExtraLight.woff2",
                    "200", "normal")
@@ -204,19 +200,11 @@ _MONO_STACK = ('"Source Code Pro", "SFMono-Regular", "SF Mono", Menlo, Consolas,
                '"DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace')
 # The dark-terminal body stack: the ExtraLight family first, then the regular mono stack as graceful fallback.
 _MONO_LIGHT_STACK = '"%s", %s' % (_SCP_LIGHT_FAMILY, _MONO_STACK)
-# DOCX names a single mono font (the reader supplies the glyphs). Source Code Pro when the reader has it;
-# Word's font substitution supplies a monospace otherwise. The dark terminal body names the ExtraLight
-# instance so a reader with the family installed renders the thin weight.
-_DOCX_MONO_FONT = "Source Code Pro"
-_DOCX_MONO_LIGHT_FONT = _SCP_LIGHT_FAMILY
-# DOCX names the bundled grotesque as the document font (the reader supplies the glyphs, as for any .docx).
-_DOCX_SANS_FONT = _SANS_FAMILY
 # The brand WORDMARK / logo text ("Redstrike AI") is rendered in Inter specifically -- distinct from the
 # Report Sans document face -- so the mark matches across every backend. HTML embeds Inter via @font-face;
-# the PDF registers the bundled Inter bold face; DOCX names "Inter" on the wordmark runs (reader-supplied).
+# the PDF registers the bundled Inter bold face.
 _WORDMARK_STACK = ('"Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", '
                    'Helvetica, Arial, sans-serif')
-_DOCX_WORDMARK_FONT = "Inter"
 
 
 def _font_file(name: str):
@@ -466,7 +454,7 @@ def _register_scp_reportlab():
 # --------------------------------------------------------------------------------------------------
 # Logo image -- the configurable brand MARK. Brand-NEUTRAL: the renderer embeds a logo ONLY when the
 # brand config names one (BrandConfig.logo_image); nothing is hard-coded. The mark is rendered as a small
-# rounded-square tile (PDF canvas / HTML <img> / DOCX inline image) beside the `logo_text` wordmark, and
+# rounded-square tile (PDF canvas / HTML <img>) beside the `logo_text` wordmark, and
 # every path degrades to the text wordmark when no image resolves. A relative path is resolved against the
 # current working dir and the repository root, so an engagement brand.json can point at `assets/<logo>.png`.
 # --------------------------------------------------------------------------------------------------
@@ -650,7 +638,7 @@ class BrandConfig:
 @dataclass
 class RenderResult:
     """The outcome of one backend render -- so a caller/test can see a graceful degradation, not an exception."""
-    backend: str                    # html | docx | pdf
+    backend: str                    # html | pdf
     path: str = ""                  # the file actually written (the native output, or the fallback)
     rendered: bool = False          # True when the requested native format was produced
     degraded: bool = False          # True when we fell back (e.g. PDF -> HTML because reportlab is absent)
@@ -1207,7 +1195,7 @@ def extract_finding_detail(sec: "Section") -> "FindingDetail":
 
 def _code_prompt_split(line: str):
     """Split a code line into (indent, has_prompt, rest). A leading shell `$` becomes a green prompt; the
-    rest of the line stays light. Tabs are expanded so indentation survives in HTML/PDF/DOCX."""
+    rest of the line stays light. Tabs are expanded so indentation survives in HTML/PDF."""
     expanded = (line or "").replace("\t", "    ")
     stripped = expanded.lstrip(" ")
     indent = expanded[:len(expanded) - len(stripped)]
@@ -1807,490 +1795,6 @@ _LETTER_SHELL = """<!doctype html>
 
 
 # --------------------------------------------------------------------------------------------------
-# DOCX renderer  (pure stdlib -- a minimal, valid WordprocessingML .docx via zipfile)
-# --------------------------------------------------------------------------------------------------
-_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-_DOCX_LOGO_RID = "rId3"      # relationship id for the (optional) inline brand-logo image
-
-
-def _docx_image_run(rel_id: str, size_pt: float) -> str:
-    """An inline brand-logo image run (a square, rounded-corner picture) sized `size_pt` points, referencing
-    the image relationship `rel_id`. Namespaces are declared on the drawing (wp/a/pic); r: is on the root."""
-    emu = int(round(size_pt * 12700))
-    return (
-        '<w:r><w:drawing>'
-        '<wp:inline distT="0" distB="0" distL="0" distR="0" '
-        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
-        f'<wp:extent cx="{emu}" cy="{emu}"/>'
-        '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
-        '<wp:docPr id="1" name="Logo"/>'
-        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-        '<pic:nvPicPr><pic:cNvPr id="1" name="logo"/><pic:cNvPicPr/></pic:nvPicPr>'
-        f'<pic:blipFill><a:blip r:embed="{rel_id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
-        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{emu}" cy="{emu}"/></a:xfrm>'
-        '<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 16000"/></a:avLst></a:prstGeom>'
-        '</pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
-
-
-def _wt(text: str) -> str:
-    """A <w:r><w:t> run with space preserved (text XML-escaped)."""
-    return f'<w:r><w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>'
-
-
-def _run(text: str, bold: bool = False, mono: bool = False, color: str | None = None,
-         shade: str | None = None, font: str | None = None) -> str:
-    rpr = []
-    if bold:
-        rpr.append("<w:b/>")
-    if mono:
-        rpr.append(f'<w:rFonts w:ascii="{_DOCX_MONO_FONT}" w:hAnsi="{_DOCX_MONO_FONT}" '
-                   f'w:cs="{_DOCX_MONO_FONT}"/>')
-    elif font:  # a specific run font (e.g. the Inter brand wordmark), reader-supplied like the body font
-        rpr.append(f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/>')
-    if color:
-        rpr.append(f'<w:color w:val="{color.lstrip("#")}"/>')
-    if shade:  # inline highlight (e.g. the light-grey inline-code pill)
-        rpr.append(f'<w:shd w:val="clear" w:color="auto" w:fill="{shade.lstrip("#").upper()}"/>')
-    rpr_xml = f"<w:rPr>{''.join(rpr)}</w:rPr>" if rpr else ""
-    return f'<w:r>{rpr_xml}<w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>'
-
-
-def _wordmark_runs_docx(firm_name: str, accent: str, head_color: str | None = None) -> str:
-    """The firm wordmark as DOCX runs: BOLD dark head + BOLD accent trailing token (e.g. 'Redstrike ' + red
-    'AI'). `head_color` colours the head explicitly; omit it to inherit the paragraph style's colour."""
-    head, last = _split_wordmark(firm_name)
-    runs = _run(head, bold=True, color=head_color, font=_DOCX_WORDMARK_FONT)
-    if last:
-        runs += _run(last, bold=True, color=accent, font=_DOCX_WORDMARK_FONT)
-    return runs
-
-
-def _inline_runs_docx(text: str) -> str:
-    """Render inline markdown of one line to WordprocessingML runs (bold / code / link-as-text)."""
-    out = []
-    for kind, payload, href in parse_inline(text):
-        if kind == "bold":
-            out.append(_run(payload, bold=True))
-        elif kind == "code":
-            out.append(_run(payload, mono=True, color=INLINE_CODE_FG, shade=INLINE_CODE_BG))
-        elif kind == "link":
-            out.append(_run(f"{payload} ({href})"))
-        else:
-            out.append(_run(payload))
-    return "".join(out) or _wt("")
-
-
-def _para(runs_xml: str, style: str | None = None, jc: str | None = None,
-          page_break_before: bool = False) -> str:
-    ppr = []
-    if style:
-        ppr.append(f'<w:pStyle w:val="{style}"/>')
-    if page_break_before:
-        ppr.append("<w:pageBreakBefore/>")
-    if jc:
-        ppr.append(f'<w:jc w:val="{jc}"/>')
-    ppr_xml = f"<w:pPr>{''.join(ppr)}</w:pPr>" if ppr else ""
-    return f"<w:p>{ppr_xml}{runs_xml}</w:p>"
-
-
-def _text_para(text: str, style: str | None = None, jc: str | None = None,
-               page_break_before: bool = False) -> str:
-    return _para(_run(text), style=style, jc=jc, page_break_before=page_break_before)
-
-
-def _docx_table(rows: list) -> str:
-    if not rows:
-        return ""
-    cols = max(len(r) for r in rows)
-    grid = "".join('<w:gridCol w:w="2400"/>' for _ in range(cols))
-    # thin cool-grey grid (not a heavy rule) + a touch of inner cell padding.
-    borders = ("<w:tblBorders>"
-               + "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="CED1D8"/>'
-                         for e in ("top", "left", "bottom", "right", "insideH", "insideV"))
-               + "</w:tblBorders>")
-    cell_mar = ('<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/>'
-                '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
-    tbl_pr = f'<w:tblPr><w:tblW w:w="0" w:type="auto"/>{borders}{cell_mar}</w:tblPr>'
-    out = [f"<w:tbl>{tbl_pr}<w:tblGrid>{grid}</w:tblGrid>"]
-    # compact cell paragraph (no inter-row spacing inflation from the Normal style)
-    cell_ppr = '<w:pPr><w:spacing w:before="20" w:after="20" w:line="252" w:lineRule="auto"/></w:pPr>'
-    for ri, row in enumerate(rows):
-        cells = list(row) + [""] * (cols - len(row))
-        tr_pr = "<w:trPr><w:tblHeader/></w:trPr>" if ri == 0 else ""
-        tcs = []
-        for cell in cells:
-            if ri == 0:
-                shade = '<w:shd w:val="clear" w:color="auto" w:fill="F4F7FA"/>'  # light header band
-                runs = _run(cell, bold=True, color="111111")                     # near-black text, bold
-            else:
-                shade = ('<w:shd w:val="clear" w:color="auto" w:fill="FAFBFC"/>'  # subtle zebra
-                         if ri % 2 == 0 else "")
-                runs = _inline_runs_docx(cell)
-            tcs.append(f'<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>{shade}</w:tcPr>'
-                       f"<w:p>{cell_ppr}{runs}</w:p></w:tc>")
-        out.append(f"<w:tr>{tr_pr}{''.join(tcs)}</w:tr>")
-    out.append("</w:tbl>")
-    # a trailing empty paragraph keeps Word happy after a table
-    out.append("<w:p/>")
-    return "".join(out)
-
-
-def _block_to_docx(block: Block) -> str:
-    if block.kind == "para":
-        # Join soft-wrapped source lines into one paragraph so Word's paragraph space-after separates
-        # real paragraphs (not every wrapped line), matching the PDF/HTML rhythm.
-        return _para(_inline_runs_docx(" ".join(block.lines)))
-    if block.kind in ("bullet", "ordered"):
-        style = "ListBullet" if block.kind == "bullet" else "ListNumber"
-        return "".join(_para(_inline_runs_docx(l), style=style) for l in block.lines)
-    if block.kind == "blockquote":
-        return _para(_inline_runs_docx(" ".join(block.lines)), style="Quote")
-    if block.kind == "code":
-        return _docx_dark_code(block)
-    if block.kind == "table":
-        return _docx_table(block.rows)
-    return ""
-
-
-def _codedark_run(text: str, color: str) -> str:
-    """A thin ExtraLight mono run on the dark code panel (color is a 6-hex, no '#'). Names the ExtraLight
-    instance so a reader with the Source Code Pro family installed renders the thin terminal weight; the
-    reader's font substitution supplies a monospace otherwise."""
-    if not text:
-        return ""
-    return (f'<w:r><w:rPr><w:rFonts w:ascii="{_DOCX_MONO_LIGHT_FONT}" w:hAnsi="{_DOCX_MONO_LIGHT_FONT}" '
-            f'w:cs="{_DOCX_MONO_LIGHT_FONT}"/>'
-            f'<w:color w:val="{color}"/><w:sz w:val="18"/></w:rPr>'
-            f'<w:t xml:space="preserve">{_xml_escape(text)}</w:t></w:r>')
-
-
-def _docx_dark_code(block: Block) -> str:
-    """Approximate the dark 'command window': a near-black shaded paragraph per line with light mono runs
-    (#E6EDF3), an optional dim-grey label bar (#23282F / #7D8590), and a green leading shell `$` (#7EE787).
-    Inline code is untouched elsewhere -- only fenced/block code is darkened."""
-    out = []
-    if block.lang:
-        hp = ('<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="23282F"/>'
-              '<w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>')
-        out.append(f"<w:p>{hp}{_codedark_run(block.lang, '7D8590')}</w:p>")
-    body_ppr = ('<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="0D1014"/>'
-                '<w:spacing w:before="0" w:after="0" w:line="252" w:lineRule="auto"/></w:pPr>')
-    for line in (block.lines or [""]):
-        indent, prompt, rest = _code_prompt_split(line)
-        if prompt:
-            runs = _codedark_run(indent, "E6EDF3") + _codedark_run("$", "7EE787") + _codedark_run(rest, "E6EDF3")
-        else:
-            runs = _codedark_run(indent + rest, "E6EDF3") or _codedark_run(" ", "0D1014")
-        out.append(f"<w:p>{body_ppr}{runs}</w:p>")
-    out.append("<w:p/>")
-    return "".join(out)
-
-
-def _docx_tag_pills(pills: list) -> str:
-    """A finding's tag pills as a paragraph of light shaded runs (approximating the bordered chips)."""
-    runs = []
-    for p in pills:
-        runs.append('<w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="EEF1F5"/>'
-                    '<w:color w:val="2F3440"/><w:sz w:val="16"/></w:rPr>'
-                    f'<w:t xml:space="preserve">  {_xml_escape(p)}  </w:t></w:r>')
-        runs.append(_run("  "))
-    return _para("".join(runs))
-
-
-def _docx_detail_table(sec: "Section", det: "FindingDetail") -> str:
-    """The finding details as a 2-column key/value table (shaded key column, mono / severity value cells)."""
-    borders = ("<w:tblBorders>"
-               + "".join(f'<w:{e} w:val="single" w:sz="4" w:space="0" w:color="CED1D8"/>'
-                         for e in ("top", "left", "bottom", "right", "insideH", "insideV"))
-               + "</w:tblBorders>")
-    cell_mar = ('<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="108" w:type="dxa"/>'
-                '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
-    tbl_pr = f'<w:tblPr><w:tblW w:w="0" w:type="auto"/>{borders}{cell_mar}</w:tblPr>'
-    grid = '<w:gridCol w:w="2600"/><w:gridCol w:w="6600"/>'
-    cell_ppr = '<w:pPr><w:spacing w:before="20" w:after="20" w:line="252" w:lineRule="auto"/></w:pPr>'
-    out = [f"<w:tbl>{tbl_pr}<w:tblGrid>{grid}</w:tblGrid>"]
-    for label, value, kind in det.rows:
-        key_shade = '<w:shd w:val="clear" w:color="auto" w:fill="F4F7FA"/>'
-        key_runs = _run(label, bold=True, color="111111")
-        if kind == "severity":
-            score = ("   " + det.cvss_score) if det.cvss_score else ""
-            fg = (SEVERITY_CHIP_TEXT.get(sec.severity) or "#8e94a1").lstrip("#")
-            val_runs = _run(sec.severity.capitalize() + score, bold=True, color="#" + fg)
-        elif kind == "mono":
-            val_runs = _run(value.replace("`", ""), mono=True)
-        else:
-            val_runs = _inline_runs_docx(value)
-        out.append(
-            f'<w:tr><w:tc><w:tcPr><w:tcW w:w="2600" w:type="dxa"/>{key_shade}</w:tcPr>'
-            f'<w:p>{cell_ppr}{key_runs}</w:p></w:tc>'
-            f'<w:tc><w:tcPr><w:tcW w:w="6600" w:type="dxa"/></w:tcPr>'
-            f'<w:p>{cell_ppr}{val_runs}</w:p></w:tc></w:tr>')
-    out.append("</w:tbl><w:p/>")
-    return "".join(out)
-
-
-def _docx_finding_body(sec: "Section") -> str:
-    """A finding's DOCX body: tag pills + the details table + prose subsections (Heading3), or the plain
-    blocks when the finding has no structured metadata (graceful fallback)."""
-    det = extract_finding_detail(sec)
-    if not det.structured:
-        return "".join(_block_to_docx(b) for b in sec.blocks)
-    out = []
-    if det.pills:
-        out.append(_docx_tag_pills(det.pills))
-    for b in det.lead:
-        out.append(_block_to_docx(b))
-    out.append(_docx_detail_table(sec, det))
-    for heading, blocks in det.subsections:
-        out.append(_text_para(heading, style="Heading3"))
-        for b in blocks:
-            out.append(_block_to_docx(b))
-    for b in det.trailing:
-        out.append(_block_to_docx(b))
-    return "".join(out)
-
-
-def build_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str,
-                            logo_rid: str | None = None) -> str:
-    toc = build_toc(model, brand.toc_max_depth)
-    parts = []
-    # --- cover ---
-    if logo_rid:
-        parts.append(_para(_docx_image_run(logo_rid, 46), jc="center"))
-    else:
-        parts.append(_text_para(brand.logo_text, jc="center"))
-    parts.append(_para(_wordmark_runs_docx(brand.firm_name, brand.accent_color),
-                       style="Title", jc="center"))
-    parts.append(_text_para(brand.firm_tagline, jc="center"))
-    parts.append(_text_para(brand.letterhead, jc="center"))
-    parts.append(_para(_run(brand.confidentiality, bold=True, color=brand.accent_color), jc="center"))
-    parts.append(_text_para(model.title, style="Title", jc="center"))
-    meta_rows = [["Field", "Value"]] + [[k, v] for k, v in model.meta.items()]
-    if len(meta_rows) > 1:
-        parts.append(_docx_table(meta_rows))
-    parts.append(_text_para(brand.cover_note))
-    parts.append(_text_para(f"Generated: {now}"))
-    # --- table of contents (static; section-numbered) ---
-    parts.append(_text_para("Table of Contents", style="Heading1", page_break_before=True))
-    for e in toc:
-        indent = "    " * (e.level - 2)
-        parts.append(_text_para(f"{indent}{e.number}  {e.title}"))
-    # --- body ---
-    for blk in model.preamble:
-        parts.append(_block_to_docx(blk))
-    for sec in model.sections:
-        style = f"Heading{min(sec.level - 1, 3)}" if sec.level >= 2 else "Heading1"
-        pbb = brand.section_page_breaks and sec.level == 2
-        if sec.severity:
-            parts.append(_docx_finding_heading(sec, style, pbb))
-            parts.append(_docx_finding_body(sec))
-        else:
-            label = f"{sec.number}  {sec.title}" if sec.number else sec.title
-            parts.append(_text_para(label, style=style, page_break_before=pbb))
-            for blk in sec.blocks:
-                parts.append(_block_to_docx(blk))
-    return _docx_document(parts)
-
-
-def _docx_finding_heading(sec: "Section", style: str, pbb: bool) -> str:
-    """A finding heading as a clean 'card header': a pale-red shaded band with a red accent border, the
-    section number + title in the red accent, the finding id, and a coloured severity label."""
-    accent = "ED2626"          # red accent (matches the house-style finding card)
-    tint = "FDECEC"            # pale red band
-    sev_hex = (SEVERITY_CHIP_TEXT.get(sec.severity) or "#8e94a1").lstrip("#").upper()
-    num = f"{sec.number}   " if sec.number else ""
-    runs = (_run(f"{num}{sec.title}", bold=True, color=accent)
-            + (_run(f"    {sec.finding_id}", color="8E94A1") if sec.finding_id else "")
-            + _run("     ")
-            + _run(sec.severity.capitalize(), bold=True, color="#" + sev_hex))
-    # pPr children MUST follow the schema order: pStyle, pageBreakBefore, pBdr, shd, spacing, ind.
-    ppr = (
-        '<w:pPr>'
-        f'<w:pStyle w:val="{style}"/>'
-        + ("<w:pageBreakBefore/>" if pbb else "")
-        + '<w:pBdr>'  # CT_PBdr order: top, left, bottom, right
-          f'<w:top w:val="single" w:sz="6" w:space="6" w:color="{accent}"/>'
-          f'<w:left w:val="single" w:sz="6" w:space="8" w:color="{accent}"/>'
-          f'<w:bottom w:val="single" w:sz="6" w:space="6" w:color="{accent}"/>'
-          f'<w:right w:val="single" w:sz="6" w:space="6" w:color="{accent}"/>'
-          '</w:pBdr>'
-        + f'<w:shd w:val="clear" w:color="auto" w:fill="{tint}"/>'
-        + '<w:spacing w:before="220" w:after="100"/>'
-        + '<w:ind w:left="130" w:right="130"/>'
-        + '</w:pPr>')
-    return f"<w:p>{ppr}{runs}</w:p>"
-
-
-# --- section properties: footer reference (page numbers) + A4 page -- shared by every doc type ---
-_DOCX_SECTPR = (
-    '<w:sectPr>'
-    '<w:footerReference w:type="default" r:id="rId2"/>'
-    '<w:pgSz w:w="11906" w:h="16838"/>'
-    '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" '
-    'w:header="708" w:footer="708" w:gutter="0"/>'
-    '</w:sectPr>')
-
-
-def _docx_document(parts: list) -> str:
-    """Wrap a list of body paragraph/table XML fragments into a complete, well-formed document.xml."""
-    body = "".join(parts) + _DOCX_SECTPR
-    return (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            f'<w:document xmlns:w="{_W}" xmlns:r="{_R}"><w:body>{body}</w:body></w:document>')
-
-
-def build_letter_docx_document_xml(model: ReportModel, brand: BrandConfig, now: str,
-                                   spec: "DocSpec | None" = None, logo_rid: str | None = None) -> str:
-    """The attestation/letter layout as WordprocessingML: letterhead + date + addressee + body (preamble +
-    any flat sections) + a signature block. No cover, no ToC, no section numbering."""
-    spec = spec or DOC_SPECS["attestation"]
-    parts = []
-    # --- letterhead ---
-    if logo_rid:
-        parts.append(_para(_docx_image_run(logo_rid, 34)))
-    parts.append(_para(_wordmark_runs_docx(brand.firm_name, brand.accent_color,
-                                           head_color=brand.primary_color)))
-    parts.append(_text_para(brand.firm_tagline))
-    if not logo_rid:
-        parts.append(_text_para(brand.logo_text))
-    parts.append(_text_para(brand.letterhead))
-    # --- date (right) + addressee + classification + title ---
-    parts.append(_text_para(_date_only(now), jc="right"))
-    parts.append(_text_para(brand.letter_addressee))
-    parts.append(_para(_run(brand.confidentiality, bold=True, color=brand.accent_color)))
-    parts.append(_text_para(model.title or spec.title, style="Title"))
-    # --- body (preamble + flat sections) ---
-    for blk in model.preamble:
-        parts.append(_block_to_docx(blk))
-    for sec in model.sections:
-        parts.append(_text_para(sec.title, style="Heading2"))
-        for blk in sec.blocks:
-            parts.append(_block_to_docx(blk))
-    # --- signature block ---
-    parts.append(_text_para(""))
-    parts.append(_text_para("_______________________________"))
-    parts.append(_text_para(brand.letter_signatory))
-    return _docx_document(parts)
-
-
-# The DOCX names the bundled grotesque (Report Sans) as the document font (the reader supplies the glyphs).
-# A clean monospace (Source Code Pro) is named for code + evidence. Heading colours track the brand primary.
-_DOCX_STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles xmlns:w="{_W}">
-  <w:docDefaults><w:rPrDefault><w:rPr>
-    <w:rFonts w:ascii="{_DOCX_SANS_FONT}" w:hAnsi="{_DOCX_SANS_FONT}" w:cs="{_DOCX_SANS_FONT}"/><w:color w:val="2F3440"/><w:sz w:val="19"/>
-  </w:rPr></w:rPrDefault></w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
-    <w:pPr><w:spacing w:after="240" w:line="360" w:lineRule="auto"/></w:pPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="111111"/><w:spacing w:val="-6"/><w:sz w:val="52"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="14" w:space="4" w:color="ED2626"/></w:pBdr><w:spacing w:before="260" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="111111"/><w:sz w:val="32"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="4" w:color="ED2626"/></w:pBdr><w:spacing w:before="220" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="111111"/><w:sz w:val="27"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="dashed" w:sz="4" w:space="2" w:color="DEE1E5"/></w:pBdr><w:spacing w:before="180" w:after="40"/><w:outlineLvl w:val="2"/></w:pPr>
-    <w:rPr><w:b/><w:color w:val="111111"/><w:sz w:val="23"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="ED2626"/></w:pBdr><w:ind w:left="454"/></w:pPr>
-    <w:rPr><w:i/><w:color w:val="8E94A1"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="CodeBlock"><w:name w:val="Code Block"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F6F7F9"/><w:spacing w:after="0" w:line="252" w:lineRule="auto"/></w:pPr>
-    <w:rPr><w:rFonts w:ascii="{_DOCX_MONO_FONT}" w:hAnsi="{_DOCX_MONO_FONT}" w:cs="{_DOCX_MONO_FONT}"/><w:sz w:val="19"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:spacing w:after="40"/><w:ind w:left="454" w:hanging="227"/></w:pPr></w:style>
-  <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:basedOn w:val="Normal"/>
-    <w:pPr><w:spacing w:after="40"/><w:ind w:left="454" w:hanging="227"/></w:pPr></w:style>
-</w:styles>'''
-
-_DOCX_FOOTER = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:ftr xmlns:w="{_W}">
-  <w:p><w:pPr><w:jc w:val="center"/></w:pPr>
-    <w:r><w:rPr><w:color w:val="8E94A1"/><w:sz w:val="16"/></w:rPr><w:t xml:space="preserve">Page </w:t></w:r>
-    <w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>
-    <w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
-    <w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>
-  </w:p>
-</w:ftr>'''
-
-_DOCX_CONTENT_TYPES = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-  <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
-</Types>'''
-
-_DOCX_ROOT_RELS = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>'''
-
-_DOCX_DOC_RELS = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
-</Relationships>'''
-
-
-def _docx_package(document_xml: str, logo=None) -> bytes:
-    """Zip the fixed WordprocessingML parts around one document.xml body (shared by every doc type). When
-    `logo` is a (bytes, ext) tuple, the raster logo is added as word/media/logo.<ext> with its content-type
-    default + image relationship, so an inline image run referencing _DOCX_LOGO_RID resolves."""
-    cts, doc_rels = _DOCX_CONTENT_TYPES, _DOCX_DOC_RELS
-    if logo:
-        raw, ext = logo
-        mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
-        cts = cts.replace(
-            '<Default Extension="xml" ContentType="application/xml"/>',
-            '<Default Extension="xml" ContentType="application/xml"/>\n'
-            f'  <Default Extension="{ext}" ContentType="{mime}"/>')
-        doc_rels = doc_rels.replace(
-            '</Relationships>',
-            f'  <Relationship Id="{_DOCX_LOGO_RID}" '
-            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
-            f'Target="media/logo.{ext}"/>\n</Relationships>')
-    buf = BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", cts)
-        z.writestr("_rels/.rels", _DOCX_ROOT_RELS)
-        z.writestr("word/document.xml", document_xml)
-        z.writestr("word/_rels/document.xml.rels", doc_rels)
-        z.writestr("word/styles.xml", _DOCX_STYLES)
-        z.writestr("word/footer1.xml", _DOCX_FOOTER)
-        if logo:
-            z.writestr(f"word/media/logo.{logo[1]}", logo[0])
-    return buf.getvalue()
-
-
-def render_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None) -> bytes:
-    """Build a minimal, valid WordprocessingML .docx (zip of XML parts) entirely with the stdlib."""
-    brand = brand or BrandConfig()
-    now = now or _utc_now()
-    raw, ext = _logo_image_bytes(brand)
-    logo = (raw, ext) if raw else None
-    rid = _DOCX_LOGO_RID if logo else None
-    return _docx_package(build_docx_document_xml(model, brand, now, logo_rid=rid), logo=logo)
-
-
-def render_letter_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None,
-                             spec: "DocSpec | None" = None) -> bytes:
-    """Build the attestation/letter .docx (pure stdlib) -- same package, the letter document body."""
-    brand = brand or BrandConfig()
-    now = now or _utc_now()
-    raw, ext = _logo_image_bytes(brand)
-    logo = (raw, ext) if raw else None
-    rid = _DOCX_LOGO_RID if logo else None
-    return _docx_package(build_letter_docx_document_xml(model, brand, now, spec, logo_rid=rid), logo=logo)
-
-
-# --------------------------------------------------------------------------------------------------
 # PDF renderer  (OPTIONAL reportlab -- imported lazily; degrades to the HTML deliverable when absent)
 # --------------------------------------------------------------------------------------------------
 def reportlab_available() -> bool:
@@ -2307,15 +1811,6 @@ def render_doc_html(model: ReportModel, brand: BrandConfig | None = None, now: s
     if spec.layout == "letter":
         return render_letter_html(model, brand, now=now, spec=spec)
     return render_html(model, brand, now=now)
-
-
-def render_doc_docx_bytes(model: ReportModel, brand: BrandConfig | None = None, now: str | None = None,
-                          spec: "DocSpec | None" = None) -> bytes:
-    """Dispatch DOCX rendering by the doc-type's layout (report layout vs letter layout)."""
-    spec = spec or DOC_SPECS["report"]
-    if spec.layout == "letter":
-        return render_letter_docx_bytes(model, brand, now=now, spec=spec)
-    return render_docx_bytes(model, brand, now=now)
 
 
 def render_pdf(model: ReportModel, out_path, brand: BrandConfig | None = None,
@@ -3589,8 +3084,8 @@ def annotate_value_context(model: ReportModel, target_model) -> int:
 
 def render_document(model: ReportModel, out_dir, formats, brand: BrandConfig | None = None,
                     stem: str = "report", now: str | None = None, spec: "DocSpec | None" = None) -> list:
-    """Render `model` to each requested format for one doc-type. Returns a list[RenderResult]. HTML + DOCX
-    are always produced natively (stdlib); PDF degrades to HTML when reportlab is absent. The layout (report
+    """Render `model` to each requested format for one doc-type. Returns a list[RenderResult]. HTML is
+    always produced natively (stdlib); PDF degrades to HTML when reportlab is absent. The layout (report
     vs letter) follows `spec` (default = the findings `report`)."""
     brand = brand or BrandConfig()
     now = now or _utc_now()
@@ -3604,12 +3099,6 @@ def render_document(model: ReportModel, out_dir, formats, brand: BrandConfig | N
             atomic_write(p, render_doc_html(model, brand, now=now, spec=spec))
             results.append(RenderResult(backend="html", path=str(p), rendered=True,
                                         message=f"wrote HTML: {p}"))
-        elif fmt == "docx":
-            p = out_dir / f"{stem}.docx"
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(render_doc_docx_bytes(model, brand, now=now, spec=spec))
-            results.append(RenderResult(backend="docx", path=str(p), rendered=True,
-                                        message=f"wrote DOCX: {p}"))
         elif fmt == "pdf":
             results.append(render_pdf(model, out_dir / f"{stem}.pdf", brand, now=now, spec=spec))
     return results
@@ -3619,10 +3108,10 @@ def _parse_formats(raw: str) -> list:
     out = []
     for f in re.split(r"[,\s]+", (raw or "").strip().lower()):
         if f and f not in out:
-            if f not in ("pdf", "docx", "html"):
-                raise ValueError(f"unknown format {f!r} (choose from pdf, docx, html)")
+            if f not in ("pdf", "html"):
+                raise ValueError(f"unknown format {f!r} (choose from pdf, html)")
             out.append(f)
-    return out or ["html", "docx"]
+    return out or ["html"]
 
 
 def _expand_doc_types(raw: str) -> list:
@@ -3697,15 +3186,6 @@ def selftest() -> None:
         assert "@font-face" in html_doc and "data:font/woff2;base64," in html_doc
     import re as _re
     assert _re.findall(r"\{[a-z_]+\}", html_doc) == []  # no leftover .format() placeholders
-    # DOCX render is a valid zip with the required parts + well-formed document.xml
-    import xml.dom.minidom as _md
-    data = render_docx_bytes(model, BrandConfig())
-    zf = zipfile.ZipFile(BytesIO(data))
-    names = set(zf.namelist())
-    for req in ("[Content_Types].xml", "_rels/.rels", "word/document.xml",
-                "word/styles.xml", "word/footer1.xml", "word/_rels/document.xml.rels"):
-        assert req in names, (req, names)
-    _md.parseString(zf.read("word/document.xml"))  # raises if malformed
     # graceful degradation: force the "no reportlab" branch and confirm it does not raise + falls back.
     import tempfile
     _real = reportlab_available
@@ -3742,11 +3222,6 @@ def selftest() -> None:
     assert "Table of Contents" not in lhtml          # a letter has no ToC
     assert "&lt;FIRM&gt;" in lhtml                    # placeholder firm name, escaped
     assert "ADDRESSEE" in lhtml                       # addressee placeholder rendered
-    ldocx = render_letter_docx_bytes(lmodel, BrandConfig())
-    lzf = zipfile.ZipFile(BytesIO(ldocx))
-    for req in ("word/document.xml", "word/footer1.xml"):
-        assert req in set(lzf.namelist())
-    _md.parseString(lzf.read("word/document.xml"))   # raises if malformed
     # letter PDF also degrades gracefully when reportlab is absent (writes the letter HTML fallback)
     try:
         globals()["reportlab_available"] = lambda: False
@@ -3798,7 +3273,7 @@ def main() -> int:
         pass
     ap = argparse.ArgumentParser(
         description="Brand + paginate the markdown engagement documents (report, RoE, attestation, retest) "
-                    "into client-ready PDF / DOCX / HTML.")
+                    "into client-ready PDF / HTML.")
     ap.add_argument("--input", help="path to a single markdown document "
                                      "(report.md / RoE.md / attestation.md / retest.md)")
     ap.add_argument("--engagement", help="engagement dir (auto-finds each doc-type's markdown)")
@@ -3806,8 +3281,8 @@ def main() -> int:
     ap.add_argument("--doc-type", dest="doc_type", default="report",
                     help="which document(s) to render: report, roe, attestation, retest; a comma list; or "
                          "'all' for the full professional suite (default: report).")
-    ap.add_argument("--format", default="html,docx",
-                    help="comma list of pdf,docx,html (default: html,docx). PDF needs reportlab; "
+    ap.add_argument("--format", default="html",
+                    help="comma list of pdf,html (default: html). PDF needs reportlab; "
                          "without it, PDF degrades to a print-ready HTML.")
     ap.add_argument("--brand", help="path to a brand JSON (firm_name, letterhead, colors, "
                                     "letter_addressee, letter_signatory, ...)")

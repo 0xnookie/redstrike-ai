@@ -4,7 +4,7 @@
 > **Rules of Engagement (RoE)** (pre-engagement) and the formal **pentest report** + **attestation** +
 > **retest template** (post-engagement). Consumes `scope.yaml` + the ACCEPTED findings (from `reporting`).
 > Emits documents, not findings → `review.md` only, no `verify.md`.
-> **Each document is DELIVERED as a rendered professional PDF — PDF ONLY** (no `.docx` / `.html` delivered;
+> **Each document is DELIVERED as a rendered professional PDF — PDF ONLY** (no `.html` delivered;
 > the renderer still supports them as a CI-safe fallback, but the delivery does not emit them), produced from
 > its markdown by `scripts/render_report.py --format pdf` (the packaging step) — the deliverable is the
 > rendered PDF FILE, NEVER a raw markdown dump and NEVER a "Claude artifact" / inline HTML page.
@@ -13,7 +13,7 @@
 - **STEPS:** determine mode (pre/post) → gather engagement metadata from scope.yaml → [pre] write RoE + scope + authorization → [post] ingest accepted findings → write executive summary → detailed findings → risk summary + remediation roadmap → appendices → attestation + retest template → review.
 - **TOOLS:** `jq` over the engagement dirs, `refs/doc_templates.md`.
 - **GOAL:** Produce the professional engagement documents — a RoE that scopes and authorizes the test, and a full report (exec summary → detailed findings → remediation → appendices) plus an attestation letter and a retest template — client-ready, factual, accepted-findings-only. Done = checklist `- [x]`, review passes.
-- **OUTPUT:** `RoE.md`, `report.md`, `attestation.md`, `retest.md`, `summary.md`, `logs/` — each markdown document then packaged into `report/package/<doc>.pdf` (the rendered professional deliverable; **PDF only**, no `.docx` / `.html`) via `scripts/render_report.py --format pdf`.
+- **OUTPUT:** `RoE.md`, `report.md`, `attestation.md`, `retest.md`, `summary.md`, `logs/` — each markdown document then packaged into `report/package/<doc>.pdf` (the rendered professional deliverable; **PDF only**, no `.html`) via `scripts/render_report.py --format pdf`.
 - **DATA / RAG:** inputs = `scope.yaml` (client, dates, scope, contacts, RoE) + `<engagement>/report/findings_consolidated.json` (accepted findings from `reporting`). `refs/` = `doc_templates.md`. Chains FROM `scope.yaml` (pre) + `reporting` (post); terminal (to the human).
 - **DECOMPOSITION:** n/a (documentation skill).
 
@@ -47,13 +47,13 @@ retest at the end.
 ## Steps  (action · tool · output)
 1. Determine mode (pre-engagement = RoE; post = full suite) + gather metadata from `scope.yaml` · read · (context)
 2. **[pre]** Write the RoE (scope + authorization + RoE restrictions + contacts + windows) · `refs/doc_templates.md` · `RoE.md`
-2b. **[pre] Package the RoE as the professional deliverable** — `python scripts/render_report.py --engagement <dir> --doc-type roe --format pdf [--brand brand.json]` → `report/package/RoE.pdf` (**PDF only**; no `.docx` / `.html` delivered). The deliverable is the rendered PDF (reportlab installed in the delivery environment), NEVER the raw markdown or a Claude artifact · `scripts/render_report.py` · `report/package/RoE.pdf`
+2b. **[pre] Package the RoE as the professional deliverable** — `python scripts/render_report.py --engagement <dir> --doc-type roe --format pdf [--brand brand.json]` → `report/package/RoE.pdf` (**PDF only**; no `.html` delivered). The deliverable is the rendered PDF (reportlab installed in the delivery environment), NEVER the raw markdown or a Claude artifact · `scripts/render_report.py` · `report/package/RoE.pdf`
 3. **[post]** Ingest accepted findings (`findings_consolidated.json`; `review.verdict == accepted` only) · `jq` · (in memory)
 4. Write the executive summary (non-technical + severity counts + headline findings) · synth · `report.md`
 4b. **Fill the Assurance & Coverage clause** (surfaces tested/total · categories run/accepted/blocked/skipped · open-proof-gap count · run outcome) — read `coverage_ledger.json` + `surface_ledger.json` + `reviews/recall_audit.verdict.json` + `runtime/diagnostics.json`; NEVER assert a clean/hardened posture over an unadjudicated recall gap or a degraded/failed run · `jq` · `report.md`
 5. Write detailed findings (per-finding template, risk-ordered) + risk summary + remediation roadmap + appendices · `refs` · `report.md`
 6. Write the attestation letter (posture line grounded in the Assurance & Coverage clause) + the retest template; when a prior baseline exists, fill the retest's **"changes since last assessment"** section from `report/scan_diff.json` (`scripts/scan_diff.py`) · `refs` · `attestation.md`, `retest.md`
-6b. **[post] Package the professional deliverable suite** — render the report + attestation + retest (and the RoE if not already packaged) into client-grade documents: `python scripts/render_report.py --engagement <dir> --doc-type all --format pdf [--brand brand.json]` → `report/package/{report,RoE,attestation,retest}.pdf` (**PDF only**; no `.docx` / `.html` delivered). The `attestation` renders as a formal LETTER (letterhead + date + addressee + signature block); `report`/`RoE`/`retest` as structured documents. The markdown stays the SOURCE OF TRUTH; the deliverable is the rendered PDF FILE(S), NEVER a raw markdown dump or a Claude artifact · `scripts/render_report.py` · `report/package/*.pdf` · §Document packaging
+6b. **[post] Package the professional deliverable suite** — render the report + attestation + retest (and the RoE if not already packaged) into client-grade documents: `python scripts/render_report.py --engagement <dir> --doc-type all --format pdf [--brand brand.json]` → `report/package/{report,RoE,attestation,retest}.pdf` (**PDF only**; no `.html` delivered). The `attestation` renders as a formal LETTER (letterhead + date + addressee + signature block); `report`/`RoE`/`retest` as structured documents. The markdown stays the SOURCE OF TRUTH; the deliverable is the rendered PDF FILE(S), NEVER a raw markdown dump or a Claude artifact · `scripts/render_report.py` · `report/package/*.pdf` · §Document packaging
 7. Emit a short index/summary of produced docs (markdown + rendered package paths) · synth · `summary.md`
 8. /REVIEW SKILL · `review.md`
 
@@ -70,7 +70,7 @@ retest at the end.
 **Rendered professional deliverables (the client-facing documents, PDF ONLY):** `report/package/RoE.pdf`
 (pre) and `report/package/{report,attestation,retest}.pdf` (post) — produced from the markdown by
 `scripts/render_report.py --format pdf` (§Document packaging). The rendered PDF FILE(S) are the deliverable,
-not the markdown; `.docx` / `.html` are not delivered.
+not the markdown; `.html` is not delivered.
 
 ## Document packaging  (the rendered professional deliverable — `scripts/render_report.py`)
 Every document in the suite is handed over as a branded, paginated PROFESSIONAL DOCUMENT FILE — a real
@@ -78,8 +78,8 @@ client-grade PDF — **NOT** a raw markdown dump and **NEVER** a "Claude artifac
 a chat. The markdown written by this skill (`RoE.md` / `report.md` / `attestation.md` / `retest.md`) is the
 **SOURCE OF TRUTH**; `scripts/render_report.py` is a packaging layer that only re-flows it into the deliverable.
 
-**Delivery is PDF ONLY** — render with `--format pdf`; do NOT also emit / deliver `.docx` or `.html`. (The
-renderer still *supports* HTML + DOCX as CI-safe fallbacks — see the Dependency policy below — but the
+**Delivery is PDF ONLY** — render with `--format pdf`; do NOT also emit / deliver `.html`. (The
+renderer still *supports* HTML as a CI-safe fallback — see the Dependency policy below — but the
 delivery does not produce them.)
 
 ```
@@ -100,12 +100,12 @@ python scripts/render_report.py --engagement <dir> --doc-type all         --form
   colours, and the letter's `letter_addressee` / `letter_signatory` are placeholders overridden via
   `--brand brand.json` (the `BrandConfig` mechanism). Nothing names a real firm.
 - **Dependency policy (stdlib-first; CI-safe — renderer capability, not the delivered set):** the renderer's
-  HTML + DOCX branches are pure stdlib (available as the CI-safe fallback); PDF uses the **optional `reportlab`**
+  HTML branch is pure stdlib (available as the CI-safe fallback); PDF uses the **optional `reportlab`**
   library, imported lazily; when it is absent the renderer **degrades gracefully** — it prints an "install
   reportlab for native PDF" note and writes the print-ready **HTML fallback** (which a browser prints to a
   paginated PDF), still exiting 0. All content is HTML/XML-escaped (injection-safe). **The DELIVERY passes
   `--format pdf`** (reportlab is installed in the delivery environment), so the handed-over deliverable is the
-  native `.pdf` only — the HTML/DOCX branches stay as the fallback but are not delivered.
+  native `.pdf` only — the HTML branch stays as the fallback but is not delivered.
 
 ## Phases
 - **Phase 1 (pre-engagement):** RoE + scope + authorization, packaged to `report/package/RoE.pdf` (PDF only).

@@ -76,12 +76,6 @@ class NoOpWhenAbsent(unittest.TestCase):
         rr.annotate_value_context(m, None)
         self.assertEqual(rr.render_html(m, BRAND, now=NOW), base)
 
-    def test_byte_identical_docx_without_target_model(self):
-        base = rr.render_docx_bytes(rr.parse_markdown_report(SAMPLE), BRAND, now=NOW)
-        m = rr.parse_markdown_report(SAMPLE)
-        rr.annotate_value_context(m, {"crown_jewels": []})
-        self.assertEqual(rr.render_docx_bytes(m, BRAND, now=NOW), base)
-
 
 class ContextDoesNotChangeSeverity(unittest.TestCase):
     """The HARD invariant: value context NEVER changes a finding's severity/CVSS/VRT or the counts."""
