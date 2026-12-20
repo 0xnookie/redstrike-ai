@@ -175,8 +175,19 @@ class TestOpencodePrepare(unittest.TestCase):
             self.assertTrue((plug / "index.mjs").is_file())
             self.assertTrue((plug / "package.json").is_file())
             self.assertTrue((eng_dir / "AGENTS.md").is_file())
-            self.assertIn("redstrike-scope-gate", oc_jsonc.read_text(encoding="utf-8"))
+            cfg_text = oc_jsonc.read_text(encoding="utf-8")
+            self.assertIn("redstrike-scope-gate", cfg_text)
             self.assertIn("permission.hook", (plug / "index.mjs").read_text(encoding="utf-8"))
+
+            # deny-all MCP isolation: no project servers + an mcp.use hard-deny in the config,
+            # and OPENCODE_CONFIG_DIR relocated to an empty, engagement-local dir (no ambient global).
+            self.assertIn('"servers": {}', cfg_text)
+            self.assertIn("mcp.use", cfg_text)
+            env = oc._gate_env(prep, eng_dir, "interactive")
+            iso = pathlib.Path(env["OPENCODE_CONFIG_DIR"])
+            self.assertTrue(iso.is_dir())
+            self.assertEqual(iso.parent.resolve(), pathlib.Path(eng_dir).resolve())  # engagement-local
+            self.assertFalse((iso / "opencode.json").exists())  # empty: no ambient global config
 
             # interactive invocation: TUI in the engagement dir with the prompt
             inv = oc.build_invocation(prep, repo, "do the thing")

@@ -101,11 +101,20 @@ What the adapter does (all exercised end-to-end on v2.5.1):
   allowed, and a thrown / missing-scope / bridge-error evaluation **fails CLOSED** (opencode denies across
   read/shell/grep/glob, even under `--auto`). The plugin spawns the bridge **through the shell** so a
   Windows Store-Python App Execution Alias resolves as it would in a terminal.
-- **Still `supports_tool_gating = False` (lab-gated) on purpose.** The *gate* is proven; the rest is not
-  yet live-hardened: MCP isn't isolated to a deny-all config, `opencode run` has **no turn/budget caps**
-  (so the bounded autonomous contract has no equivalent — autonomous is best-effort), and there is no
-  OS-sandbox layer-3 on Windows. So `get_engine` still refuses it for live targets unless the caller opts
-  out (`allow_ungated=True`). Flip the flag to `True` only once those hold.
+- **MCP is isolated — deny-all, two layers.** (1) `prepare()` points `OPENCODE_CONFIG_DIR` at an empty,
+  engagement-local `.opencode-config/` so opencode loads **no** ambient `~/.config/opencode` — where
+  global MCP servers live (verified on v2.5.1: `OPENCODE_CONFIG_DIR` moves the resolved config path, and
+  `mcp add --global` writes `mcp.servers.*` into that dir's `opencode.json`); provider auth lives in the
+  separate *data* dir, so models still work. (2) The rendered `opencode.jsonc` declares no project
+  servers (`mcp.servers: {}`) and carries a `policies` hard-deny `{action: "mcp.use", resource: "*"}`
+  (opencode retains/canonicalises it), and the bridge hard-denies any `mcp*` action. Verified: ambient
+  isolation and config acceptance on v2.5.1; the live block of a *running* MCP server's tool call isn't
+  exercised (no server stood up), but no MCP path depends on a single layer.
+- **Still `supports_tool_gating = False` (lab-gated) on purpose.** The *gate* is proven and MCP is now
+  isolated; the remaining gaps: `opencode run` has **no turn/budget caps** (so the bounded autonomous
+  contract has no equivalent — autonomous is best-effort), and there is no OS-sandbox layer-3 on Windows.
+  So `get_engine` still refuses it for live targets unless the caller opts out (`allow_ungated=True`).
+  Flip the flag to `True` only once those hold.
 - **Any model, incl. DeepSeek:** opencode runs any provider/model (models.dev catalog, custom
   OpenAI-compatible providers, local Ollama/vLLM, OpenRouter). DeepSeek V4.1 Flash ships in the bundled
   catalog as **`opencode/deepseek-v4.1-flash-free`** (confirmed via `opencode models` on v2.5.1, runs
@@ -242,8 +251,8 @@ live run is refused rather than running ungated — adding an engine can't silen
 
 ## Next (per-engine, still open)
 
-`OpencodeEngine` is **implemented** with a proven fail-closed gate, but stays lab-gated
-(`supports_tool_gating = False`). To make it live-eligible: isolate MCP to a deny-all config, give the
+`OpencodeEngine` is **implemented** with a proven fail-closed gate and deny-all MCP isolation, but
+stays lab-gated (`supports_tool_gating = False`). Remaining to make it live-eligible: give the
 autonomous path real turn/budget caps (opencode's experimental HTTP API + our own accounting, since
 `opencode run` has none), and settle the OS-sandbox layer-3 story (absent on Windows). Only then flip
 the flag to `True` (it then appears in `engines.available()` and `get_engine` stops refusing it).
