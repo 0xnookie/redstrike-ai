@@ -30,8 +30,8 @@ class TestContainerHardeningFiles(unittest.TestCase):
         self.assertIn("${HOME:-/home/redstrike}/.claude", t)
 
     def test_threat_model_and_secure_deployment_published(self):
-        tm = (REPO / "docs" / "THREAT-MODEL.md").read_text(encoding="utf-8")
-        sd = (REPO / "docs" / "SECURE-DEPLOYMENT.md").read_text(encoding="utf-8")
+        tm = (REPO / "THREAT-MODEL.md").read_text(encoding="utf-8")
+        sd = (REPO / "SECURE-DEPLOYMENT.md").read_text(encoding="utf-8")
         for needle in ("lure", "DNS", "Windows", "provenance", "MCP", "residual"):
             self.assertIn(needle.lower(), tm.lower(), needle)
         for needle in ("engage_container.py", "egress_allowlist.py", "lure_suite.py",

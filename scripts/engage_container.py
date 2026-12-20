@@ -15,7 +15,7 @@ engagement directory:
 
 Auth is supplied via `--env-file` (e.g. docker/.env) so no secret is passed on the command line.
 Egress restriction is a host-firewall concern: pair this with an allowlist on the container network
-(see docs/SECURE-DEPLOYMENT.md) so only in-scope targets + provider endpoints are reachable.
+(see SECURE-DEPLOYMENT.md) so only in-scope targets + provider endpoints are reachable.
 
 Stdlib only. `--run` executes docker; default prints the argv (dry-run, no execution).
 CLI:

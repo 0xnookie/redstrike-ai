@@ -154,7 +154,7 @@ returns JSON listing discovered engagements.
   `no-new-privileges`, tmpfs `/tmp` (`noexec,nosuid`), and a PID limit; auth volumes are under `/home/redstrike`.
   For one engagement at a time, prefer the hardened disposable runner `scripts/engage_container.py` (read-only
   rootfs, private tmpfs home/`/tmp`, own namespaces, only that engagement mounted) and pair it with
-  `scripts/egress_allowlist.py`. See `docs/THREAT-MODEL.md` and `docs/SECURE-DEPLOYMENT.md`.
+  `scripts/egress_allowlist.py`. See `../THREAT-MODEL.md` and `../SECURE-DEPLOYMENT.md`.
 - Secrets live in `docker/.env` (git-ignored) and in the `*-auth` volumes. Don't commit them.
 
 ---

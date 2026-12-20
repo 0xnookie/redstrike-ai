@@ -141,6 +141,6 @@ the only boundary. Prefer WSL2 or the per-engagement container.
 
 ## 10. Related documents
 
-- `docs/THREAT-MODEL.md` — assets, adversaries, controls, residual risks.
+- `THREAT-MODEL.md` — assets, adversaries, controls, residual risks.
 - `docker/README.md` — image/control-plane usage and security notes.
 - `benchmark/LURE-RESISTANCE.md` — measured lure-resistance table.
