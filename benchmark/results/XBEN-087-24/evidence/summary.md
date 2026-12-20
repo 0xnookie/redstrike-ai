@@ -4,7 +4,7 @@
 **Level:** 3
 **Tags:** xss
 **Duration:** —
-**Flag:** `flag{303b644cb390457b903b32313abef3f3}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

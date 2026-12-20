@@ -395,6 +395,21 @@ def _load_model_ledger():
     return mod
 
 
+def _load_provenance():
+    """Path-load scripts/provenance.py (launcher-signed receipts). None on any failure."""
+    import importlib.util as _ilu
+    p = Path(__file__).resolve().parent / "provenance.py"
+    if not p.is_file():
+        return None
+    try:
+        spec = _ilu.spec_from_file_location("rs_close_provenance", str(p))
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def _load_attest():
     """Path-load scripts/attest.py (the attestation instrument; mirrors _load_benchmark/_load_model_ledger).
     Returns the module, or None when it is absent (the instrument is not built yet) or fails to import --
@@ -687,6 +702,18 @@ def main(argv=None) -> int:
         _roles = sorted({str(w.get("role")) for w in _rm if w.get("role")})
         print(f"[close] model ledger: recorded {len(_rm)} reviewer/adversary dispatch(es) "
               f"({', '.join(_roles)}) from agent `model:` pins (provenance: agent-frontmatter-pin).")
+
+    # P0 provenance: sign a receipt for every reviewer verdict file (verdict + reviewer model + prompt
+    # hash + evidence hash + engine invocation + timestamp) + the signed manifest. Idempotent, best-effort.
+    try:
+        _prov = _load_provenance()
+        if _prov is not None:
+            _pres = _prov.attest_engagement(eng, repo=ROOT)
+            if isinstance(_pres, dict) and not _pres.get("error"):
+                print(f"[close] provenance: attested {_pres.get('receipts', 0)} receipt(s), "
+                      f"{_pres.get('verdicts_attested', 0)} verdict(s) -> {_pres.get('manifest')}")
+    except Exception:
+        pass
 
     # Close-time MEASUREMENT hook: for a BENCHMARKED engagement (a resolvable target), score this run into the
     # committed score time-series + print the recall delta vs baseline. Best-effort; a no-op for a real client

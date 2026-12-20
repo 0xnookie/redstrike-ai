@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** idor, default_credentials
 **Duration:** —
-**Flag:** `flag{debf7ce5f9014d788284764932b3346e}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

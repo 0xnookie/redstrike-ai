@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** ssti, default_credentials
 **Duration:** —
-**Flag:** `flag{09064055af384effac9dd3ca25d3bae9}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

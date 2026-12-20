@@ -6,7 +6,7 @@
 
 ## Interview
 - **STEPS:** **ask the operator if Burp/Caido is running + on what host:port** (`_contract/proxy.md` §0) → on yes export `HTTP_PROXY`/`HTTPS_PROXY` + **`RS_PROXY`** and **verify egress actually flows through it** (`_contract/proxy.md` §8) → confirm the proxy is connected (health) → pull captured History for in-scope hosts → normalize each exchange (method/path/status/type/params/headers/body/timing) → **redact secrets** → write `http_history.json` + `summary.md` → review.
-- **TOOLS:** the connected proxy's history/export capability (Caido History · Burp proxy history · `mitmproxy` flow dump · ZAP) via its MCP/SDK/CLI; `jq` to shape. Tool-first — `_contract/proxy.md` + `_contract/tooling.md`.
+- **TOOLS:** the connected proxy's history/export capability (Caido History · Burp proxy history · `mitmproxy` flow dump · ZAP) via its MCP/SDK/CLI (MCP tools are available ONLY when the operator allowlists the server in scope.yaml `mcp_servers:`, otherwise use the SDK/CLI export or `redstrike proxy import`); `jq` to shape. Tool-first — `_contract/proxy.md` + `_contract/tooling.md`.
 - **GOAL:** a structured, redacted export of what the proxy has already seen (agent + human browsing), so the surface views and executors read **real traffic** instead of re-crawling. Done = checklist `- [x]`, review passes.
 - **OUTPUT:** `http_history.json`, `summary.md`, `logs/`.
 - **DATA / RAG:** inputs = the live proxy project (operator-connected) + `scope.yaml` (in-scope filter). `refs/` = `proxy_refs.md`. Chains FROM the operator (who connected + browsed the proxy); chains TO `content-discovery` (site map / routes), `js-analysis`, every `<class>-context` feeder, and the vuln executors (replay-backed confirmation).

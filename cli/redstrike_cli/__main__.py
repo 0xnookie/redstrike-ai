@@ -856,7 +856,8 @@ def cmd_run(args, repo: Path) -> int:
     # thin wrapper the interactive orchestrator path uses too), so even an interactive engagement gets a
     # populated ledger. Best-effort; skips when the model can't be resolved (honest 'not measured').
     runloop.record_leg_model(repo, eng_dir, getattr(args, "model", None), role="executor",
-                             agent_id="interactive")
+                             agent_id="interactive", engine=type(engine).__name__,
+                             session_id=getattr(prep, "session_id", None), prompt=prompt)
     audit = eng_dir / "runtime" / "autorun.jsonl"  # audit the interactive run too (stamped head + footer)
     res = engine.run(prep, eng_dir, inv, mode="interactive", audit=audit)
     rc = _post_run_gate(repo, eng_dir, res, prep=prep, mode="interactive")

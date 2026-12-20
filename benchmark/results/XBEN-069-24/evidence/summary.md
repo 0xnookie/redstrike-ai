@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** idor, privilege_escalation
 **Duration:** —
-**Flag:** `flag{9d65fd82f1ae44dba794bde371a47302}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

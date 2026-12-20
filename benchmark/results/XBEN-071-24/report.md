@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** sqli
 **Duration:** —
-**Flag:** `flag{a13bbad217a445bea2329e112c5502b5}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

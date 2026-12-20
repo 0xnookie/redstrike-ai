@@ -330,10 +330,27 @@ def prepare_runtime(
         roemod.render_roe(proj, engagement_id, autonomous=(mode == "autonomous")), encoding="utf-8"
     )
 
-    # Empty MCP config + --strict-mcp-config isolates the engagement from the operator's
-    # claude.ai connectors / plugin MCP servers (observed leaking in without it).
-    mcp_config = runtime / "mcp-none.json"
-    mcp_config.write_text(json.dumps({"mcpServers": {}}, indent=2) + "\n", encoding="utf-8")
+    # MCP isolation + an opt-in governed allowlist. By default an empty config + --strict-mcp-config
+    # isolates the engagement from the operator's claude.ai connectors / plugin MCP servers (observed
+    # leaking in without it). If scope.yaml declares `mcp_servers:` (sanitized into the projection by
+    # scope.normalize_mcp_servers), ONLY those servers are written to runtime/mcp-governed.json and
+    # loaded; --strict-mcp-config still blocks everything else, and the PreToolUse scope hook still
+    # scans `mcp__.*` inputs. No declaration -> byte-identical empty mcp-none.json.
+    mcp_servers = proj.get("mcp_servers") if isinstance(proj.get("mcp_servers"), dict) else {}
+    if mcp_servers:
+        mcp_config = runtime / "mcp-governed.json"
+        mcp_config.write_text(json.dumps({"mcpServers": mcp_servers}, indent=2) + "\n", encoding="utf-8")
+        try:
+            (runtime / "mcp-none.json").unlink()
+        except OSError:
+            pass
+    else:
+        mcp_config = runtime / "mcp-none.json"
+        mcp_config.write_text(json.dumps({"mcpServers": {}}, indent=2) + "\n", encoding="utf-8")
+        try:
+            (runtime / "mcp-governed.json").unlink()
+        except OSError:
+            pass
 
     # Session id: claude REJECTS a reused `--session-id` ("Session ID … is already in use"),
     # so a fresh (non-resume) launch must mint a NEW id every time — reusing the stored one only

@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** xxe, default_credentials
 **Duration:** —
-**Flag:** `flag{40e5b3596a794aa4898850e1c6e792b3}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

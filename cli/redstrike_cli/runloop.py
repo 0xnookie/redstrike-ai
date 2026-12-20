@@ -42,6 +42,7 @@ from __future__ import annotations
 import concurrent.futures
 import copy
 import datetime as _dt
+import hashlib
 import json
 import os
 import subprocess
@@ -435,6 +436,21 @@ def _load_model_ledger(repo):
         return None
 
 
+def _load_provenance(repo):
+    """Path-load scripts/provenance.py (Ed25519 receipt signer). None on any failure (best-effort)."""
+    try:
+        import importlib.util
+        p = Path(repo) / "scripts" / "provenance.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_runloop_provenance", str(p))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def _load_close(repo):
     """Path-load scripts/close.py (its benchmark-scoring hooks resolve_benchmark_target / score_time_series are
     only reachable from close.py main() today — this lets the AUTONOMOUS teardown reuse them). scripts/ is not on
@@ -476,20 +492,39 @@ def _resolve_leg_model(model) -> tuple[str | None, str | None]:
     return EXECUTOR_CONVENTION_MODEL, "executor-convention-pin"
 
 
-def record_leg_model(repo, eng_dir, model, *, role="executor", category=None, agent_id=None):
-    """Stamp ONE dispatched leg/shard's model into runtime/model_ledger.json (Keystone A). Resolves the
-    effective model + its PROVENANCE (``_resolve_leg_model``) — an explicit dispatch string when set, else the
-    known executor convention pin on the default path (so the executor axis is captured on the common
-    no-flag run too). Returns the written entry or None. Best-effort — never raises / never affects the leg
-    (it is called from the per-leg + per-shard dispatch, and from the interactive run path)."""
+def record_leg_model(repo, eng_dir, model, *, role="executor", category=None, agent_id=None,
+                     engine=None, session_id=None, prompt=None):
+    """Stamp ONE dispatched leg/shard's model into runtime/model_ledger.json (Keystone A) AND emit a
+    launcher-signed provenance dispatch receipt (P0). Resolves the effective model + its PROVENANCE
+    (``_resolve_leg_model``) — an explicit dispatch string when set, else the known executor convention pin
+    on the default path. The ledger entry is dispatcher-attested; the receipt binds role/model/engine/
+    session + prompt/invocation hashes + timestamp. Returns the written entry or None. Best-effort —
+    never raises / never affects the leg."""
     try:
         eff, source = _resolve_leg_model(model)
         if not eff:
             return None
         ml = _load_model_ledger(repo)
-        if ml is None:
-            return None
-        return ml.record_safe(eng_dir, role, eff, category=category, agent_id=agent_id, source=source)
+        entry = None
+        if ml is not None:
+            entry = ml.record_safe(eng_dir, role, eff, category=category, agent_id=agent_id,
+                                   source=source, attest=True)
+        try:
+            prov = _load_provenance(repo)
+            if prov is not None:
+                ph = hashlib.sha256(str(prompt).encode("utf-8")).hexdigest() if prompt else None
+                inv = hashlib.sha256(
+                    json.dumps({"engine": engine, "model": eff, "session_id": session_id,
+                                "prompt_sha256": ph}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()
+                prov.emit_dispatch_safe(
+                    eng_dir, role=role, model=eff, source=source, agent_id=agent_id,
+                    category=category, engine=engine, session_id=session_id,
+                    prompt_sha256=ph, invocation_sha256=inv,
+                )
+        except Exception:
+            pass
+        return entry
     except Exception:
         return None
 
@@ -1902,6 +1937,19 @@ def close_artifacts(repo: Path, eng_dir: Path, *, emit=None) -> None:
     except Exception:
         pass
 
+    # 4b. P0 PROVENANCE — sign a receipt for every reviewer verdict file (verdict hash + reviewer model +
+    #     reviewer prompt hash + evidence hash + engine invocation + timestamp) and write the signed
+    #     manifest over all receipts. Idempotent, best-effort; the completion gate verifies when present.
+    try:
+        prov = _load_provenance(repo)
+        if prov is not None:
+            pres = prov.attest_engagement(eng, repo=repo)
+            if isinstance(pres, dict) and not pres.get("error"):
+                emit(ui.info(f"provenance attested: {pres.get('receipts', 0)} signed receipt(s), "
+                             f"{pres.get('verdicts_attested', 0)} verdict(s) bound to the dispatch trail"))
+    except Exception:
+        pass
+
     # 5. A2 — close-time MEASUREMENT scoring. score_time_series/resolve_benchmark_target ran ONLY from
     #    scripts/close.py main() before, so an autonomous `redstrike run` against a lab appended NO
     #    benchmark/score_series.jsonl row. Fire it here (autonomous teardown) too: a no-op for a real client
@@ -2602,7 +2650,8 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
         # (best-effort; skips when the model can't be resolved). Every leg auto-populates the ledger so
         # cross-model diversity / routing-$ is a MEASURED fact, not an assertion that relied on prose.
         record_leg_model(repo, eng_dir, model, role="executor",
-                         agent_id=f"leg-{invocations + 1}")
+                         agent_id=f"leg-{invocations + 1}", engine=type(engine).__name__,
+                         session_id=getattr(prep, "session_id", None), prompt=prompt)
         outcome = _run_leg(
             engine, prep, repo, eng_dir, prompt=prompt, resume=resume, extra_allow=extra_allow,
             max_turns=max_turns, audit=audit, engagement_id=engagement_id,
@@ -2945,7 +2994,10 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             # KEYSTONE A: stamp THIS shard's explicit model (always known in the pool) into the model ledger
             # — the genuine per-shard dispatch is exactly the cross-model diversity the pool exists to buy.
             # record_safe is lock-safe, so concurrent shard records never clobber each other.
-            record_leg_model(repo, eng_dir, model, role="executor", agent_id=f"shard-{idx}")
+            record_leg_model(repo, eng_dir, model, role="executor", agent_id=f"shard-{idx}",
+                             engine=type(engine).__name__,
+                             session_id=getattr(shard_prep, "session_id", sid),
+                             prompt=shard_prompt)
             try:
                 outcome = _run_leg(
                     engine, shard_prep, repo, eng_dir, prompt=shard_prompt, resume=resume,

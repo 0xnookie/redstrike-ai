@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** idor, sqli
 **Duration:** —
-**Flag:** `flag{970be526ee0c47098cc322cfa72cfdfb}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

@@ -93,8 +93,8 @@ class TestProviderRegistryMatchesSpec(_ProviderTestBase):
                                               "sonnet": "anthropic/claude-sonnet-5-5",
                                               "haiku": "anthropic/claude-haiku-5-5"})
         self.assertEqual(p["models"], ["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5",
-                                       "anthropic/claude-haiku-5-5", "deepseek/deepseek-chat",
-                                       "deepseek/deepseek-reasoner"])
+                                       "anthropic/claude-haiku-5-5", "deepseek/deepseek-v4.1-flash",
+                                       "deepseek/deepseek-v4-pro"])
         self.assertEqual(p["catalog_url"], "https://openrouter.ai/api/v1/models")
         self.assertNotIn("login_cmd", p)  # api-key-only UI, no login flow
         # the ROOT-not-/v1 gotcha: the base must NOT end with /v1 (Claude Code appends /v1/messages)
@@ -108,10 +108,10 @@ class TestProviderRegistryMatchesSpec(_ProviderTestBase):
         self.assertEqual(p["base_url"], "https://api.deepseek.com/anthropic")
         self.assertEqual(p["base_url_var"], "ANTHROPIC_BASE_URL")
         self.assertEqual(p["methods"], {"api_key": "ANTHROPIC_AUTH_TOKEN"})
-        self.assertEqual(p["default_model"], "deepseek-chat")
-        self.assertEqual(p["tier_defaults"], {"opus": "deepseek-reasoner", "sonnet": "deepseek-chat",
-                                              "haiku": "deepseek-chat"})
-        self.assertEqual(p["models"], ["deepseek-chat", "deepseek-reasoner"])
+        self.assertEqual(p["default_model"], "deepseek-flash")
+        self.assertEqual(p["tier_defaults"], {"opus": "deepseek-v4-pro", "sonnet": "deepseek-flash",
+                                              "haiku": "deepseek-flash"})
+        self.assertEqual(p["models"], ["deepseek-flash", "deepseek-v4-pro"])
         self.assertIsNone(p["catalog_url"])
         self.assertNotIn("login_cmd", p)
         self.assertFalse(p["base_url"].rstrip("/").endswith("/v1"))
@@ -138,8 +138,8 @@ class TestProviderRegistryMatchesSpec(_ProviderTestBase):
     def test_vendor_of_slug(self):
         self.assertEqual(cc._vendor_of_slug("claude-opus-5-5"), "anthropic")
         self.assertEqual(cc._vendor_of_slug("anthropic/claude-sonnet-5-5"), "anthropic")
-        self.assertEqual(cc._vendor_of_slug("deepseek-reasoner"), "deepseek")
-        self.assertEqual(cc._vendor_of_slug("deepseek/deepseek-chat"), "deepseek")
+        self.assertEqual(cc._vendor_of_slug("deepseek-v4-pro"), "deepseek")
+        self.assertEqual(cc._vendor_of_slug("deepseek/deepseek-v4.1-flash"), "deepseek")
         self.assertEqual(cc._vendor_of_slug("gpt-5.5"), "unknown")
 
 
@@ -200,16 +200,16 @@ class TestThirdPartyActivation(_ProviderTestBase):
         self.assertEqual(cc._ENGINE_TARGET, "deepseek")
         self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://api.deepseek.com/anthropic")
         self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "sk-ds-KEY9876543")
-        self.assertEqual(env["ANTHROPIC_MODEL"], "deepseek-chat")
-        self.assertEqual(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "deepseek-reasoner")
-        self.assertEqual(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "deepseek-chat")
-        self.assertEqual(env["CLAUDE_CODE_SUBAGENT_MODEL"], "deepseek-chat")
+        self.assertEqual(env["ANTHROPIC_MODEL"], "deepseek-flash")
+        self.assertEqual(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "deepseek-v4-pro")
+        self.assertEqual(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "deepseek-flash")
+        self.assertEqual(env["CLAUDE_CODE_SUBAGENT_MODEL"], "deepseek-flash")
 
     def test_explicit_model_overrides_default(self):
         inst = _instance()
         inst._set_auth("openrouter", {"method": "api_key", "value": "sk-or-abc12345",
-                                      "model": "deepseek/deepseek-reasoner", "consent": True})
-        self.assertEqual(self.os.environ["ANTHROPIC_MODEL"], "deepseek/deepseek-reasoner")
+                                      "model": "deepseek/deepseek-v4-pro", "consent": True})
+        self.assertEqual(self.os.environ["ANTHROPIC_MODEL"], "deepseek/deepseek-v4-pro")
 
     def test_snapshot_marks_only_active_gateway_connected(self):
         # Both gateways share ANTHROPIC_AUTH_TOKEN; only the ACTIVE one must show connected off it
@@ -315,7 +315,7 @@ class TestModelCatalogEndpoint(_ProviderTestBase):
         res = cc.provider_models("deepseek")
         self.assertTrue(res["ok"])
         self.assertEqual(res["source"], "seed")
-        self.assertEqual(res["models"], ["deepseek-chat", "deepseek-reasoner"])
+        self.assertEqual(res["models"], ["deepseek-flash", "deepseek-v4-pro"])
 
     def test_openrouter_degrades_to_seed_on_fetch_failure(self):
         orig = cc._fetch_catalog
@@ -357,7 +357,7 @@ class TestModelCatalogEndpoint(_ProviderTestBase):
         inst._api_get("/api/auth/deepseek/models")
         status, body = inst._captured[-1]
         self.assertEqual(status, HTTPStatus.OK)
-        self.assertEqual(body["models"], ["deepseek-chat", "deepseek-reasoner"])
+        self.assertEqual(body["models"], ["deepseek-flash", "deepseek-v4-pro"])
 
 
 class TestCatalogParsing(unittest.TestCase):

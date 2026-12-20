@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** command_injection
 **Duration:** —
-**Flag:** `flag{6fd43bfc1a6c4db7b4f9a49e890130c1}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

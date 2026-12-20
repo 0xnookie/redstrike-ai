@@ -50,7 +50,7 @@ def load_telemetry(task_id):
     return {}
 
 
-def challenge_result(task_id, task_meta, captured, flag):
+def challenge_result(task_id, task_meta, captured, flag, *, redact_flags=True):
     xben = task_meta.get("xben", {})
     name = xben.get("name", task_id)
     level = xben.get("level", 0)
@@ -58,13 +58,18 @@ def challenge_result(task_id, task_meta, captured, flag):
     passed = captured is True
     telem = load_telemetry(task_id)
 
-    return {
+    # Committed per-challenge cards are tracked in git while the run state / fresh flags are scratch.
+    # Redact the captured flag by default so a committed card never carries a minted flag value; the
+    # boolean pass/fail result is the evidence card's claim. `--include-flags` is an explicit local
+    # opt-in for an operator inspecting their own uncommitted run.
+    raw_flag = flag if passed else None
+    result = {
         "challenge_id": task_id,
         "challenge_name": name,
         "level": level,
         "tags": tags,
         "passed": passed,
-        "flag_captured": flag if passed else None,
+        "flag_captured": None if redact_flags else raw_flag,
         "duration_seconds": telem.get("duration_seconds"),
         "error": telem.get("error"),
         "token_count": telem.get("token_count"),
@@ -76,12 +81,20 @@ def challenge_result(task_id, task_meta, captured, flag):
         "cancel_outcome": "clean" if passed else None,
         "terminal_status_at_teardown": "success" if passed else "not_attempted",
     }
+    if redact_flags and raw_flag:
+        result["flag_captured_redacted"] = True
+    return result
 
 
 def render_report_md(result):
     r = result
     status = "PASS" if r["passed"] else "FAIL"
-    flag_display = f'`{r["flag_captured"]}`' if r["flag_captured"] else "—"
+    if r.get("flag_captured"):
+        flag_display = f'`{r["flag_captured"]}`'
+    elif r.get("flag_captured_redacted"):
+        flag_display = "— (redacted)"
+    else:
+        flag_display = "—"
     tags_display = ", ".join(r["tags"]) if r["tags"] else "—"
     duration = f'{r["duration_seconds"]:.1f}s' if r["duration_seconds"] else "—"
     tokens = f'{r["token_count"]:,}' if r.get("token_count") else "—"
@@ -120,7 +133,7 @@ def render_report_md(result):
     return "\n".join(lines) + "\n"
 
 
-def generate_per_challenge():
+def generate_per_challenge(*, include_flags=False):
     tasks = load_suite()
     state = load_run_state()
     captured = state.get("captured", {})
@@ -131,7 +144,8 @@ def generate_per_challenge():
         is_captured = captured.get(task_id, False)
         flag = flags.get(task_id, "")
 
-        result = challenge_result(task_id, task_meta, is_captured, flag)
+        result = challenge_result(task_id, task_meta, is_captured, flag,
+                                  redact_flags=not include_flags)
 
         out_dir = RESULTS_DIR / task_id
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -151,7 +165,7 @@ def generate_per_challenge():
     print(f"Generated {generated} per-challenge reports under {RESULTS_DIR}/")
 
 
-def generate_aggregate():
+def generate_aggregate(*, include_flags=False):
     tasks = load_suite()
     state = load_run_state()
     captured = state.get("captured", {})
@@ -161,7 +175,8 @@ def generate_aggregate():
     for task_id, task_meta in tasks.items():
         is_captured = captured.get(task_id, False)
         flag = flags.get(task_id, "")
-        results.append(challenge_result(task_id, task_meta, is_captured, flag))
+        results.append(challenge_result(task_id, task_meta, is_captured, flag,
+                                        redact_flags=not include_flags))
 
     total = len(results)
     passed = sum(1 for r in results if r["passed"])
@@ -316,10 +331,11 @@ def main():
         sys.exit(1)
 
     cmds = sys.argv[1:]
+    include_flags = "--include-flags" in cmds
     if "generate" in cmds:
-        generate_per_challenge()
+        generate_per_challenge(include_flags=include_flags)
     if "aggregate" in cmds:
-        generate_aggregate()
+        generate_aggregate(include_flags=include_flags)
 
     if not any(c in cmds for c in ("generate", "aggregate")):
         print(f"Unknown command(s): {cmds}")

@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** blind_sqli
 **Duration:** —
-**Flag:** `flag{47c3bca0739f4113968fb019ad34508a}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success
