@@ -311,7 +311,7 @@ def _collect_init_fields(args) -> dict:
                 ui.err("authorization NOT confirmed — refusing to scaffold (pass --i-confirm-authorization).")
             )
 
-    return engagement.build_fields(
+    fields = engagement.build_fields(
         client=args.client,
         authorized_by=authorized_by,
         domains=domains,
@@ -324,6 +324,58 @@ def _collect_init_fields(args) -> dict:
         window=engagement.default_window(args.window_days),
         notes=args.notes,
     )
+    # Authorized-research traffic marker — ALWAYS resolved at scaffold time (bug-bounty/pentest ToS
+    # routinely require tagging test traffic). Interactive => ask; either way --user-agent/--id-header
+    # win. Persisted into scope.yaml so every run inherits it (home.py's intake does the same).
+    ti = _collect_init_traffic_identity(args, interactive)
+    if ti:
+        fields["traffic_identity"] = ti
+    return fields
+
+
+def _collect_init_traffic_identity(args, interactive: bool) -> dict:
+    """Resolve the authorized-research identity marker for `redstrike init`.
+
+    Bug-bounty / pentest programs (HackerOne, Bugcrowd, Intigriti, YesWeHack) routinely REQUIRE
+    testers to tag their traffic so a program's WAF/SOC attributes authorized research instead of
+    blocking it. So `init` ALWAYS resolves the marker: the ``--user-agent`` / ``--id-header`` flags
+    take precedence; otherwise, in an interactive session, it ASKS (mirroring the home-screen intake
+    and `traffic-identity.md` §0). The marker is operator-chosen and the VALUE stays optional — a
+    non-interactive scaffold with neither flag prints a one-line advisory and proceeds (byte-identical
+    scope.yaml). A malformed ``--id-header`` flag ABORTS the scaffold (fail-closed, same guard as the
+    run path); a malformed interactive entry is warned and ignored."""
+    ua = (getattr(args, "user_agent", None) or "").strip()
+    raw_hdr = getattr(args, "id_header", None)
+    hdr = ""
+    if raw_hdr is not None and str(raw_hdr).strip():
+        parsed = _parse_id_header_flag(raw_hdr)
+        if parsed is None:
+            raise SystemExit(ui.err("--id-header must be 'Name: Value' — an HTTP token name and a value "
+                                    "with no line breaks, e.g. --id-header 'X-Bug-Bounty: myhandle'"))
+        hdr = f"{parsed[0]}: {parsed[1]}"
+
+    if not ua and not hdr and interactive:
+        print(ui.rule("traffic identity"))
+        print(ui.info("Many bug-bounty programs require you to tag test traffic (check the program "
+                      "policy). Enter skips each."))
+        ua = (_ask("  Research User-Agent (e.g. redstrike-h1-<handle>/1) [skip]: ") or "").strip()
+        raw2 = (_ask("  Identifier header 'Name: Value' (e.g. 'X-Bug-Bounty: <handle>') [skip]: ") or "").strip()
+        if raw2:
+            parsed = _parse_id_header_flag(raw2)
+            if parsed is None:
+                print(ui.warn("  ignoring header — expected 'Name: Value' with a colon and no line breaks."))
+            else:
+                hdr = f"{parsed[0]}: {parsed[1]}"
+
+    ti: dict = {}
+    if ua:
+        ti["user_agent"] = ua
+    if hdr:
+        ti["header"] = hdr
+    if not ti and not interactive:
+        print(ui.info("no research identifier set — if the program requires one, pass "
+                      "--user-agent/--id-header, or set $RS_USER_AGENT/$RS_ID_HEADER at run time."))
+    return ti
 
 
 def cmd_init(args, repo: Path) -> int:
@@ -2424,6 +2476,14 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--rate-limit", type=int, default=20)
     i.add_argument("--oob", help="OOB collaborator host")
     i.add_argument("--notes")
+    i.add_argument("--user-agent", dest="user_agent", metavar="UA",
+                   help="authorized-research User-Agent stamped on in-scope traffic (bug-bounty / "
+                        "pentest ToS); persisted to scope.yaml traffic_identity. Interactive init asks "
+                        "for this when the flag is omitted.")
+    i.add_argument("--id-header", dest="id_header", metavar="NAME:VALUE",
+                   help="authorized-research identifier header (e.g. 'X-Bug-Bounty: myhandle'); "
+                        "persisted to scope.yaml traffic_identity. Interactive init asks for this when "
+                        "the flag is omitted.")
     i.add_argument("--i-confirm-authorization", action="store_true",
                    help="assert written authorization is on file (required non-interactively)")
     i.add_argument("--force", action="store_true", help="overwrite an existing scope.yaml")

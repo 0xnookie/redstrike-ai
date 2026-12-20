@@ -146,6 +146,52 @@ class TestApplyTrafficIdentity(unittest.TestCase):
         self.assertEqual(os.environ["RS_ID_HEADER"], "X-Scope: s")
 
 
+class TestInitScaffoldAsksAndPersists(unittest.TestCase):
+    """`redstrike init` resolves the research marker at scaffold time: flags persist into scope.yaml,
+    a malformed --id-header aborts fail-closed, and a non-interactive scaffold with neither flag is
+    byte-identical (no traffic_identity block). Interactive prompting is covered by home.py's tests;
+    here stdin is non-interactive so only the flag/absent paths run."""
+
+    def _init(self, repo, *extra):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return M.main(["--repo", str(repo), "--no-color", "--no-banner",
+                           "init", "Acme", "--authorized-by", "sec@acme / SOW-1",
+                           "--domain", "*.acme.com", "--i-confirm-authorization", *extra])
+
+    def _scope_text(self, repo):
+        eid = M.engagement.engagement_id("Acme")
+        return (repo / "engagements" / eid / "scope.yaml").read_text(encoding="utf-8")
+
+    def test_flags_persist_into_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            (repo / "engagements").mkdir()
+            rc = self._init(repo, "--user-agent", "redstrike-h1-nookie/1",
+                            "--id-header", "X-Bug-Bounty: nookie")
+            self.assertEqual(rc, 0)
+            doc = yamlio.load(pathlib.Path(d) / "engagements"
+                              / M.engagement.engagement_id("Acme") / "scope.yaml")
+            self.assertEqual(doc["traffic_identity"]["user_agent"], "redstrike-h1-nookie/1")
+            self.assertEqual(doc["traffic_identity"]["header"], "X-Bug-Bounty: nookie")
+
+    def test_malformed_id_header_aborts_scaffold(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            (repo / "engagements").mkdir()
+            with self.assertRaises(SystemExit):
+                self._init(repo, "--id-header", "no-colon-here")
+            # fail-closed: nothing scaffolded
+            self.assertFalse((repo / "engagements" / M.engagement.engagement_id("Acme")
+                              / "scope.yaml").exists())
+
+    def test_absent_marker_is_byte_identical(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            (repo / "engagements").mkdir()
+            self.assertEqual(self._init(repo), 0)
+            self.assertNotIn("traffic_identity", self._scope_text(repo))
+
+
 class TestConsoleProjection(unittest.TestCase):
     def test_projection_carries_marker(self):
         with tempfile.TemporaryDirectory() as d:
