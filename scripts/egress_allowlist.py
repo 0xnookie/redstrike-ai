@@ -4,7 +4,7 @@
 Docker's default bridge network is not an egress allowlist by itself. This helper turns an
 engagement's scope (concrete in_scope domains/urls + cidrs) plus the engine provider hosts into a
 deterministic list of IPs/CIDRs and (optionally) an nftables set definition. Pair it with
-docs/SECURE-DEPLOYMENT.md: apply it to the Docker host's forward/output chain for the engagement
+SECURE-DEPLOYMENT.md: apply it to the Docker host's forward/output chain for the engagement
 container's bridge/network so only in-scope targets and provider endpoints are reachable.
 
 Stdlib only. CLI:

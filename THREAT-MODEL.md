@@ -87,7 +87,7 @@ fail-closed containment).
   `/home/redstrike` + `/run`, its own PID/IPC/UTS namespaces, memory/CPU/PID caps, and ONLY that
   engagement directory mounted rw. No shared home, auth volume, or Docker socket.
 - **Egress allowlist**: `scripts/egress_allowlist.py` derives the allowed IP/CIDR set from scope
-  plus provider hosts for the host firewall; see `docs/SECURE-DEPLOYMENT.md`.
+  plus provider hosts for the host firewall; see `SECURE-DEPLOYMENT.md`.
 
 ### 3.4 Network client safeguards (`scripts/rs_http.py`)
 
