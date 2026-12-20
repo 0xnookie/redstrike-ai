@@ -48,6 +48,42 @@ def _strlist(v: Any) -> list[str]:
     return [str(v)]
 
 
+def normalize_mcp_servers(raw) -> dict:
+    """Sanitize the operator-declared MCP allowlist (`mcp_servers:` in scope.yaml). Governed, opt-in:
+    ABSENT -> {} -> the launcher writes an empty `mcp-none.json` and runs with MCP deny-all (unchanged).
+    PRESENT -> only well-formed stdio (`command` + optional `args`/`env`) or HTTP/SSE (`type` http|sse +
+    `url` + optional `headers`) entries are projected, so an operator can allowlist a specific proxy /
+    browser MCP server (e.g. Caido, Burp, chrome-devtools) without opening every ambient MCP server.
+    The launcher writes the resulting servers to `runtime/mcp-governed.json` and still passes
+    `--strict-mcp-config`; all MCP tool calls remain scope-gated by the PreToolUse hook. Pure; never raises."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for name, spec in raw.items():
+        n = str(name or "").strip()
+        if not n or not isinstance(spec, dict):
+            continue
+        if str(spec.get("command") or "").strip():
+            cfg = {"command": str(spec["command"]).strip()}
+            args = spec.get("args")
+            if isinstance(args, (list, tuple)):
+                cfg["args"] = [str(a) for a in args]
+            env = spec.get("env")
+            if isinstance(env, dict):
+                cfg["env"] = {str(k): str(v) for k, v in env.items() if str(k or "").strip()}
+            out[n] = cfg
+            continue
+        typ = str(spec.get("type") or "").strip().lower()
+        url = str(spec.get("url") or "").strip()
+        if typ in ("http", "sse") and url:
+            cfg = {"type": typ, "url": url}
+            headers = spec.get("headers")
+            if isinstance(headers, dict):
+                cfg["headers"] = {str(k): str(v) for k, v in headers.items() if str(k or "").strip()}
+            out[n] = cfg
+    return out
+
+
 def build_projection(scope_yaml: dict) -> dict:
     ins = scope_yaml.get("in_scope", {}) or {}
     out = scope_yaml.get("out_of_scope", {}) or {}
@@ -146,6 +182,12 @@ def build_projection(scope_yaml: dict) -> dict:
             proj_objs.append(entry)
         if proj_objs:
             proj["objectives"] = proj_objs
+    # Governed MCP allowlist (optional, opt-in): `mcp_servers:` in scope.yaml lets the operator allowlist
+    # specific MCP servers (proxy/browser tooling). ABSENT -> not projected -> launcher keeps the empty
+    # deny-all mcp-none.json, so an engagement that doesn't opt in is byte-identical to before.
+    mcp = normalize_mcp_servers(scope_yaml.get("mcp_servers"))
+    if mcp:
+        proj["mcp_servers"] = mcp
     return proj
 
 

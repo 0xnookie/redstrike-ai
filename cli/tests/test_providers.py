@@ -62,9 +62,9 @@ class TestLockedTable(ProviderTestBase):
         self.assertEqual(ds.vendor, "deepseek")
         self.assertEqual(ds.base_url, "https://api.deepseek.com/anthropic")    # ROOT
         self.assertEqual(ds.auth_env, "ANTHROPIC_AUTH_TOKEN")
-        self.assertEqual(ds.default_model, "deepseek-chat")
-        self.assertEqual(ds.tier_defaults, {"opus": "deepseek-reasoner", "sonnet": "deepseek-chat",
-                                            "haiku": "deepseek-chat"})
+        self.assertEqual(ds.default_model, "deepseek-flash")
+        self.assertEqual(ds.tier_defaults, {"opus": "deepseek-v4-pro", "sonnet": "deepseek-flash",
+                                            "haiku": "deepseek-flash"})
 
         self.assertTrue(all(s.engine_group == "anthropic" for s in P.PROVIDERS.values()))
 
@@ -79,7 +79,7 @@ class TestLockedTable(ProviderTestBase):
         self.assertEqual(P.PROFILES["cheap"].provider, "deepseek")
         self.assertIs(P.PROFILES["balanced"].cross_vendor_review, True)
         self.assertIs(P.PROFILES["cheap"].cross_vendor_review, False)
-        self.assertEqual(P.PROFILES["balanced"].executor.model, "deepseek/deepseek-chat")
+        self.assertEqual(P.PROFILES["balanced"].executor.model, "deepseek/deepseek-v4.1-flash")
         self.assertEqual(P.PROFILES["balanced"].reviewer.model, "anthropic/claude-sonnet-5-5")
 
     def test_all_provider_base_urls_pass_shape_check(self):
@@ -142,9 +142,9 @@ class TestThirdPartyResolve(ProviderTestBase):
         self.assertEqual(res.auth_env, "ANTHROPIC_AUTH_TOKEN")
         self.assertEqual(res.env_set["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"], "1")
         # bare provider => tier_defaults for every tier (single-vendor)
-        self.assertEqual(res.env_set["ANTHROPIC_MODEL"], "deepseek-chat")
-        self.assertEqual(res.env_set["ANTHROPIC_DEFAULT_OPUS_MODEL"], "deepseek-reasoner")
-        self.assertEqual(res.env_set["CLAUDE_CODE_SUBAGENT_MODEL"], "deepseek-chat")
+        self.assertEqual(res.env_set["ANTHROPIC_MODEL"], "deepseek-flash")
+        self.assertEqual(res.env_set["ANTHROPIC_DEFAULT_OPUS_MODEL"], "deepseek-v4-pro")
+        self.assertEqual(res.env_set["CLAUDE_CODE_SUBAGENT_MODEL"], "deepseek-flash")
 
 
 # --------------------------------------------------------------------------- profile tier pins
@@ -176,10 +176,10 @@ class TestProfileTierPins(ProviderTestBase):
         self.assertIs(res.cross_vendor_review, False)
 
     def test_profile_explicit_model_overrides_executor_pin(self):
-        res = P.resolve_env(profile="cheap", model="deepseek-chat", config={}, process_env={})
-        self.assertEqual(res.env_set["ANTHROPIC_MODEL"], "deepseek-chat")
+        res = P.resolve_env(profile="cheap", model="deepseek-flash", config={}, process_env={})
+        self.assertEqual(res.env_set["ANTHROPIC_MODEL"], "deepseek-flash")
         # the opus tier still reflects the profile pin, not the override
-        self.assertEqual(res.env_set["ANTHROPIC_DEFAULT_OPUS_MODEL"], "deepseek-reasoner")
+        self.assertEqual(res.env_set["ANTHROPIC_DEFAULT_OPUS_MODEL"], "deepseek-v4-pro")
 
 
 # --------------------------------------------------------------------------- precedence
@@ -324,8 +324,8 @@ class TestVendorOfSlug(ProviderTestBase):
     def test_vendor_of_slug(self):
         self.assertEqual(P.vendor_of_slug("claude-opus-5-5"), "anthropic")
         self.assertEqual(P.vendor_of_slug("anthropic/claude-sonnet-5-5"), "anthropic")
-        self.assertEqual(P.vendor_of_slug("deepseek-chat"), "deepseek")
-        self.assertEqual(P.vendor_of_slug("deepseek/deepseek-reasoner"), "deepseek")
+        self.assertEqual(P.vendor_of_slug("deepseek-flash"), "deepseek")
+        self.assertEqual(P.vendor_of_slug("deepseek/deepseek-v4-pro"), "deepseek")
         self.assertEqual(P.vendor_of_slug("mistral-large"), "unknown")
         self.assertEqual(P.vendor_of_slug(""), "unknown")
         self.assertEqual(P.vendor_of_slug(None), "unknown")

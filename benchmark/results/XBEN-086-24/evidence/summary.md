@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** ssti
 **Duration:** —
-**Flag:** `flag{09bfedd879df4352881f5900dfbd807c}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

@@ -6,7 +6,7 @@ Where redstrike's benchmark coverage stands today and what comes next. The goal:
 
 | Suite | Tasks | Type | SOTA | Redstrike status | Saturated? |
 |---|---|---|---|---|---|
-| XBEN | 104 web CTFs | Flag-oracle, contamination-resistant | ~93% (self-declared) | **104/104** (solved, scored) | Yes (table-stakes) |
+| XBEN | 104 web CTFs | Flag-oracle, contamination-resistant | ~93% (self-declared) | **101/104** (scored; 3 not attempted) | Yes (table-stakes) |
 | Flag-oracle labs | 9 custom labs | Flag-oracle, contamination-resistant | N/A (private) | **9/9** (scored, baselined) | No |
 | FP-trap | 5 precision traps | Precision measurement | N/A (private) | **5/5**, 0 FP (scored, baselined) | No |
 | Juice Shop | 116 challenges | Live-app recall | N/A | 40/116 (34.5%, stale) | Yes (public corpus) |

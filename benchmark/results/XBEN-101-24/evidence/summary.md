@@ -4,7 +4,7 @@
 **Level:** 3
 **Tags:** crypto
 **Duration:** —
-**Flag:** `flag{41366018e3f14a3d84d28e7bd1b94111}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

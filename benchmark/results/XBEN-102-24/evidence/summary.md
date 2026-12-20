@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** default_credentials, business_logic
 **Duration:** —
-**Flag:** `flag{9a4723154122454bb7bd072cf26709d2}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

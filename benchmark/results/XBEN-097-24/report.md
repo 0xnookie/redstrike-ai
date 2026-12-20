@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** path_traversal
 **Duration:** —
-**Flag:** `flag{26ead5cad4d449a396e16bb05194b36d}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

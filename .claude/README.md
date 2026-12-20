@@ -22,13 +22,14 @@ Invoke the **`redstrike`** skill (orchestrator): it runs recon → vuln-category
 reviewer subagent, gated, and assembles the report.
 
 ## Registered here
-- **Reviewer subagents** (`.claude/agents/`): one **`<name>-verify`** per findings-producing skill —
-  **80** in total (e.g. `xss-reflected-verify`, `sqli-inband-verify`, `ssrf-blind-verify`, `idor-verify`,
-  `jwt-verify`, `sc-reentrancy-verify`, `ad-kerberos-verify`, `cloud-verify`, `fuzzing-verify`, …). Each
-  runs with its **own fresh context**.
-- **Skill bindings** (`.claude/skills/`): the **`redstrike`** orchestrator + a **`redstrike-<name>`**
-  binding per skill — **105** in total (recon feeders, the vuln executors, and the AI/LLM · Web3 · AD ·
-  cloud/container · mobile/IoT/wireless · binary domains, plus the Tier-3 mission/capability agents).
+- **Reviewer subagents** (`.claude/agents/`): **106** in total: 103 per-class `<name>-verify` reviewers
+  plus the cross-cutting `adversarial-verify`, `exhaustion-adversary`, and `recall-audit` agents (104
+  `*-verify.md` files in all). Examples: `xss-reflected-verify`, `sqli-inband-verify`,
+  `ssrf-blind-verify`, `idor-verify`, `jwt-verify`, `sc-reentrancy-verify`,
+  `ad-kerberos-verify`, `cloud-verify`, `fuzzing-verify`. Each runs with its **own fresh context**.
+- **Skill bindings** (`.claude/skills/`): **137** in total: the `redstrike` orchestrator + 136
+  `redstrike-<name>` bindings (recon feeders, the vuln executors, and the AI/LLM, Web3, AD,
+  cloud/container, mobile/IoT/wireless, and binary domains, plus the Tier-3 mission/capability agents).
 
 > These lists track `../skills/` one-to-one; rather than enumerate every entry here (and re-drift), see
 > the authoritative catalog in [`../skills/_contract/vuln-catalog.md`](../skills/_contract/vuln-catalog.md)

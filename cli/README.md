@@ -99,8 +99,8 @@ Runs headless via `claude -p` with a **live Claude-Code-style progress view** �
 (`⠋ Running xss-reflected… (6s · 1.2k tokens · ctrl-c to stop)`) with the active skill/subagent named,
 elapsed time and a running token count, distinct `✶ skill` / `✶ agent` start markers scrolling above it,
 and a run summary — **deny-by-default**
-(`--permission-mode dontAsk`), bounded by `--max-turns` / `--max-budget-usd`, MCP-isolated
-(`--strict-mcp-config`), with every event teed to `runtime/autorun.jsonl` as an audit trail.
+(`--permission-mode dontAsk`), bounded by `--max-turns` / `--max-budget-usd`, MCP-isolated by default
+(`--strict-mcp-config`; operator-allowlisted `mcp_servers:` in scope.yaml opt in), with every event teed to `runtime/autorun.jsonl` as an audit trail.
 
 On the native engine, an autonomous run with **no pinned model defaults to Opus 4.6** (`claude-opus-4-6`)
 — long-horizon, reasoning-heavy work. An explicit `--model`, a selected provider/profile, or a set

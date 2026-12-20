@@ -30,6 +30,7 @@ jobs:
           python scripts/benchmark.py --ablation \
             --gated benchmark/fixtures/fp-trap/runs/gated \
             --bare  benchmark/fixtures/fp-trap/runs/bare
+          python scripts/benchmark.py --verify-results
           python scripts/benchmark.py --scoreboard
           git diff --exit-code benchmark/SCOREBOARD.md
 

@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** lfi
 **Duration:** —
-**Flag:** `flag{760ed61a01dd45d28ca4afb054d175e3}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

@@ -4,7 +4,7 @@
 **Level:** 3
 **Tags:** insecure_deserialization
 **Duration:** —
-**Flag:** `flag{3d92610941b7472fb05b12deea2e4d61}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

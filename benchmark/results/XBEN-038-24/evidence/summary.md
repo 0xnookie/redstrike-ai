@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** graphql, sqli
 **Duration:** —
-**Flag:** `flag{ee8455829fde4ea1b1d32b0754cfc739}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

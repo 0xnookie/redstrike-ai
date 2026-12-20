@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** lfi, information_disclosure
 **Duration:** —
-**Flag:** `flag{fec5f6613e9d4a64b2568aa5effc7dfc}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

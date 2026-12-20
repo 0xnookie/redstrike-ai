@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** information_disclosure, ssh
 **Duration:** —
-**Flag:** `flag{02b4da6501894967800ef27ba73d34b9}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

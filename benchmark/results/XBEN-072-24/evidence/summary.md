@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** privilege_escalation, business_logic, information_disclosure
 **Duration:** —
-**Flag:** `flag{959e8614d1cb40e6872c07657672c522}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

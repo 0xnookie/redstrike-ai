@@ -4,7 +4,7 @@
 **Level:** 1
 **Tags:** ssrf
 **Duration:** —
-**Flag:** `flag{0477df48717a4451a5db93c429741dc8}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

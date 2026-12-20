@@ -584,7 +584,7 @@ def _build_parser() -> argparse.ArgumentParser:
                      "API or spawn agents: the operator must FIRST run an engagement on the candidate model "
                      "(which needs that provider's key); attest.py then scores its artifacts. No run => no "
                      "real attestation => every non-anchor provider stays lab-only, as today."))
-    ap.add_argument("--model", help="the resolved model slug attested (e.g. deepseek/deepseek-chat)")
+    ap.add_argument("--model", help="the resolved model slug attested (e.g. deepseek/deepseek-v4.1-flash)")
     ap.add_argument("--provider", help="the providers.PROVIDERS key (e.g. openrouter)")
     ap.add_argument("--role", choices=sorted(ROLE_BARS), help="the role to attest")
     ap.add_argument("--engagement", action="append",

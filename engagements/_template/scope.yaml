@@ -80,6 +80,21 @@ enablements:                           # OPTIONAL, opt-in. The operator-declared
 #   - id: OBJ-2
 #     question: "Is customer PII reachable without authorization?"
 
+# mcp_servers:                          # OPTIONAL, opt-in governed MCP allowlist. ABSENT => the launcher
+#                                       # writes an empty runtime/mcp-none.json and runs the engine with
+#                                       # --strict-mcp-config (MCP deny-all, isolated from ambient servers).
+#                                       # PRESENT => ONLY these servers are written to runtime/mcp-governed.json
+#                                       # and loaded; every MCP call stays scope-gated by the PreToolUse hook.
+#                                       # Use this to connect a proxy/browser MCP server (Caido, Burp,
+#                                       # chrome-devtools) that a skill explicitly drives.
+#   caido:
+#     command: "caido-mcp"
+#     args: ["--stdio"]
+#     env: {}
+#   chrome-devtools:
+#     command: "npx"
+#     args: ["-y", "chrome-devtools-mcp@latest"]
+
 notes: >
   Keep written authorization on file before the window opens. Any finding whose
   asset is not matched by in_scope (and not excluded by out_of_scope) must be

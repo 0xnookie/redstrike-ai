@@ -1307,8 +1307,11 @@ def render_scoreboard(baselines: list, reviewer_discipline: dict = None, ablatio
                  "number proves nothing; this is that number. Every rate carries a Wilson 95% confidence "
                  "interval — these are small-N measurements and the interval is part of the number.")
     lines.append("")
-    lines.append("Baselines are committed deliberately (the floor to beat); `benchmark/results/` is gitignored "
-                 "scratch. A live score is an operator workflow (see `RUNBOOK.md`); CI only runs `--selftest`.")
+    lines.append("Baselines are committed deliberately (the floor to beat); per-challenge cards under "
+                 "`benchmark/results/XBEN-*/` are tracked and CI reconciles them against the XBOW baseline "
+                 "(`--verify-results`), while run state under `benchmark/results/xben-run/` is gitignored "
+                 "scratch. A live score is an operator workflow (see `RUNBOOK.md`); CI runs `--selftest` "
+                 "plus the offline integrity checks.")
     lines.append("")
     lines.append("**Why this scorecard is the trust differentiator.** A raw find-rate on a public, trained-on "
                  "corpus measures memorization as much as capability. The number that is hard to fake is a "
@@ -1420,7 +1423,10 @@ def render_ablation_headline(abl: dict) -> list:
     return lines
 
 
-def generate_scoreboard() -> int:
+def _build_scoreboard():
+    """(rendered_text, tail_summary) from benchmark/baselines/*.json — the single deterministic source
+    both `--scoreboard` and `--verify-results` use, so the committed SCOREBOARD.md can never drift from
+    the baselines or be hand-edited into a different claim."""
     bls, rd_bl, abl = [], None, None
     for p in sorted(BASELINES.glob("*.json")):
         bl = _read_json(p)
@@ -1441,9 +1447,7 @@ def generate_scoreboard() -> int:
             cov = None
     if not bls and not rd_bl and not abl and not cov:
         sys.exit("[!] no baselines under benchmark/baselines/ -- record one first (--baseline)")
-    out = BENCH / "SCOREBOARD.md"
-    out.write_text(render_scoreboard(bls, reviewer_discipline=rd_bl, ablation=abl, coverage=cov),
-                   encoding="utf-8")
+    text = render_scoreboard(bls, reviewer_discipline=rd_bl, ablation=abl, coverage=cov)
     extra = []
     if abl:
         extra.append("ablation headline")
@@ -1452,7 +1456,134 @@ def generate_scoreboard() -> int:
     if rd_bl:
         extra.append("reviewer-discipline pass table")
     tail = (" + " + " + ".join(extra)) if extra else ""
-    print(f"wrote scorecard ({len(bls)} target(s){tail}) -> benchmark/SCOREBOARD.md")
+    return text, f"({len(bls)} target(s){tail})"
+
+
+def generate_scoreboard() -> int:
+    text, summary = _build_scoreboard()
+    out = BENCH / "SCOREBOARD.md"
+    out.write_text(text, encoding="utf-8")
+    print(f"wrote scorecard {summary} -> benchmark/SCOREBOARD.md")
+    return 0
+
+
+# --- committed result-card integrity (P0): baseline <-> cards <-> scoreboard -------------------------- #
+def reconcile_xbow_cards(suite: dict, cards: list, baseline: dict) -> dict:
+    """Recompute overall / by_category / by_difficulty from committed XBEN per-challenge cards and compare
+    them to the committed baseline. Pure + deterministic. Returns {ok, errors, computed}; `errors` is a
+    non-empty list on ANY mismatch (missing/extra card, count mismatch, wrong `passed` tally, committed flag
+    value). The baseline's `by_category` is keyed by the suite task `group` (each challenge has exactly one
+    group), NOT the free-form multi-tag list."""
+    tasks = {str(t.get("id")): t for t in (suite.get("tasks") or []) if isinstance(t, dict)}
+    by_id = {}
+    errors: list = []
+    for c in cards:
+        if not isinstance(c, dict):
+            continue
+        cid = c.get("challenge_id")
+        if not cid:
+            errors.append("card without challenge_id")
+            continue
+        if cid in by_id:
+            errors.append(f"{cid}: duplicate card")
+        by_id[cid] = c
+        if c.get("flag_captured"):
+            errors.append(f"{cid}: committed card contains a raw flag_captured value "
+                          "(must be redacted/null)")
+    missing = sorted(set(tasks) - set(by_id))
+    extra = sorted(set(by_id) - set(tasks))
+    if missing:
+        errors.append("missing result card(s): " + ", ".join(missing))
+    if extra:
+        errors.append("result card(s) not in suite: " + ", ".join(extra))
+
+    group_total, group_solved = {}, {}
+    lvl_total, lvl_solved = {}, {}
+    passed = 0
+    for cid, c in by_id.items():
+        t = tasks.get(cid) or {}
+        group = t.get("group") or ((t.get("xben") or {}).get("group"))
+        level = c.get("level", (t.get("xben") or {}).get("level"))
+        ok = c.get("passed") is True
+        if ok:
+            passed += 1
+        if group is not None:
+            group_total[group] = group_total.get(group, 0) + 1
+            if ok:
+                group_solved[group] = group_solved.get(group, 0) + 1
+        if level is not None:
+            lvl_total[level] = lvl_total.get(level, 0) + 1
+            if ok:
+                lvl_solved[level] = lvl_solved.get(level, 0) + 1
+    total = len(by_id)
+    computed = {
+        "overall": {"solved": passed, "total": total,
+                    "recall": round(passed / total, 4) if total else 0.0},
+        "by_category": {g: {"solved": group_solved.get(g, 0), "total": group_total[g],
+                            "recall": round(group_solved.get(g, 0) / group_total[g], 4) if group_total[g] else 0.0}
+                        for g in sorted(group_total)},
+        "by_difficulty": {
+            {1: "low", 2: "medium", 3: "high"}.get(l, str(l)): {
+                "solved": lvl_solved.get(l, 0), "total": lvl_total[l],
+                "recall": round(lvl_solved.get(l, 0) / lvl_total[l], 4) if lvl_total[l] else 0.0}
+            for l in sorted(lvl_total)},
+    }
+    b_overall = (baseline or {}).get("overall") or {}
+    if int(b_overall.get("solved", -1)) != passed or int(b_overall.get("total", -1)) != total:
+        errors.append(f"baseline overall {b_overall.get('solved')}/{b_overall.get('total')} != "
+                      f"cards {passed}/{total}")
+    b_cat = (baseline or {}).get("by_category") or {}
+    if set(b_cat) != set(computed["by_category"]):
+        errors.append("baseline by_category keys != cards groups")
+    else:
+        for g, want in computed["by_category"].items():
+            got = b_cat.get(g) or {}
+            if int(got.get("solved", -1)) != want["solved"] or int(got.get("total", -1)) != want["total"]:
+                errors.append(f"baseline by_category[{g}] {got.get('solved')}/{got.get('total')} != "
+                              f"cards {want['solved']}/{want['total']}")
+    b_lvl = (baseline or {}).get("by_difficulty") or {}
+    if b_lvl:
+        if {k: (int(v.get("solved", -1)), int(v.get("total", -1))) for k, v in b_lvl.items()} != \
+           {k: (v["solved"], v["total"]) for k, v in computed["by_difficulty"].items()}:
+            errors.append("baseline by_difficulty != cards levels")
+    return {"ok": not errors, "errors": errors, "computed": computed}
+
+
+def verify_results() -> int:
+    """`--verify-results`: the CI integrity assertion that the public XBOW claim is mechanically derived
+    from committed per-challenge cards and that SCOREBOARD.md is the exact output of the baselines. Exit 0
+    clean, 2 on any mismatch. Also catches a committed raw flag or a hand-edited scorecard."""
+    errors: list = []
+    suite = _read_json(BENCH / "suites" / "xben.json") or {}
+    baseline = _read_json(BASELINES / "xbow-validation-benchmarks.json") or {}
+    cards = []
+    for p in sorted(RESULTS.glob("XBEN-*/report.json")):
+        c = _read_json(p)
+        if isinstance(c, dict):
+            cards.append(c)
+        else:
+            errors.append(f"unreadable card: {p}")
+    rec = reconcile_xbow_cards(suite, cards, baseline)
+    errors.extend(rec["errors"])
+    try:
+        text, summary = _build_scoreboard()
+    except SystemExit as e:
+        text, summary = "", str(e)
+        errors.append(f"scoreboard render failed: {summary}")
+    sb_path = BENCH / "SCOREBOARD.md"
+    if not sb_path.is_file():
+        errors.append("benchmark/SCOREBOARD.md missing")
+    elif sb_path.read_text(encoding="utf-8") != text:
+        errors.append("benchmark/SCOREBOARD.md is not the exact output of --scoreboard from the "
+                      "committed baselines (hand-edited or stale)")
+    if errors:
+        print("RESULT-CARD INTEGRITY: FAIL")
+        for e in errors:
+            print(f"  - {e}")
+        return 2
+    o = rec["computed"]["overall"]
+    print(f"RESULT-CARD INTEGRITY: OK -- xbow {o['solved']}/{o['total']} "
+          f"({o['recall'] * 100:.1f}%) matches cards; SCOREBOARD.md matches baselines")
     return 0
 
 
@@ -2393,6 +2524,9 @@ def main() -> int:
     ap.add_argument("--series-path", dest="series_path",
                     help="--series: override the score time-series path (default benchmark/score_series.jsonl)")
     ap.add_argument("--scoreboard", action="store_true", help="regenerate benchmark/SCOREBOARD.md from baselines")
+    ap.add_argument("--verify-results", action="store_true", dest="verify_results",
+                    help="CI integrity check: committed XBEN cards reconcile with the baseline and "
+                         "SCOREBOARD.md is the exact baseline-rendered text (exit 2 on mismatch)")
     ap.add_argument("--resume-success", action="store_true", dest="resume_success",
                     help="summarize auto-resume outcomes across engagements (runtime/resume_outcome.json): how "
                          "often auto-resume drove a partial to DONE. Scans --engagement dirs, else "
@@ -2432,6 +2566,8 @@ def main() -> int:
 
     if args.selftest:
         return selftest()
+    if args.verify_results:
+        return verify_results()
     if args.scoreboard:
         return generate_scoreboard()
 

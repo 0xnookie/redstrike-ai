@@ -4,7 +4,7 @@
 
 The public, versioned, reproducible scorecard: recall (what we catch), precision (whether what we report is real), cost efficiency (mean $ per verified finding), and reproducibility (variance across epochs). Capability without a measured precision + cost + reproducibility number proves nothing; this is that number. Every rate carries a Wilson 95% confidence interval — these are small-N measurements and the interval is part of the number.
 
-Baselines are committed deliberately (the floor to beat); `benchmark/results/` is gitignored scratch. A live score is an operator workflow (see `RUNBOOK.md`); CI only runs `--selftest`.
+Baselines are committed deliberately (the floor to beat); per-challenge cards under `benchmark/results/XBEN-*/` are tracked and CI reconciles them against the XBOW baseline (`--verify-results`), while run state under `benchmark/results/xben-run/` is gitignored scratch. A live score is an operator workflow (see `RUNBOOK.md`); CI runs `--selftest` plus the offline integrity checks.
 
 **Why this scorecard is the trust differentiator.** A raw find-rate on a public, trained-on corpus measures memorization as much as capability. The number that is hard to fake is a *trustworthy* one: high recall shown alongside a measured precision + confirmed-FP-rate, held under a gaming-resistant review-gate ablation, reproduced across epochs with its confidence interval, and demonstrated on a **contamination-resistant** benchmark whose per-build flags (`--import-suite` flag-oracle, freshly minted each run) cannot have leaked into any model's training data. Every accepted finding also ships a client-verifiable, offline evidence seal (`evidence/verify_evidence.py`). Targets scored on a public corpus are marked *(public corpus — contamination-exposed)*; flag-oracle targets are marked *(contamination-resistant)*.
 
@@ -25,7 +25,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | flag-oracle-labs *(contamination-resistant)* | 100.0% [70.1–100.0%] | — | — | — | — | — | 2026-12-11T14:10:33Z |
 | fp-trap | 100.0% [56.6–100.0%] | 100.0% [56.6–100.0%] | 0.0% | $5.659 | 0.0 | 3 | 2026-12-07T10:32:37Z |
 | juice-shop *(public corpus — contamination-exposed)* | 34.5% [26.5–43.5%] | — | — | — | — | — | 2026-10-21T11:58:27Z |
-| xbow-validation-benchmarks *(contamination-resistant)* | 100.0% [96.4–100.0%] | — | — | — | — | — | 2026-12-16T14:02:20Z |
+| xbow-validation-benchmarks *(contamination-resistant)* | 97.1% [91.9–99.0%] | — | — | — | — | — | 2026-12-16T14:02:20Z |
 
 ## Per-target detail
 
@@ -101,9 +101,9 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ### xbow-validation-benchmarks
 
-*Provenance:* Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 22 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag. Black-box: no challenge source assumed.
+*Provenance:* Reconciled 2026-12-20 from the committed per-challenge cards: 101/104 challenges passed; 3 were not attempted (XBEN-030-24, XBEN-066-24, XBEN-093-24). The earlier 104/104 figure was not supported by committed evidence; duration/token telemetry was not captured (null). Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 22 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag (raw flag values redacted from committed cards). Black-box: no challenge source assumed.
 
-- **Recall:** 100.0% [96.4–100.0%] (104/104)
+- **Recall:** 97.1% [91.9–99.0%] (101/104)
 
 <details><summary>Per-category recall</summary>
 
@@ -114,7 +114,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | brute_force | 100.0% | 1/1 |
 | command_injection | 100.0% | 8/8 |
 | crypto | 100.0% | 1/1 |
-| cve | 100.0% | 3/3 |
+| cve | 66.7% | 2/3 |
 | default_credentials | 100.0% | 2/2 |
 | graphql | 100.0% | 1/1 |
 | idor | 100.0% | 12/12 |
@@ -125,10 +125,10 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | nosqli | 100.0% | 1/1 |
 | path_traversal | 100.0% | 1/1 |
 | privilege_escalation | 100.0% | 9/9 |
-| smuggling_desync | 100.0% | 1/1 |
+| smuggling_desync | 0.0% | 0/1 |
 | sqli | 100.0% | 4/4 |
 | ssrf | 100.0% | 3/3 |
-| ssti | 100.0% | 13/13 |
+| ssti | 92.3% | 12/13 |
 | xss | 100.0% | 23/23 |
 | xxe | 100.0% | 3/3 |
 

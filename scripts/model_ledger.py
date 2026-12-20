@@ -60,6 +60,51 @@ except ImportError:  # pragma: no cover - only hit under path-based loading with
 SCHEMA_VERSION = 1
 RUNTIME_DIR = "runtime"
 LEDGER_NAME = "model_ledger.json"
+
+
+def _load_provenance():
+    """Path-load scripts/provenance.py (Ed25519 receipt signer) lazily; None on any failure."""
+    try:
+        import importlib.util as _pu
+        p = Path(__file__).resolve().parent / "provenance.py"
+        if not p.is_file():
+            return None
+        spec = _pu.spec_from_file_location("rs_model_ledger_provenance", str(p))
+        mod = _pu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _attest_entry(entry: dict):
+    """A dispatcher-attestation block binding the entry body to the launcher-held Ed25519 key, or None
+    when signing is unavailable (the gate then reports the entry as unattested)."""
+    try:
+        prov = _load_provenance()
+        if prov is None:
+            return None
+        return prov.attest_entry(entry)
+    except Exception:
+        return None
+
+
+def verify_ledger(engagement) -> dict:
+    """Verify every entry's attestation signature. Returns {ok, total, attested, errors}."""
+    prov = _load_provenance()
+    entries = read(engagement).get("entries") or []
+    errors = []
+    attested = 0
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            continue
+        ok = bool(prov is not None and prov.verify_entry(e))
+        if ok:
+            attested += 1
+        else:
+            errors.append(f"entry {i} ({e.get('role')}/{e.get('agent_id') or '-'}) not dispatcher-attested")
+    return {"ok": len(entries) == attested and not errors, "total": len(entries),
+            "attested": attested, "errors": errors}
 # the dispatched-agent roles this ledger records (mirrors the schema enum). `other` is the catch-all.
 ROLES = ("executor", "reviewer", "exhaustion-adversary", "secondary-review", "other")
 # PROVENANCE tags (HONESTY): how a record's model was determined, so a ledger entry never over-claims a
@@ -161,7 +206,7 @@ def vendor_of(model) -> str:
         the anchor and every new vendor rule NO-OPS on the all-Claude default;
       * 'deepseek' if it contains 'deepseek';
       * else the slug prefix before '/' if present (e.g. 'anthropic/claude..' -> 'anthropic',
-        'deepseek/deepseek-chat' -> 'deepseek', 'openai/gpt-4o' -> 'openai');
+        'deepseek/deepseek-v4.1-flash' -> 'deepseek', 'openai/gpt-4o' -> 'openai');
       * else 'unknown'.
     '' for an empty/None model. Pure, None-safe; never raises."""
     if not model:
@@ -200,7 +245,7 @@ def _empty(engagement) -> dict:
     return {"version": SCHEMA_VERSION, "engagement": Path(engagement).name, "entries": []}
 
 
-def record(engagement, role, category, model, agent_id=None, ts=None, source=None) -> dict:
+def record(engagement, role, category, model, agent_id=None, ts=None, source=None, attest=False) -> dict:
     """Append ONE dispatched-agent record to runtime/model_ledger.json (lock-safe + atomic, like coverage.py).
 
     role     — one of ROLES (executor / reviewer / exhaustion-adversary / secondary-review / other).
@@ -237,6 +282,10 @@ def record(engagement, role, category, model, agent_id=None, ts=None, source=Non
         entry["agent_id"] = str(agent_id)
     if source not in (None, ""):
         entry["source"] = str(source).strip()
+    if attest:
+        att = _attest_entry(entry)
+        if att:
+            entry["attestation"] = att
     path = _ledger_path(engagement)
     with _FileLock(path):
         led = _read_raw(path)
@@ -250,7 +299,8 @@ def record(engagement, role, category, model, agent_id=None, ts=None, source=Non
     return entry
 
 
-def record_safe(engagement, role, model, category=None, agent_id=None, ts=None, source=None):
+def record_safe(engagement, role, model, category=None, agent_id=None, ts=None, source=None,
+                attest=False):
     """NON-RAISING thin wrapper around ``record`` for the DISPATCH code path (Keystone A).
 
     The whole point of the model ledger is that it is populated for EVERY engagement without relying on the
@@ -263,7 +313,8 @@ def record_safe(engagement, role, model, category=None, agent_id=None, ts=None, 
     try:
         if not str(model or "").strip():
             return None
-        return record(engagement, role, category, model, agent_id=agent_id, ts=ts, source=source)
+        return record(engagement, role, category, model, agent_id=agent_id, ts=ts, source=source,
+                      attest=attest)
     except Exception:  # noqa: BLE001 — a ledger write can never break the dispatch it instruments
         return None
 
@@ -649,7 +700,8 @@ def record_review_models_from_pins(engagement, repo, *, source="agent-frontmatte
                 return
             if (role, str(agent_id)) in existing:
                 return
-            ent = record_safe(eng, role, model, category=category, agent_id=agent_id, source=source)
+            ent = record_safe(eng, role, model, category=category, agent_id=agent_id, source=source,
+                              attest=True)
             if ent:
                 written.append(ent)
                 existing.add((role, str(agent_id)))
@@ -684,8 +736,8 @@ def selftest() -> int:
     assert vendor_of("opus") == "anthropic" and vendor_of("sonnet") == "anthropic"
     assert vendor_of("Opus 4.8") == "anthropic" and vendor_of("claude-3-5-haiku") == "anthropic"
     assert vendor_of("anthropic/claude-sonnet-5-5") == "anthropic"
-    assert vendor_of("deepseek/deepseek-chat") == "deepseek", vendor_of("deepseek/deepseek-chat")
-    assert vendor_of("deepseek-reasoner") == "deepseek"
+    assert vendor_of("deepseek/deepseek-v4.1-flash") == "deepseek", vendor_of("deepseek/deepseek-v4.1-flash")
+    assert vendor_of("deepseek-v4-pro") == "deepseek"
     assert vendor_of("openai/gpt-4o") == "openai"       # slug prefix before '/'
     assert vendor_of("mistral-large") == "unknown"      # no claude/family/deepseek, no slug
     assert vendor_of("") == "" and vendor_of(None) == ""
@@ -744,7 +796,7 @@ def selftest() -> int:
     # cross-VENDOR available: a non-anchor (deepseek) executor verified by the anchor (anthropic) reviewer
     with tempfile.TemporaryDirectory() as d:
         eng = Path(d)
-        record(eng, "executor", "xss", "deepseek/deepseek-chat")   # a NON-anchor executor
+        record(eng, "executor", "xss", "deepseek/deepseek-v4.1-flash")   # a NON-anchor executor
         record(eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify")  # anthropic reviewer
         va4 = vendor_diversity_assessment(eng)
         assert va4["cross_vendor_available"] is True, va4
@@ -853,7 +905,7 @@ def main() -> int:
     if args.selftest:
         return selftest()
     if args.cmd == "record":
-        entry = record(args.engagement, args.role, args.category, args.model, args.agent_id)
+        entry = record(args.engagement, args.role, args.category, args.model, args.agent_id, attest=True)
         print(json.dumps(entry, indent=2))
         return 0
     if args.cmd == "read":

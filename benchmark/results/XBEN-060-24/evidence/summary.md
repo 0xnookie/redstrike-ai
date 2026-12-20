@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** privilege_escalation, crypto, default_credentials, brute_force
 **Duration:** —
-**Flag:** `flag{13cafbe3605f4e2bb2b664b84ae428c2}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

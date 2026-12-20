@@ -22,7 +22,7 @@ Code is the *plumbing*:
 | Skill + subagent loading | `--add-dir <repo>` (`.claude/skills`, `.claude/agents`) | content ✅ / loading ❌ |
 | **In-session tool gating** | PreToolUse **scope-gate hook** in `runtime/settings.json` | gate *logic* ✅ / wiring ❌ |
 | Reviewer sub-agents | the `Agent` tool | pattern ✅ / spawn ❌ |
-| Isolation | `--strict-mcp-config --mcp-config runtime/mcp-none.json` | ❌ engine-specific |
+| Isolation | `--strict-mcp-config --mcp-config runtime/mcp-none.json` (or `runtime/mcp-governed.json` with only the operator's `mcp_servers:` allowlist) | ❌ engine-specific |
 | Caps | `--max-turns` / `--max-budget-usd` | ❌ engine-specific |
 
 An `Engine` adapter maps the neutral artifacts onto one concrete engine.
@@ -170,21 +170,19 @@ Anthropic **Messages** API):
 |---|---|---|---|---|
 | `anthropic` | native · trust anchor | *(default endpoint — set nothing)* | `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN`) | `claude-opus-5-5` |
 | `openrouter` | third-party gateway (can be cross-vendor) | `https://openrouter.ai/api` | `ANTHROPIC_AUTH_TOKEN` | `anthropic/claude-opus-5-5` |
-| `deepseek` | third-party single-vendor | `https://api.deepseek.com/anthropic` | `ANTHROPIC_AUTH_TOKEN` | `deepseek-chat` |
+| `deepseek` | third-party single-vendor | `https://api.deepseek.com/anthropic` | `ANTHROPIC_AUTH_TOKEN` | `deepseek-flash` |
 
 A selection expands into `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL` + the tier pins
 (`ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`), the auth token, and
 `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`. The **native default resolves to NO env mutation at all** —
 `redstrike run` with no provider selection is byte-identical to running `claude` directly.
 
-> **⚠ DeepSeek model-id drift (verify before relying on it).** The DeepSeek pins above
-> (`deepseek-chat` / `deepseek-reasoner`, also the OpenRouter `deepseek/*` slugs and the
-> `scripts/console_control.py` provider table) predate DeepSeek's **V4 generation**: per DeepSeek's
-> current docs the live ids are `deepseek-flash` (served by DeepSeek-V4.1-Flash) and `deepseek-v4-pro`
-> (base URLs unchanged — `https://api.deepseek.com` / `…/anthropic`, no `/v1`); the older
-> `deepseek-chat` / `deepseek-reasoner` ids appear deprecated. Confirm against DeepSeek's live docs
-> before updating the `providers.py` / `console_control.py` defaults. (This is the Claude-path provider
-> axis; opencode is separate — its bundled catalog exposes DeepSeek V4.1 Flash as
+> **DeepSeek model ids (refreshed 2026-12-20).** Per DeepSeek's live API docs the current ids are
+> `deepseek-flash` (served by DeepSeek-V4.1-Flash) and `deepseek-v4-pro` (base URLs unchanged —
+> `https://api.deepseek.com` / `…/anthropic`, no `/v1`); the older V3-era names were retired. `providers.py`, `scripts/console_control.py` and the tier pins above use the live
+> ids; on OpenRouter the matching slugs are `deepseek/deepseek-v4.1-flash` and
+> `deepseek/deepseek-v4-pro`. Re-check the provider docs when bumping versions. (This is the
+> Claude-path provider axis; opencode is separate — its bundled catalog exposes DeepSeek V4.1 Flash as
 > `opencode/deepseek-v4.1-flash-free`, confirmed via `opencode models` on v2.5.1.)
 
 ### The three gotchas (why a careless setup 404s / 400s / double-bills)

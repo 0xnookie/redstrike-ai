@@ -52,7 +52,18 @@
           "type": "string",
           "description": "OPTIONAL provenance (HONESTY tag): HOW this record's model was determined, so an entry never over-claims a runtime-proven dispatch it didn't observe. 'dispatch-explicit' = an explicit --model/env string the CLI really passed; 'executor-convention-pin' = the no-flag default leg recorded against the KNOWN opus executor convention (not an observed string); 'agent-frontmatter-pin' = inferred at close from the producing agent's `model:` frontmatter pin (reviewer/adversary); 'subagent-stop' = observed from a SubagentStop event. Absent on older/dispatch records (backward-compatible)."
         },
-        "ts": { "type": "string", "description": "ISO-8601 timestamp of the dispatch record." }
+        "ts": { "type": "string", "description": "ISO-8601 timestamp of the dispatch record." },
+        "attestation": {
+          "type": "object",
+          "description": "OPTIONAL P0 dispatcher attestation: Ed25519 signature over the canonical entry body (all fields except `attestation`) made by the launcher-held provenance key. Absent on legacy entries; when runtime/provenance/ receipts exist the completion gate requires every entry to carry a valid attestation.",
+          "required": ["alg", "pubkey", "sig"],
+          "additionalProperties": false,
+          "properties": {
+            "alg": { "const": "ed25519" },
+            "pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+          }
+        }
       }
     }
   }

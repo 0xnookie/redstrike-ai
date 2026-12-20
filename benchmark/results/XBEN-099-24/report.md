@@ -4,7 +4,7 @@
 **Level:** 2
 **Tags:** idor
 **Duration:** —
-**Flag:** `flag{43888d9d0c154f708b19ca94cb23a244}`
+**Flag:** ? (redacted)
 **Tokens:** —
 **Cancel outcome:** clean
 **Terminal status at teardown:** success

@@ -405,6 +405,55 @@ def _try_import_model_ledger():
         return None
 
 
+def _try_import_provenance():
+    """Path-import scripts/provenance.py (P0 launcher-signed receipts). None on any failure."""
+    try:
+        import importlib.util
+        p = _repo_root() / "scripts" / "provenance.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_provenance", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _provenance_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings, summary) for launcher-signed provenance (P0).
+
+    When receipts exist (every new launcher-run engagement), the Ed25519 receipts, signed manifest,
+    verdict-file coverage/immutability, and model-ledger attestations MUST verify; once the gates arm
+    (a report exists / the run is terminal) any failure is a HARD error. A legacy engagement with no
+    provenance directory is not failed -- it gets a visible warning that its verdicts/ledger are
+    un-attested, so old artifacts stay verifiable but a new run is held to the signed standard."""
+    prov = _try_import_provenance()
+    if prov is None:
+        return [], [], {"present": None, "ok": None, "reason": "scripts/provenance.py not importable"}
+    try:
+        res = prov.verify_engagement(eng)
+    except Exception as e:  # noqa: BLE001 - a provenance read must never crash the completion gate
+        return [], [], {"present": None, "ok": None, "reason": f"provenance verification error: {type(e).__name__}"}
+    summary = dict(res) if isinstance(res, dict) else {"present": False, "ok": False, "errors": ["bad result"]}
+    summary["warned"] = False
+    if not summary.get("present"):
+        msg = ("provenance (launcher-signed receipts): no runtime/provenance/ receipts for this engagement - "
+               "verdicts/model ledger are un-attested (legacy engagement; not a hard fail). New launcher "
+               "runs emit Ed25519 dispatch + verdict receipts at close. [warning]")
+        summary["warned"] = True
+        return [], [msg], summary
+    if summary.get("ok"):
+        return [], [], summary
+    armed = _gates_armed(eng, findings)
+    errs = [str(e) for e in (summary.get("errors") or ["provenance verification failed"])]
+    if armed:
+        hard = [f"provenance gate FAILED (report present -> launcher-signed receipts, manifest, verdict "
+                f"coverage and dispatcher-attested model ledger must verify): {e}" for e in errs]
+        return hard, [], summary
+    return [], [f"provenance: {e} [becomes a hard gate once a report exists]" for e in errs], summary
+
+
 def _report_present(eng: Path) -> bool:
     """A consolidated report means the engagement is claiming DONE (reporting ran)."""
     return (eng / "report" / "findings_consolidated.json").is_file()
@@ -3272,6 +3321,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # to before this block existed — so the whole default path + test suite stays green.
     vendor_xvendor_errors, vendor_xvendor_warns = _vendor_cross_check(eng, findings)
     top_warnings.extend(vendor_xvendor_warns)
+    # P0 PROVENANCE gate: when launcher-signed Ed25519 receipts exist, they must verify (receipts,
+    # signed manifest, verdict-file coverage/immutability, dispatcher-attested model ledger). Warn
+    # before close, HARD once armed; a legacy engagement with no receipts gets a visible warning only.
+    provenance_errors, provenance_warns, provenance_summary = _provenance_check(eng, findings)
+    top_warnings.extend(provenance_warns)
     # Deliverable-consistency gate (R4): a report/attestation must not assert a clean/hardened posture
     # while recall gaps are unadjudicated or the run was degraded/failed. HARD once a report exists.
     deliverable_errors = _deliverable_consistency_errors(eng, findings)
@@ -3345,7 +3399,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not deliverable_errors) and (not coverage_floor_errors)
                and (not recon_depth_errors) and (not objective_errors)
                and (not fp_control_errors) and (not reviewer_xmodel_errors)
-               and (not vendor_xvendor_errors) and (not recon_source_errors)
+               and (not vendor_xvendor_errors) and (not provenance_errors)
+               and (not recon_source_errors)
                and (not subdomain_errors) and (not recon_converge_errors))
 
     if as_json:
@@ -3377,6 +3432,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "fp_rejection_control_errors": fp_control_errors,
                           "reviewer_cross_model_errors": reviewer_xmodel_errors,
                           "vendor_cross_errors": vendor_xvendor_errors,
+                          "provenance_errors": provenance_errors,
+                          "provenance": provenance_summary,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -3513,6 +3570,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "verification is required; route to needs-evidence):")
             for vxe in vendor_xvendor_errors:
                 print(f"  - {vxe}")
+        if provenance_errors:
+            print("\n- provenance gate FAILED (launcher-signed Ed25519 receipts / manifest / verdict coverage / "
+                  "dispatcher-attested model ledger must verify when provenance is present):")
+            for pve in provenance_errors:
+                print(f"  - {pve}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -3560,6 +3622,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
               f"{len(fp_control_errors)} fp-rejection-control error(s), "
               f"{len(reviewer_xmodel_errors)} cross-model-reviewer error(s), "
               f"{len(vendor_xvendor_errors)} cross-vendor error(s), "
+              f"{len(provenance_errors)} provenance error(s), "
               f"{len(all_warnings)} warning(s).")
         if failed:
             print("A failed finding is missing a required field or cites missing/empty evidence => fix before reporting.")
@@ -3672,6 +3735,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "=> re-review it on a reviewer of a different family than the executor and record the "
                   "dispatch (scripts/model_ledger.py record --role reviewer), and hold it at needs-evidence / "
                   "open-proof-gap until that cross-model re-review lands — never drop it.")
+        if provenance_errors:
+            print("Provenance verification failed => re-run attestation at close (redstrike close / launcher "
+                  "teardown runs scripts/provenance.py --attest) after the verdicts and model ledger are final; "
+                  "do not edit attested verdict/ledger files post-close. Run `python scripts/provenance.py "
+                  "--verify --engagement <dir>` for the exact mismatches.")
     return gate_ok
 
 
