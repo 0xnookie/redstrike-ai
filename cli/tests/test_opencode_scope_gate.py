@@ -71,6 +71,13 @@ class TestOpencodeScopeGateBridge(unittest.TestCase):
         d = _run({"action": "frobnicate", "resources": ["x"]}, self.scope_path)
         self.assertEqual(d["decision"], "defer")
 
+    def test_mcp_tool_use_denies(self):
+        # Deny-all MCP: any MCP-prefixed action is hard-denied (belt to the config-level policy).
+        for action in ("mcp.use", "mcp", "mcp_github_search"):
+            d = _run({"action": action, "resources": ["whatever"]}, self.scope_path)
+            self.assertEqual(d["decision"], "deny", action)
+            self.assertIn("MCP", d["message"])
+
     def test_missing_scope_fails_closed(self):
         d = _run({"action": "webfetch", "resources": ["https://example.com"]},
                  self.eng / "runtime" / "does-not-exist.json")

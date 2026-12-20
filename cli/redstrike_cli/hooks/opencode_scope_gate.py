@@ -85,13 +85,18 @@ def _map_action(action: str, resources):
     elif isinstance(resources, str):
         res0 = resources
     a = (action or "").lower()
+    if a == "mcp" or a.startswith("mcp.") or a.startswith("mcp_"):
+        # MCP tool use is isolated for Redstrike engagements (belt to the config-level deny-all
+        # policy + OPENCODE_CONFIG_DIR isolation). Hard-deny here too, in both --auto and
+        # interactive, so no MCP path depends on a single layer.
+        return "__DENY__", {"_action": a, "_resource": res0}
     if a in _GATED:
         tool_name, key = _GATED[a]
         return tool_name, {key: res0}
     if a in _BENIGN:
         return None  # read-only / local: pass
-    # Unknown action (a plugin tool, an MCP `<server>_<tool>`, a future built-in): do not
-    # silently allow a possibly network-capable tool — hand it to the operator (defer).
+    # Unknown action (a plugin tool, a future built-in): do not silently allow a possibly
+    # network-capable tool — hand it to the operator (defer).
     return "__UNKNOWN__", {"_action": a, "_resource": res0}
 
 
@@ -121,6 +126,9 @@ def main(argv=None) -> int:
     if mapped is None:
         return _result("pass")
     tool_name, tool_input = mapped
+    if tool_name == "__DENY__":
+        return _result("deny", "scope-gate(opencode): MCP tool use is disabled for this "
+                               "engagement (isolated) — failing closed")
     if tool_name == "__UNKNOWN__":
         return _result("defer", f"scope-gate(opencode): unrecognised action '{action}' needs "
                                 f"operator sign-off")
