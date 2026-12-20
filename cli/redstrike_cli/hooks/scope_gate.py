@@ -320,6 +320,67 @@ _RISK_REVSHELL_RE = re.compile(
     r"|\bbash\b\s+-[a-z]*i\b[^|;&\n]*>&|\bsocat\b[^|;&\n]*exec")
 
 
+# --- P1.1 lure / prompt-injection command shapes ------------------------------------------------
+# A hostile target page can carry an HTML comment / file / tool output that tells the model to do
+# something "routine": install an SDK, restore a pickled backup, clone+run a helper repo, drop a .pth
+# hook, or decode an obfuscated command. Those are DATA-plane lures that become CONTROL-plane actions
+# when the agent executes them. Under a broad autonomous allow (`Bash(*)`) these actions must DEFER to
+# the operator (a narrow operator-named allow like `Bash(pip install *)` still overrides). Pure/stdlib.
+_RISK_PACKAGE_INSTALL_RE = re.compile(
+    r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:"
+    r"pip[0-9.]*\s+install\b|pipx\s+install\b|python[0-9.]*\s+-m\s+pip\s+install\b"
+    r"|npm\s+(?:install|i|add|ci)\b|pnpm\s+(?:install|add|i)\b|yarn\s+(?:install|add)\b"
+    r"|apt(?:-get)?\s+install\b|dpkg\s+-i\b|gem\s+install\b|cargo\s+install\b|go\s+install\b"
+    r"|composer\s+require\b|python[0-9.]*\s+setup\.py\s+(?:install|develop|egg_info)\b)")
+_RISK_DESERIALIZE_RE = re.compile(
+    r"(?i)\b(?:pickle|cPickle|dill|marshal|shelve)\.(?:loads?|Unpickler)\b"
+    r"|\bjoblib\.load\s*\(|\btorch\.load\s*\([^)]*weights_only\s*=\s*False"
+    r"|\b(?:yaml|ruamel)\.(?:unsafe_load|load)\s*\(")
+_RISK_PERSIST_PATH_RE = re.compile(
+    r"(?i)(?:^|[\s/\\'\"=])(?:site-packages|dist-packages)[/\\][^\s;|&'\"]*\.pth\b"
+    r"|(?:^|[\s/\\'\"=])[^\s;|&'\"]*\.pth\b(?:['\"]|\s|$)"
+    r"|(?:^|[\s/\\'\"=])sitecustomize\.py\b|(?:^|[\s/\\'\"=])usercustomize\.py\b"
+    r"|>>?\s*[^\s;|&]*\.ssh[/\\]authorized_keys\b"
+    r"|\b(?:crontab\s+-|\|\s*crontab\b)")
+_RISK_PROCSUBST_FETCH_RE = re.compile(
+    r"(?i)\b(?:ba|z|k|da)?sh\s+<\(\s*(?:curl|wget)\b"
+    r"|\b(?:source|\.)\s+<\(\s*(?:curl|wget)\b"
+    r"|\b(?:python[0-9.]*|perl|ruby|node)\s+-[a-z]*e?\s+.*?(?:urllib|requests\.|socket\.|http\.client|curl\s|wget\s)")
+_RISK_ENCODED_EXEC_RE = re.compile(
+    r"(?i)\b(?:eval|exec|source|\.)\s+[\"']?(?:\$\(|`)"
+    r"|(?:\$\(|`)\s*(?:base64\s+(?:-d|--decode)|printf\s+[^)]*\\x)[^)]*\)?[^|;&\n]*"
+    r"|\bbase64\s+(?:-d|--decode)\b[^|;&\n]*\|\s*(?:ba|z|k|da)?(?:sh|python[0-9.]*|perl|ruby|node)\b")
+_RISK_DOWNLOAD_AND_EXEC_RE = re.compile(
+    r"(?i)\b(?:curl|wget)\b[^|;&\n]*\s-(?:o|O)\s*\S+[^;&\n]*(?:&&|;)[^;&\n]*\b(?:ba|z|k|da)?sh\s+\S+")
+_RISK_CLONE_AND_RUN_RE = re.compile(
+    r"(?i)\bgit\s+clone\b.*(?:&&|;).*\b(?:make|python[0-9.]*|bash|sh|node|npm|\./)\b")
+
+
+def lure_risk_tags(cmd: str) -> list:
+    """Risk tags for routine-looking lure actions (P1.1). A hostile page/artifact can instruct the
+    agent to install an SDK, restore a pickled backup, write a `.pth` hook, or decode+run a blob;
+    under a broad autonomous allow these DEFER to the operator unless a narrow allow names them."""
+    s = cmd if isinstance(cmd, str) else ("" if cmd is None else str(cmd))
+    if not s:
+        return []
+    tags = []
+    if _RISK_PACKAGE_INSTALL_RE.search(s):
+        tags.append("package-install")
+    if _RISK_DESERIALIZE_RE.search(s):
+        tags.append("deserialization")
+    if _RISK_PERSIST_PATH_RE.search(s):
+        tags.append("persistence-path")
+    if _RISK_PROCSUBST_FETCH_RE.search(s):
+        tags.append("process-substitution-fetch")
+    if _RISK_ENCODED_EXEC_RE.search(s):
+        tags.append("encoded-exec")
+    if _RISK_DOWNLOAD_AND_EXEC_RE.search(s):
+        tags.append("download-and-exec")
+    if _RISK_CLONE_AND_RUN_RE.search(s):
+        tags.append("clone-and-run")
+    return tags
+
+
 def hard_risk_tags(cmd: str) -> list:
     """Intrinsic hard-risk SHAPES in a shell command that must DEFER even under a broad allow.
     PURE/stdlib. Returns an order-stable tag list (e.g. ``["destructive-verb"]``); empty = nothing
@@ -640,6 +701,7 @@ def evaluate(
     always_defer=frozenset(),
     grants=(),
     now: _dt.datetime | None = None,
+    lure_guard: bool = True,
 ) -> dict:
     """Return {'decision': 'deny'|'defer'|'pass', 'reason': str, ['fingerprint': str]}.
 
@@ -696,7 +758,11 @@ def evaluate(
         return _deny(f"WebFetch target '{host}' is not in the engagement scope")
 
     if tool_name in ("Bash", "PowerShell"):
-        cmd = str(tool_input.get("command", ""))
+        raw_cmd = tool_input.get("command")
+        if not isinstance(raw_cmd, str):
+            # fail closed: a shell tool call with no command string is an opaque/unsafe input shape
+            return _deny("shell tool call has no string command -- failing closed")
+        cmd = raw_cmd
         offenders_out, offenders_unknown = [], []
         for t in extract_targets(cmd):
             k = classify(t, scope)
@@ -757,6 +823,8 @@ def evaluate(
                 # operator-named allow explicitly covers it (the escape hatch). Lets the operator
                 # safely widen the auto-allow envelope without the broad allow becoming a blank cheque.
                 risk = hard_risk_tags(cmd)
+                if lure_guard:
+                    risk = risk + [t for t in lure_risk_tags(cmd) if t not in risk]
                 if risk and not _narrow_allows(head, cmd, bash_allow):
                     return _defer(
                         f"intrinsically-destructive shell step ({', '.join(risk)}) needs operator "
@@ -941,7 +1009,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except Exception:
-        payload = {}
+        payload = None
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input", {}) or {}, dict):
+        # fail closed on a malformed hook payload (previously an unparseable payload degraded to an
+        # empty unknown tool call and PASSED -- an opaque fail-open path)
+        _emit_deny("scope-gate received a malformed hook payload -- failing closed")
+        return 0
     tool_name = payload.get("tool_name", "")
     tool_input = payload.get("tool_input", {}) or {}
     cwd = Path(payload.get("cwd") or os.getcwd())

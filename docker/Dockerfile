@@ -21,11 +21,16 @@ LABEL org.opencontainers.image.title="Redstrike AI" \
       org.opencontainers.image.description="Redstrike AI offensive-security framework — console + control plane + full toolchain (authorized testing only)" \
       org.opencontainers.image.source="https://github.com/0xnookie/redstrike-ai"
 
+ARG REDSTRIKE_UID=1000
+ARG REDSTRIKE_GID=1000
+
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
+    HOME=/home/redstrike \
     REDSTRIKE_REPO=/opt/redstrike \
-    GOPATH=/root/go \
-    PATH=/usr/local/bin:/root/.local/bin:/root/go/bin:/root/.cargo/bin:/root/.pdtm/go/bin:/root/redstrike-tools/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    GOPATH=/home/redstrike/go \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH=/usr/local/bin:/home/redstrike/.local/bin:/home/redstrike/go/bin:/home/redstrike/.cargo/bin:/home/redstrike/.pdtm/go/bin:/home/redstrike/redstrike-tools/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 # 1) Base prerequisites: package managers (for the tool installers) + the Bash-sandbox deps the
 #    network boundary uses (bubblewrap + socat) + the libpcap RUNTIME lib. The heavy build
@@ -37,6 +42,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libpcap0.8 \
       bubblewrap socat dnsutils \
     && rm -rf /var/lib/apt/lists/*
+
+# 1b) Non-root runtime user (P1.1). The whole image runs as this user; a per-engagement container
+#     additionally gets its own tmpfs /tmp + ephemeral home (scripts/engage_container.py).
+RUN groupadd -g ${REDSTRIKE_GID} redstrike \
+    && useradd -m -u ${REDSTRIKE_UID} -g redstrike -s /bin/bash redstrike
 
 # 2) Node.js 20 (covers claude-code / codex / gemini-cli; Node 20+ required by gemini).
 RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
@@ -66,8 +76,8 @@ RUN set -eu; \
     apt-get purge -y golang-go rustc cargo ruby-dev build-essential pkg-config libpcap-dev; \
     apt-get autoremove -y; \
     apt-get clean; \
-    rm -rf /var/lib/apt/lists/* /root/go/pkg /root/.cargo/registry /root/.cargo/git \
-           /root/.cache/go-build /tmp/* /var/tmp/*
+    rm -rf /var/lib/apt/lists/* /home/redstrike/go/pkg /home/redstrike/.cargo/registry /home/redstrike/.cargo/git \
+           /home/redstrike/.cache/go-build /tmp/* /var/tmp/*
 
 # 4) Provider CLIs — AFTER the toolchain, so refreshing the engine doesn't rebuild the big layer.
 #    - Claude Code  -> the ONE live engine today; always installed.
@@ -118,7 +128,13 @@ RUN npm --prefix console ci && npm --prefix console run build \
     && npm cache clean --force
 
 # 8) Entrypoint: start the control plane (or exec a passed command, e.g. `claude login`).
-RUN install -m 0755 docker/entrypoint.sh /usr/local/bin/redstrike-entrypoint
+RUN install -m 0755 docker/entrypoint.sh /usr/local/bin/redstrike-entrypoint \
+    && mkdir -p /opt/redstrike/engagements \
+    && chown -R redstrike:redstrike /opt/redstrike /home/redstrike
+
+# Non-root by default (P1.1): the image now runs as uid/gid 1000 (`redstrike`). Auth volumes in
+# docker-compose.yml are mounted under /home/redstrike (NOT /root).
+USER redstrike
 
 EXPOSE 8788
 ENTRYPOINT ["/usr/local/bin/redstrike-entrypoint"]

@@ -56,33 +56,53 @@ def require_source(scope) -> str:
 class ContainmentDecision:
     action: str          # "proceed" | "refuse" | "override"
     message: str = ""
+    source: str = ""     # which requirement forced this decision (for the audit override record)
 
 
 def evaluate(scope, *, autonomous: bool, sandbox_ok: bool, sandbox_detail: str,
-             allow_no_sandbox: bool) -> ContainmentDecision:
-    """The fail-closed containment decision. It engages ONLY for an autonomous run that requires
-    confinement on a host where it is not live:
+             allow_no_sandbox: bool, native_windows: bool = False,
+             dry_run: bool = False) -> ContainmentDecision:
+    """The fail-closed containment decision.
 
-      * interactive, OR requirement off, OR confinement live  -> ``proceed`` (warn-only, unchanged)
-      * requirement on + autonomous + confinement NOT live:
-          - ``allow_no_sandbox`` False -> ``refuse`` (caller exits non-zero; message names what's missing)
-          - ``allow_no_sandbox`` True  -> ``override`` (caller records the override, then proceeds)
+    Explicit requirement path (unchanged): an autonomous run that requires confinement
+    (``scope.rules.require_confinement`` / ``REDSTRIKE_REQUIRE_SANDBOX=1``) on a host where OS network
+    confinement is NOT live is REFUSED unless the operator passes ``--allow-no-sandbox`` (which records a
+    timestamped override and proceeds).
 
-    Pure apart from ``require_confinement``'s env read. It never returns ``override`` without the operator
-    having passed ``--allow-no-sandbox`` — so the gate can only ADD safety, never auto-approve."""
+    P1.1 native-Windows default: native Windows has NO OS sandbox at all. A REAL autonomous launch
+    (not ``--dry-run``) on native Windows therefore fails closed by default even without the opt-in
+    require flag -- run in WSL2/Linux or the hardened Docker image, or pass ``--allow-no-sandbox`` to
+    record an audited override. Dry-run and interactive stay unchanged.
+
+    Pure apart from ``require_confinement``'s env read. Never returns ``override`` without the operator
+    having passed ``--allow-no-sandbox`` -- the gate only ADDS safety, never auto-approves."""
     if not autonomous:
         return ContainmentDecision("proceed")           # interactive stays warn-only
-    if not require_confinement(scope):
-        return ContainmentDecision("proceed")           # default (no require flag) — unchanged
-    if sandbox_ok:
-        return ContainmentDecision("proceed")           # confinement live — nothing to enforce
-    if allow_no_sandbox:
-        return ContainmentDecision("override")          # explicit operator override -> record + proceed
-    return ContainmentDecision(
-        "refuse",
-        "OS network confinement is REQUIRED for this engagement (require_confinement) but is NOT live "
-        f"on this host: {sandbox_detail}",
-    )
+    if require_confinement(scope):
+        src = require_source(scope)
+        if sandbox_ok:
+            return ContainmentDecision("proceed")       # confinement live -- nothing to enforce
+        if allow_no_sandbox:
+            return ContainmentDecision("override", source=src)
+        return ContainmentDecision(
+            "refuse",
+            "OS network confinement is REQUIRED for this engagement (require_confinement) but is NOT live "
+            f"on this host: {sandbox_detail}",
+            source=src,
+        )
+    # P1.1: native Windows has no OS sandbox. Fail closed on a real (non-dry-run) autonomous launch.
+    if native_windows and not sandbox_ok and not dry_run:
+        src = "native-windows:no-os-sandbox"
+        if allow_no_sandbox:
+            return ContainmentDecision("override", source=src)
+        return ContainmentDecision(
+            "refuse",
+            "native Windows has NO OS sandbox (no network confinement boundary); autonomous runs execute "
+            "unconfined here unless you run in WSL2/Linux or the hardened Docker container, or pass "
+            f"--allow-no-sandbox to record an audited override. Detail: {sandbox_detail}",
+            source=src,
+        )
+    return ContainmentDecision("proceed")               # default on sandboxed hosts -- unchanged
 
 
 def record_override(runtime_dir, *, operator: str = "", sandbox_detail: str = "",

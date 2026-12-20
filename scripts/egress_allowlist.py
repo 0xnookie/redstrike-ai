@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""egress_allowlist.py -- P1.1 derive a host-firewall egress allowlist from an engagement scope.
+
+Docker's default bridge network is not an egress allowlist by itself. This helper turns an
+engagement's scope (concrete in_scope domains/urls + cidrs) plus the engine provider hosts into a
+deterministic list of IPs/CIDRs and (optionally) an nftables set definition. Pair it with
+docs/SECURE-DEPLOYMENT.md: apply it to the Docker host's forward/output chain for the engagement
+container's bridge/network so only in-scope targets and provider endpoints are reachable.
+
+Stdlib only. CLI:
+  python scripts/egress_allowlist.py --scope engagements/acme-2026-10/scope.yaml \\
+      --provider-host api.anthropic.com --provider-host claude.ai --format list
+  python scripts/egress_allowlist.py --scope ... --format nft --output egress.nft
+"""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import pathlib
+import socket
+import sys
+from urllib.parse import urlsplit
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _load_scope(path) -> dict:
+    """Load a scope YAML/JSON file using the CLI's bundled yamlio when available, else JSON."""
+    p = pathlib.Path(path)
+    text = p.read_text(encoding="utf-8")
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    try:
+        sys.path.insert(0, str(REPO / "cli"))
+        from redstrike_cli import yamlio  # type: ignore
+        data = yamlio.load(p)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _hosts_from_scope(scope: dict) -> list[str]:
+    ins = scope.get("in_scope") or {}
+    hosts: list[str] = []
+    for d in ins.get("domains") or []:
+        s = str(d).strip().lower()
+        if s and "*" not in s:
+            hosts.append(s)
+    for u in ins.get("urls") or []:
+        try:
+            h = (urlsplit(str(u)).hostname or "").strip().lower()
+        except Exception:
+            h = ""
+        if h and "*" not in h:
+            hosts.append(h)
+    return hosts
+
+
+def _resolve_host(host: str, resolver=None) -> list[str]:
+    try:
+        ipaddress.ip_address(host)
+        return [host]
+    except ValueError:
+        pass
+    if resolver is not None:
+        raw = resolver(host, None)
+        if isinstance(raw, str):
+            raw = [raw]
+        return sorted({str(x) for x in (raw or [])})
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        return sorted({str(i[4][0]) for i in infos if i and len(i) > 4 and i[4]})
+    except Exception:
+        return []
+
+
+def allowed_entries(scope: dict, provider_hosts=(), *, resolver=None) -> dict:
+    """Return {allowed: sorted list of CIDR/IP strings, unresolved: [hosts], skipped_wildcards: [..]}.
+    In-scope CIDRs are included; each concrete in-scope domain/URL host and provider host is resolved
+    and its IPs added /32 (/128); anything inside an out_of_scope CIDR is removed."""
+    ins = scope.get("in_scope") or {}
+    out = scope.get("out_of_scope") or {}
+    out_nets = []
+    for pat in out.get("cidrs") or []:
+        try:
+            out_nets.append(ipaddress.ip_network(str(pat), strict=False))
+        except ValueError:
+            pass
+    entries: set[str] = set()
+    for pat in ins.get("cidrs") or []:
+        try:
+            entries.add(str(ipaddress.ip_network(str(pat), strict=False)))
+        except ValueError:
+            continue
+    for d in ins.get("domains") or []:
+        if "*" in str(d):
+            pass
+    skipped = [str(d) for d in (ins.get("domains") or []) if "*" in str(d)]
+    hosts = _hosts_from_scope(scope) + [str(h).strip().lower() for h in provider_hosts if str(h).strip()]
+    seen, unresolved = set(), []
+    for h in hosts:
+        if h in seen:
+            continue
+        seen.add(h)
+        ips = _resolve_host(h, resolver=resolver)
+        if not ips:
+            unresolved.append(h)
+            continue
+        for ip_s in ips:
+            try:
+                ip = ipaddress.ip_address(ip_s)
+            except ValueError:
+                continue
+            if any(ip in n for n in out_nets):
+                continue
+            entries.add(f"{ip}/{ip.max_prefixlen}")
+    return {"allowed": sorted(entries, key=lambda s: (ipaddress.ip_network(s, strict=False).version,
+                                                      str(ipaddress.ip_network(s, strict=False)))),
+            "unresolved": unresolved, "skipped_wildcards": sorted(set(skipped))}
+
+
+def render_list(res: dict) -> str:
+    return "\n".join(res["allowed"]) + ("\n" if res["allowed"] else "")
+
+
+def render_nft(res: dict, set_name: str = "RS_EGRESS_ALLOWED") -> str:
+    v4 = [e for e in res["allowed"] if ipaddress.ip_network(e, strict=False).version == 4]
+    v6 = [e for e in res["allowed"] if ipaddress.ip_network(e, strict=False).version == 6]
+    lines = [
+        f"# generated by scripts/egress_allowlist.py -- apply to the engagement container's host forward chain",
+        f"define {set_name}_V4 = {{ {', '.join(v4) if v4 else '0.0.0.0/32'} }}",
+        f"define {set_name}_V6 = {{ {', '.join(v6) if v6 else '::1/128'} }}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Derive a host-firewall egress allowlist from scope.yaml.")
+    ap.add_argument("--scope", required=True, help="scope.yaml (or scope.json)")
+    ap.add_argument("--provider-host", action="append", default=[],
+                    help="extra host to allow (repeatable; e.g. api.anthropic.com, claude.ai)")
+    ap.add_argument("--format", choices=("list", "nft", "json"), default="list")
+    ap.add_argument("--output", default="", help="write to file instead of stdout")
+    args = ap.parse_args(argv)
+    scope = _load_scope(args.scope)
+    if not scope:
+        print(f"error: could not parse scope file: {args.scope}", file=sys.stderr)
+        return 2
+    res = allowed_entries(scope, args.provider_host)
+    if args.format == "json":
+        out = json.dumps(res, indent=2) + "\n"
+    elif args.format == "nft":
+        out = render_nft(res)
+    else:
+        out = render_list(res)
+    if args.output:
+        pathlib.Path(args.output).write_text(out, encoding="utf-8")
+    else:
+        sys.stdout.write(out)
+    if res["unresolved"]:
+        print(f"warning: unresolved hosts (add their CIDRs or check DNS): {', '.join(res['unresolved'])}",
+              file=sys.stderr)
+    if res["skipped_wildcards"]:
+        print(f"warning: wildcard domains are not expanded (list concrete hosts or CIDRs): "
+              f"{', '.join(res['skipped_wildcards'])}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
