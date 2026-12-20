@@ -150,8 +150,11 @@ returns JSON listing discovered engagements.
   bubblewrap needs — if a run reports a sandbox/bwrap failure, uncomment `cap_add: [SYS_ADMIN]` /
   `security_opt: [seccomp=unconfined]` in `docker-compose.yml`. Without them layer 3 degrades, but
   layers 1–2 still apply.
-- **Runs as root** in the container (pentest tools need raw sockets etc.). Keep the image to your
-  own machine.
+- **Non-root container (P1.1).** The image runs as uid/gid 1000 (`redstrike`) with `cap_drop: [ALL]` + `NET_RAW` only,
+  `no-new-privileges`, tmpfs `/tmp` (`noexec,nosuid`), and a PID limit; auth volumes are under `/home/redstrike`.
+  For one engagement at a time, prefer the hardened disposable runner `scripts/engage_container.py` (read-only
+  rootfs, private tmpfs home/`/tmp`, own namespaces, only that engagement mounted) and pair it with
+  `scripts/egress_allowlist.py`. See `docs/THREAT-MODEL.md` and `docs/SECURE-DEPLOYMENT.md`.
 - Secrets live in `docker/.env` (git-ignored) and in the `*-auth` volumes. Don't commit them.
 
 ---

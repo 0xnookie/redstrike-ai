@@ -555,6 +555,8 @@ def _enforce_require_sandbox(args, eng_dir: Path, scope: dict) -> int | None:
     decision = containment.evaluate(
         scope, autonomous=True, sandbox_ok=sandbox_ok, sandbox_detail=sandbox_detail,
         allow_no_sandbox=getattr(args, "allow_no_sandbox", False),
+        native_windows=preflight.is_windows(),
+        dry_run=bool(getattr(args, "dry_run", False)),
     )
     if decision.action == "refuse":
         print()
@@ -567,7 +569,7 @@ def _enforce_require_sandbox(args, eng_dir: Path, scope: dict) -> int | None:
     if decision.action == "override":
         path = containment.record_override(
             eng_dir / "runtime", operator=_operator(), sandbox_detail=sandbox_detail,
-            source=containment.require_source(scope))
+            source=decision.source or containment.require_source(scope))
         print()
         print(ui.rule("containment preflight (fail-closed)"))
         print(ui.warn("OS network confinement is NOT live and this engagement REQUIRES it — proceeding "

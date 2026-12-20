@@ -57,19 +57,21 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import hashlib
+import http.client
 import http.cookiejar
 import ipaddress
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
-from urllib.request import (HTTPCookieProcessor, HTTPSHandler, ProxyHandler,
-                            Request, build_opener)
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
+from urllib.request import (HTTPCookieProcessor, HTTPHandler, HTTPRedirectHandler, HTTPSHandler,
+                            ProxyHandler, Request, build_opener)
 
 # ‹redacted› (U+2039/U+203A guillemets) — the marker secrets become in the log. Distinctive so a
 # grep for a leaked token never collides with it, and so "is it redacted?" is unambiguous.
@@ -306,6 +308,168 @@ def scope_verdict(url: str, scope: dict) -> tuple[bool, str]:
         return True, f"{host} is a local/ignorable host"
     return False, (f"{host} is not in the engagement scope — add it to scope.yaml in_scope "
                    f"or correct the target")
+
+
+
+
+# --------------------------------------------------------------------------- P1.1 DNS pin + redirect recheck
+def _resolve_host_ips(host: str, port: int | None = None, resolver=None) -> list[str]:
+    """Resolve host to a sorted unique IP list (resolver injectable for offline tests). An IP
+    literal returns itself. Raises on resolver failure (caller decides fail-closed)."""
+    try:
+        ipaddress.ip_address(host)
+        return [host]
+    except ValueError:
+        pass
+    if resolver is not None:
+        raw = resolver(host, port)
+        if isinstance(raw, str):
+            raw = [raw]
+        return sorted({str(x) for x in (raw or [])})
+    p = port or 443
+    infos = socket.getaddrinfo(host, p, type=socket.SOCK_STREAM)
+    return sorted({str(i[4][0]) for i in infos if i and len(i) > 4 and i[4]})
+
+
+def dns_pin_verdict(url: str, scope: dict, *, resolver=None) -> tuple[bool, str, list[str]]:
+    """(ok, reason, pinned_ips). Validate the URL against the host scope, then resolve its host and
+    check every answer: explicit out_of_scope CIDRs are refused; loopback / link-local / unspecified /
+    multicast / reserved answers are refused unless the host itself is an ignorable local name (or
+    the address is explicitly in in_scope.cidrs). This blocks DNS-rebinding of an in-scope hostname
+    onto metadata/internal addresses. Fail-closed on resolution failure."""
+    allowed, reason = scope_verdict(url, scope)
+    if not allowed:
+        return False, reason, []
+    host = host_of_url(url) or ""
+    try:
+        ipaddress.ip_address(host)
+        return True, f"{host} is a literal in scope", [host]
+    except ValueError:
+        pass
+    if is_ignorable(host):
+        return True, f"{host} is a local/ignorable host", []
+    try:
+        port = urlsplit(url).port or (443 if urlsplit(url).scheme == "https" else 80)
+    except ValueError:
+        port = None
+    try:
+        ips = _resolve_host_ips(host, port, resolver=resolver)
+    except Exception as e:  # noqa: BLE001 -- fail closed on resolver error
+        return False, f"DNS resolution for {host} failed ({type(e).__name__}); refusing to dial unpinned", []
+    if not ips:
+        return False, f"DNS resolution for {host} returned no addresses; refusing to dial unpinned", []
+    ins = scope.get("in_scope", {}) or {}
+    out = scope.get("out_of_scope", {}) or {}
+
+    def _nets(patterns):
+        nets = []
+        for pat in patterns or []:
+            try:
+                nets.append(ipaddress.ip_network(str(pat), strict=False))
+            except ValueError:
+                continue
+        return nets
+
+    in_nets, out_nets = _nets(ins.get("cidrs")), _nets(out.get("cidrs"))
+    for ip_s in ips:
+        try:
+            ip = ipaddress.ip_address(ip_s)
+        except ValueError:
+            return False, f"DNS answer for {host} is not a valid address: {ip_s!r}", []
+        if any(ip in n for n in out_nets):
+            return False, f"{host} resolves to OUT-of-scope address {ip_s}", []
+        if any(ip in n for n in in_nets):
+            continue
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+            return False, (f"{host} resolves to forbidden local/special address {ip_s} (DNS rebinding / "
+                           f"metadata class) and no in-scope CIDR covers it"), []
+    return True, f"{host} resolved and validated ({', '.join(ips)}); dial pinned", ips
+
+
+def dns_scope_verdict(url: str, scope: dict, *, resolver=None) -> tuple[bool, str]:
+    ok, reason, _ips = dns_pin_verdict(url, scope, resolver=resolver)
+    return ok, reason
+
+
+def _looks_like_ip(h: str) -> bool:
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return False
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port=None, *, pinned_ip=None, **kw):
+        self._pinned_ip = pinned_ip
+        super().__init__(host, port, **kw)
+
+    def connect(self):
+        if not self._pinned_ip or self._tunnel_host:
+            return super().connect()
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, *, pinned_ip=None, **kw):
+        self._pinned_ip = pinned_ip
+        super().__init__(host, port, **kw)
+
+    def connect(self):
+        if not self._pinned_ip or self._tunnel_host:
+            return super().connect()
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(HTTPHandler):
+    """HTTP handler that dials a pre-resolved, scope-validated IP (when direct; proxied requests fall
+    back to the proxy's own connection)."""
+
+    def __init__(self, pinned: dict):
+        super().__init__()
+        self._pinned = pinned
+
+    def http_open(self, req):
+        ip = self._pinned.get(req.host)
+        if not ip:
+            return super().http_open(req)
+        return self.do_open(lambda host, **kw: _PinnedHTTPConnection(host, pinned_ip=ip, **kw), req)
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    def __init__(self, pinned: dict, **kw):
+        super().__init__(**kw)
+        self._pinned = pinned
+
+    def https_open(self, req):
+        ip = self._pinned.get(req.host)
+        if not ip:
+            return super().https_open(req)
+        return self.do_open(lambda host, **kw: _PinnedHTTPSConnection(host, pinned_ip=ip, **kw), req,
+                            context=self._context, check_hostname=self._check_hostname)
+
+
+class _ScopeRedirectHandler(HTTPRedirectHandler):
+    """Re-validate every redirect target against scope + DNS before following it (blocks an in-scope
+    URL redirecting to an out-of-scope host / metadata IP). Updates the shared pin map on success."""
+
+    def __init__(self, scope, resolver=None, pinned=None):
+        self.scope = scope
+        self.resolver = resolver
+        self.pinned = pinned if pinned is not None else {}
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urljoin(getattr(req, "full_url", "") or "", newurl)
+        ok, reason, ips = dns_pin_verdict(target, self.scope, resolver=self.resolver)
+        if not ok:
+            raise ScopeError(f"refusing redirect ({code}) to {target}: {reason}")
+        host = host_of_url(target) or ""
+        if ips and not _looks_like_ip(host):
+            self.pinned[host] = ips[0]
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 # --------------------------------------------------------------------------- scope loading
@@ -1192,13 +1356,21 @@ def configured_id_header(scope=None) -> tuple[str, str] | None:
     return parse_id_header(_scope_identity(scope).get("header"))
 
 
-def _build_opener(proxy=None, insecure=True, jar=None):
+def _build_opener(proxy=None, insecure=True, jar=None, scope=None, resolver=None, pinned=None):
     handlers = [ProxyHandler({"http": proxy, "https": proxy} if proxy else {})]
     ctx = ssl.create_default_context()
     if insecure:                                   # tolerate the interception proxy's CA (-k equivalent)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    handlers.append(HTTPSHandler(context=ctx))
+    pins = pinned if pinned is not None else {}
+    if scope is not None:
+        # P1.1: DNS-pinned dialing + redirect re-checks (every redirect target must be in scope and
+        # resolve only to allowed addresses before it is followed).
+        handlers.append(_PinnedHTTPHandler(pins))
+        handlers.append(_PinnedHTTPSHandler(pins, context=ctx))
+        handlers.append(_ScopeRedirectHandler(scope, resolver=resolver, pinned=pins))
+    else:
+        handlers.append(HTTPSHandler(context=ctx))
     if jar is not None:
         handlers.append(HTTPCookieProcessor(jar))
     return build_opener(*handlers)
@@ -1209,7 +1381,8 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
             proxy=None, insecure=True, timeout: float = 30.0, rung: str = "direct",
             max_rps: float | None = None, scope: dict | None = None,
             opener=None, log: bool = True, clock=None, sleeper=None,
-            probe: bool = False, probe_basis: str | None = None, grants=None) -> Response:
+            probe: bool = False, probe_basis: str | None = None, grants=None,
+            resolver=None) -> Response:
     """Make ONE engagement-aware HTTP request. Enforces scope (raises ScopeError) + write-discipline
     (raises WriteGateError), throttles to the scope rps, routes through the proxy, persists the cookie
     jar, and appends a redacted JSONL log line.
@@ -1228,11 +1401,13 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
     scope = scope if scope is not None else load_scope(eng)
     method = method.upper()
 
-    # 1. SCOPE — hard stop before anything touches the wire.
+    # 1. SCOPE -- hard stop before anything touches the wire (host-level; DNS pin is checked below
+    # after the write-discipline gate, before any rate reservation/sleep).
     allowed, reason = scope_verdict(url, scope)
     if not allowed:
         raise ScopeError(f"refusing {method} {url}: {reason}")
     host = host_of_url(url)
+    pinned = {}
 
     # 1.25 WAF-EGRESS CIRCUIT BREAKER (D3) — if a recon-200 path has flipped to 403/429 across >= N hosts,
     # the shared egress IP is likely banned estate-wide: HALT all active sends (fail-safe) before we spend
@@ -1251,6 +1426,17 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
         context_present=context_present)
     if not w_allowed:
         raise WriteGateError(f"refusing {method} {url}: {w_basis}")
+
+    # 1.75 P1.1 DNS PIN -- when the opener is built here (a real request), resolve the host once,
+    # validate every answer against scope (reject out-of-scope CIDRs / link-local / loopback / metadata
+    # classes), and pin the dial to the validated IP. An injected opener (tests / custom transport) keeps
+    # the host-only scope check; redirects are still re-validated by _ScopeRedirectHandler.
+    if opener is None:
+        ok, reason, ips = dns_pin_verdict(url, scope, resolver=resolver)
+        if not ok:
+            raise ScopeError(f"refusing {method} {url}: {reason}")
+        if ips and not _looks_like_ip(host):
+            pinned[host] = ips[0]
 
     # 2. RATE — reserve a send-slot in the GLOBAL shared window, then sleep until it. The read-modify-
     # write runs under a cross-process file lock and the reservation is persisted BEFORE the sleep, so
@@ -1294,7 +1480,8 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
                     jar.load(ignore_discard=True, ignore_expires=True)
                 except Exception:
                     pass
-        opener = _build_opener(proxy=proxy or env_proxy(), insecure=insecure, jar=jar)
+        opener = _build_opener(proxy=proxy or env_proxy(), insecure=insecure, jar=jar,
+                               scope=scope, resolver=resolver, pinned=pinned)
 
     # 5. send + time it
     start = clock()

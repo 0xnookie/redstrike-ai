@@ -242,5 +242,60 @@ class TestRequireSandboxE2E(_E2EBase):
             self.assertFalse(self._override_path(repo, eid).exists())
 
 
+# --- P1.1 native-Windows default fail-closed (no OS sandbox) --------------------------------------
+class TestNativeWindowsDefault(unittest.TestCase):
+    """Native Windows has no OS sandbox; a real (non-dry-run) autonomous launch fails closed unless the
+    operator records an explicit --allow-no-sandbox override. Dry-run and sandboxed hosts are unchanged."""
+
+    def test_windows_absent_without_override_refuses(self):
+        with _no_env():
+            d = containment.evaluate({}, autonomous=True, sandbox_ok=False, sandbox_detail="native Windows",
+                                     allow_no_sandbox=False, native_windows=True, dry_run=False)
+        self.assertEqual(d.action, "refuse")
+        self.assertIn("native Windows", d.message)
+        self.assertIn("--allow-no-sandbox", d.message)
+        self.assertEqual(d.source, "native-windows:no-os-sandbox")
+
+    def test_windows_absent_with_override_proceeds_and_names_source(self):
+        with _no_env():
+            d = containment.evaluate({}, autonomous=True, sandbox_ok=False, sandbox_detail="native Windows",
+                                     allow_no_sandbox=True, native_windows=True, dry_run=False)
+        self.assertEqual(d.action, "override")
+        self.assertEqual(d.source, "native-windows:no-os-sandbox")
+
+    def test_windows_dry_run_is_exempt(self):
+        with _no_env():
+            d = containment.evaluate({}, autonomous=True, sandbox_ok=False, sandbox_detail="native Windows",
+                                     allow_no_sandbox=False, native_windows=True, dry_run=True)
+        self.assertEqual(d.action, "proceed")
+
+    def test_windows_with_sandbox_live_proceeds(self):
+        with _no_env():
+            d = containment.evaluate({}, autonomous=True, sandbox_ok=True, sandbox_detail="ok",
+                                     allow_no_sandbox=False, native_windows=True, dry_run=False)
+        self.assertEqual(d.action, "proceed")
+
+    def test_windows_interactive_stays_warn_only(self):
+        with _no_env():
+            d = containment.evaluate({}, autonomous=False, sandbox_ok=False, sandbox_detail="native Windows",
+                                     allow_no_sandbox=False, native_windows=True, dry_run=False)
+        self.assertEqual(d.action, "proceed")
+
+
+class TestNativeWindowsE2E(_E2EBase):
+    def test_windows_real_autonomous_launch_refused_without_override(self):
+        with tempfile.TemporaryDirectory() as d, _no_env(), mock.patch(_SB, return_value=_ABSENT), \
+                mock.patch("redstrike_cli.preflight.is_windows", return_value=True):
+            repo = pathlib.Path(d)
+            eid = self._init(repo)
+            rc, out = self._run(["--repo", str(repo), "--no-color", "--no-banner",
+                                 "run", eid, "--autonomous"])
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("REFUSED", out)
+            self.assertIn("native Windows", out)
+            self.assertIn("--allow-no-sandbox", out)
+            self.assertFalse(self._override_path(repo, eid).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

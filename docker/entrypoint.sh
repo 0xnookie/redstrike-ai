@@ -24,7 +24,7 @@ fi
 have_claude_auth=0
 [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && have_claude_auth=1
 [ -n "${ANTHROPIC_API_KEY:-}" ] && have_claude_auth=1
-if [ -d /root/.claude ] && [ -n "$(ls -A /root/.claude 2>/dev/null || true)" ]; then have_claude_auth=1; fi
+if [ -d "${HOME:-/home/redstrike}/.claude" ] && [ -n "$(ls -A "${HOME:-/home/redstrike}/.claude" 2>/dev/null || true)" ]; then have_claude_auth=1; fi
 if [ "$have_claude_auth" -eq 0 ]; then
   echo "=============================================================================="
   echo " WARNING: no Claude authentication detected."

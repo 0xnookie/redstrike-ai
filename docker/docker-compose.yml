@@ -20,6 +20,10 @@ services:
         # Lab-only extra engines (Codex / Gemini) are OFF by default — Claude is the one live engine.
         # Opt in (installs + auth-wires them) with: REDSTRIKE_EXTRA_ENGINES=1 docker compose ... build
         REDSTRIKE_EXTRA_ENGINES: ${REDSTRIKE_EXTRA_ENGINES:-0}
+        # Non-root runtime uid/gid (default 1000). Override to match the host owner of ./engagements
+        # on Linux so the mounted engagement dir is writable: REDSTRIKE_UID=$(id -u) REDSTRIKE_GID=$(id -g).
+        REDSTRIKE_UID: ${REDSTRIKE_UID:-1000}
+        REDSTRIKE_GID: ${REDSTRIKE_GID:-1000}
     image: redstrike-ai:latest
     env_file:
       - .env
@@ -36,22 +40,33 @@ services:
     volumes:
       # findings + engagement data persist on the host:
       - ../engagements:/opt/redstrike/engagements
-      # persisted provider logins (so `... run --rm redstrike claude login` sticks):
-      - claude-auth:/root/.claude
-      - codex-auth:/root/.codex
-      - gemini-auth:/root/.gemini
+      # persisted provider logins (non-root home: /home/redstrike; so `... run --rm redstrike claude login` sticks):
+      - claude-auth:/home/redstrike/.claude
+      - codex-auth:/home/redstrike/.codex
+      - gemini-auth:/home/redstrike/.gemini
+    # P1.1 hardening: non-root image user + no privilege escalation + least capabilities.
+    # NET_RAW lets the offensive tools open raw sockets; add NET_ADMIN only if a specific tool proves it needs it.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=1g
+    pids_limit: 512
+    init: true
     stdin_open: true
     tty: true
     restart: "no"
 
     # The in-container Bash sandbox (defense LAYER 3, bubblewrap) can need extra kernel
     # privileges that Docker drops by default. If the scope gate / a run reports a
-    # bubblewrap/sandbox failure, uncomment these. WITHOUT them the sandbox degrades but
+    # bubblewrap/sandbox failure, uncomment this. WITHOUT it the sandbox degrades but
     # the scope-gate hook (LAYER 2) and the model's RoE self-refusal (LAYER 1) still apply.
+    # For one-engagement runs prefer the hardened per-engagement runner: scripts/engage_container.py
     # cap_add:
     #   - SYS_ADMIN
-    # security_opt:
-    #   - seccomp=unconfined
 
 volumes:
   claude-auth:
