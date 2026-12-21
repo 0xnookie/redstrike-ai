@@ -776,6 +776,8 @@ def leg_record(*, attempt: int, kind: str, rc: int, cost: float, summary=None) -
         "subtype": str(getattr(summary, "subtype", "") or ""),
         "cost": round(float(cost or 0.0), 6),
         "tool_calls": int(getattr(summary, "tool_calls", 0) or 0),
+        "tokens_in": int(getattr(summary, "tokens_in", 0) or 0),
+        "tokens_out": int(getattr(summary, "tokens_out", 0) or 0),
         "first_exception": first_exc,
         "non_json_sample": non_json_sample or None,
     }

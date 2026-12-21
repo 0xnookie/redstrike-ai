@@ -52,8 +52,10 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import costguard
 from . import diagnostics
 from . import gate as gatemod
+from . import llmpool
 from . import reasoning_trace
 from . import scope as scopemod
 from . import ui
@@ -1482,15 +1484,16 @@ def host_focus_clause(eng_dir: Path, *, shard_idx: int | None = None, n_shards: 
             "skip): " + "; ".join(parts) + ".")
 
 
-def budget_pressure_clause(remaining, max_budget_usd) -> str:
+def budget_pressure_clause(remaining, max_budget_usd, reserve_usd=None) -> str:
     """BUDGET-WALL LANDING seam. When the remaining global budget has fallen into the final reserve band
-    (<= the larger of 2*BUDGET_FLOOR or BUDGET_RESERVE_FRAC of the total), return a resume-prompt annotation
-    telling the leg to STOP opening new deep hunts / fresh classes and instead LAND the engagement this leg —
-    persist every confirmed-but-unwritten finding and bring it to report-ready (write the report) — so a run
-    that hits the budget ceiling still flushes its findings + report instead of stranding them one leg short.
+    (<= the reserve: explicit `reserve_usd` when given, else the legacy max(2*BUDGET_FLOOR,
+    BUDGET_RESERVE_FRAC * total)), return a resume-prompt annotation telling the leg to STOP opening new deep
+    hunts / fresh classes and instead LAND the engagement this leg -- persist every confirmed-but-unwritten
+    finding and bring it to report-ready (write the report) -- so a run that hits the budget ceiling still
+    flushes its findings + report instead of stranding them one leg short.
 
     ORDER/PRIORITY only, exactly like host_focus_clause: it NEVER tells the model to skip a routed class or to
-    assert closure the completeness gates have not granted — the gates still decide report-ready. Empty string
+    assert closure the completeness gates have not granted -- the gates still decide report-ready. Empty string
     when budget is healthy, unknown, or non-positive (recall-safe: the normal continue-prompt is unchanged).
     Pure (no I/O)."""
     try:
@@ -1500,11 +1503,17 @@ def budget_pressure_clause(remaining, max_budget_usd) -> str:
         return ""
     if total <= 0 or rem <= 0:
         return ""
-    reserve = max(2 * BUDGET_FLOOR, BUDGET_RESERVE_FRAC * total)
+    if reserve_usd is not None:
+        try:
+            reserve = max(0.0, float(reserve_usd))
+        except (TypeError, ValueError):
+            reserve = max(2 * BUDGET_FLOOR, BUDGET_RESERVE_FRAC * total)
+    else:
+        reserve = max(2 * BUDGET_FLOOR, BUDGET_RESERVE_FRAC * total)
     if rem > reserve:
         return ""
-    return (f" BUDGET WALL (${rem:.2f} of ${total:.2f} left — final reserve): do NOT start a new deep hunt or a "
-            "fresh class this leg. LAND the engagement now — persist any confirmed-but-unwritten finding to its "
+    return (f" BUDGET WALL (${rem:.2f} of ${total:.2f} left -- final reserve): do NOT start a new deep hunt or a "
+            "fresh class this leg. LAND the engagement now: persist any confirmed-but-unwritten finding to its "
             "findings.json, run the close/bookkeeping steps, and bring the engagement to report-ready (write the "
             "report) so nothing already found is lost at the budget ceiling. ORDER/PRIORITY only: do NOT skip a "
             "routed class or assert closure the completeness gates have not granted.")
@@ -1657,9 +1666,21 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
     work. Falls back to a generic continue when the ledger can't be read, and to ledger order when no
     hunt_plan exists."""
     ledger = read_ledger(eng_dir)
-    outstanding = order_outstanding(outstanding_categories(ledger), read_hunt_plan(eng_dir))
+    if isinstance(ledger, dict) and str(ledger.get("coverage_profile") or "").strip().lower() == "ctf":
+        # P1.2 adaptive coverage profile: single-objective CTF run -- do NOT spend the resume budget on the
+        # 48-category breadth pipeline; continue the ctf-solver mission toward the capture objective.
+        return (
+            f"Continue Redstrike engagement '{engagement_id}' as a single-objective CTF challenge within "
+            f"scope (authorization + scope already recorded; do not re-ask). Invoke/continue the redstrike "
+            f"ctf-solver mission and drive it to capture the challenge flag/objective: enumerate the target, "
+            f"identify + exploit the intended vulnerability, persist proof/evidence, and report. This "
+            f"engagement uses the 'ctf' coverage profile (breadth gate disabled) -- focus depth-first on the "
+            f"objective instead of running every vuln class. Stay inside the scope gate/RoE; exploitation/"
+            f"destructive commands still defer for operator approval and anything out of scope is a HARD STOP."
+        )
     # ESTATE overlay (C1): lift the estate_plan's next_actions[] host×class to the FRONT of the already
     # hunt_plan-ordered wave (ORDER + objective only — never a skip, never a floor change). No-op when absent.
+    outstanding = order_outstanding(outstanding_categories(ledger), read_hunt_plan(eng_dir))
     outstanding = order_outstanding_by_estate(outstanding, read_estate_plan(eng_dir))
     head = (
         f"Continue Redstrike engagement '{engagement_id}' from where the previous invocation "
@@ -2314,6 +2335,8 @@ def annotate_record(record: dict, loop: "LoopResult") -> dict:
     # RunSummary was kept. Attached whenever the loop captured any legs (new autonomous path only).
     if getattr(loop, "legs", None):
         record["legs"] = list(loop.legs)
+    if getattr(loop, "cost_attribution", None):
+        record["cost_attribution"] = dict(loop.cost_attribution)
 
     if loop.reason == DONE:
         return record
@@ -2344,6 +2367,8 @@ class LoopResult:
     budgets: list = field(default_factory=list)   # the --max-budget-usd passed to each leg
     pending_count: int = 0
     legs: list = field(default_factory=list)      # per-attempt cause capture (diagnostics.leg_record)
+    cost_attribution: dict = field(default_factory=dict)  # P1.2 cost/token breakdown (by model/shard/role/kind)
+    budget_policy: dict = field(default_factory=dict)     # P1.2 applied budget policy (task cap / reserve)
 
 
 def _cost_of(res) -> float:
@@ -2563,10 +2588,56 @@ def _scope_misconfig_result(eng_dir: Path, fix: str, *, emit) -> LoopResult:
                       reason=SCOPE_MISCONFIG, stop_detail=detail, pending_count=pending_count)
 
 
+def _make_model_pool(model_pool, eng_dir: Path):
+    """Build/return a persistent ModelPool from ``model_pool`` (None | list[dict] | spec str |
+    ModelPool). Entries are validated at the CLI; the state file lives in the engagement runtime."""
+    if model_pool is None:
+        return None
+    if isinstance(model_pool, llmpool.ModelPool):
+        return model_pool
+    entries = llmpool.parse_pool_spec(model_pool) if isinstance(model_pool, str) else list(model_pool or [])
+    if not entries:
+        return None
+    return llmpool.ModelPool(entries, state_path=Path(eng_dir) / "runtime" / "llm_pool_state.json")
+
+
+def _pool_entry_model(entry, controller, emit) -> tuple[str | None, list]:
+    """Apply a pool entry's provider env and return (model_arg, warnings) for the engine invocation.
+    Native anthropic returns the model slug on argv (no env mutation); third-party applies its env plan
+    and returns None when aliases are suppressed (the env ANTHROPIC_MODEL drives the model)."""
+    if not entry:
+        return None, []
+    try:
+        model_arg, warns = controller.apply(entry)
+    except Exception as e:  # noqa: BLE001 -- a provider-env hiccup must not crash the loop before failover
+        emit(ui.warn(f"model pool: provider env for {llmpool.entry_key(entry)} failed ({type(e).__name__}); "
+                     f"passing the model slug directly"))
+        return entry.get("model"), []
+    return model_arg, list(warns or [])
+
+
+def _pool_failure_text(outcome) -> str:
+    """Best-effort failure text from a crashed leg outcome (leg cause + result subtype/stop/error) for
+    failure classification/cooldown; secrets are never included."""
+    try:
+        cause = diagnostics.leg_cause(outcome.attempts[-1] if getattr(outcome, "attempts", None) else None)
+    except Exception:
+        cause = "engine crashed"
+    parts = [str(getattr(outcome, "cause", "") or ""), cause]
+    s = getattr(getattr(outcome, "res", None), "summary", None)
+    for k in ("subtype", "stop_reason", "result_text"):
+        v = getattr(s, k, "") if s is not None else ""
+        if v:
+            parts.append(str(v)[:200])
+    return " | ".join(p for p in parts if p)[:400]
+
+
 def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_allow: list,
           max_turns: int, max_budget_usd: float, first_resume: bool, audit: Path,
           engagement_id: str, gate_verify=None, emit=None, now=None, sleep=None,
-          model: str | None = None) -> LoopResult:
+          model: str | None = None, task_budget_usd: float | None = None,
+          reserve_usd: float | None = None, model_pool=None,
+          prefer_cheap: bool = False) -> LoopResult:
     """Run the autonomous engagement to completion across resumed legs. Builds + runs the first
     invocation (honoring an operator ``first_resume``), then resumes the stable session with a
     fresh continue-prompt each time until the completion contract or a ceiling trips. Returns a
@@ -2587,6 +2658,12 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
     crash_retries = max(0, _env_int("REDSTRIKE_CRASH_RETRIES", DEFAULT_CRASH_RETRIES))
     backoff = max(0.0, _env_float("REDSTRIKE_RETRY_BACKOFF_SECONDS", RETRY_BACKOFF_SECONDS))
     deadline = monotonic() + max_wall
+    policy = costguard.build_policy(
+        max_budget_usd, task_budget_usd=task_budget_usd, reserve_usd=reserve_usd,
+        floor=BUDGET_FLOOR, reserve_frac=BUDGET_RESERVE_FRAC)
+    pool = _make_model_pool(model_pool, eng_dir)
+    pool_ctl = llmpool.PoolEnvController() if pool is not None else None
+    _pool_warned = False
 
     cumulative_cost = 0.0
     invocations = 0
@@ -2624,10 +2701,30 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
 
         # --- build + run one leg, branching on rc (crash recovery: retry + resume-fallback) ---
         remaining = max_budget_usd - cumulative_cost
-        leg_budget = max(remaining, BUDGET_FLOOR)
+        leg_budget = policy.leg_budget(remaining)
+        selected_entry = None
+        active_model = model
+        if pool is not None:
+            try:
+                selected_entry = pool.select(prefer_cheap=prefer_cheap)
+            except Exception:
+                selected_entry = None
+            if selected_entry is None:
+                reason = ENGINE_CRASH
+                crash_cause = ("model pool exhausted: every entry is in cooldown after failed attempts "
+                               "(inspect/clear runtime/llm_pool_state.json to retry)")
+                break
+            active_model, pwarns = _pool_entry_model(selected_entry, pool_ctl, emit)
+            if pwarns and not _pool_warned:
+                _pool_warned = True
+                for w in pwarns:
+                    emit(ui.warn(f"model pool: {w}"))
         resume = first_resume if invocations == 0 else True
         if invocations == 0:
             prompt = first_prompt
+            if policy.wrap_up(remaining):
+                prompt = first_prompt + budget_pressure_clause(remaining, max_budget_usd,
+                                                               reserve_usd=policy.reserve_usd)
         else:
             # TRANSPORT block-adaptation (DELIVER 1): if the prior leg(s) hit a high block rate, COOL OFF
             # before spending another leg — pre-leg exponential backoff gives the throttling egress IP / WAF
@@ -2644,19 +2741,20 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
             # host-scheduling seam (DELIVER 3): order/sample the hosts when a host_plan exists (empty clause
             # otherwise). ORDER + depth only — every host still owes its full class coverage.
             prompt = (continue_prompt(engagement_id, eng_dir) + host_focus_clause(eng_dir)
-                      + budget_pressure_clause(max_budget_usd - cumulative_cost, max_budget_usd))
+                      + budget_pressure_clause(max_budget_usd - cumulative_cost, max_budget_usd,
+                                               reserve_usd=policy.reserve_usd))
         budgets.append(leg_budget)
         # KEYSTONE A: stamp the model this executor leg ACTUALLY dispatched into runtime/model_ledger.json
         # (best-effort; skips when the model can't be resolved). Every leg auto-populates the ledger so
         # cross-model diversity / routing-$ is a MEASURED fact, not an assertion that relied on prose.
-        record_leg_model(repo, eng_dir, model, role="executor",
+        record_leg_model(repo, eng_dir, active_model, role="executor",
                          agent_id=f"leg-{invocations + 1}", engine=type(engine).__name__,
                          session_id=getattr(prep, "session_id", None), prompt=prompt)
         outcome = _run_leg(
             engine, prep, repo, eng_dir, prompt=prompt, resume=resume, extra_allow=extra_allow,
             max_turns=max_turns, audit=audit, engagement_id=engagement_id,
-            cost_so_far=cumulative_cost, max_budget_usd=max_budget_usd,
-            crash_retries=crash_retries, sleep=sleep, backoff=backoff, model=model,
+            cost_so_far=cumulative_cost, max_budget_usd=cumulative_cost + leg_budget,
+            crash_retries=crash_retries, sleep=sleep, backoff=backoff, model=active_model,
         )
         invocations += 1
         res = outcome.res
@@ -2664,13 +2762,40 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
             started_first = getattr(res, "started", "") or ""
         last_res = res
         cumulative_cost += outcome.cost
+        dispatched_model = active_model or (
+            (selected_entry or {}).get("model") if isinstance(selected_entry, dict) else None)
+        if not dispatched_model:
+            try:
+                dispatched_model = _resolve_leg_model(None)[0]
+            except Exception:
+                dispatched_model = None
+        for rec in outcome.attempts:
+            rec.setdefault("role", "executor")
+            rec["model"] = dispatched_model
         legs.extend(outcome.attempts)
 
         # --- rc branch: an UNRECOVERABLE engine crash ends the loop honestly (never "no-progress") ---
         if outcome.crashed:
+            if pool is not None and selected_entry is not None:
+                fail_txt = _pool_failure_text(outcome)
+                pstate = pool.note_failure(selected_entry, fail_txt)
+                nxt = pool.select(prefer_cheap=prefer_cheap)
+                if nxt is not None:
+                    emit(ui.warn(
+                        f"model pool failover: {llmpool.entry_key(selected_entry)} failed "
+                        f"({pstate.get('last_failure_kind') or 'crash'}; cooldown "
+                        f"{round(float(pstate.get('cooldown_until', 0)) - time.time(), 1)}s) -> "
+                        f"next healthy {llmpool.entry_key(nxt)}"))
+                    continue
+                reason = ENGINE_CRASH
+                crash_cause = (f"model pool exhausted after {llmpool.entry_key(selected_entry)} failed: "
+                               f"{fail_txt}")
+                break
             reason = ENGINE_CRASH
             crash_cause = outcome.cause
             break
+        if pool is not None and selected_entry is not None:
+            pool.note_success(selected_entry)
 
         # --- completion / stop decisions (the shared completion contract — see _decide_stop) ---
         # DONE only when the gate is clear AND no re-drivable work (pending OR blocked) remains. A gate
@@ -2731,6 +2856,9 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
     if detail:
         emit(ui.warn(detail))
 
+    attribution = costguard.attribute_costs(legs, findings=_findings_total(eng_dir))
+    costguard.write_cost_attribution(eng_dir, attribution, policy=policy, reason=reason,
+                                     spent=cumulative_cost)
     return LoopResult(
         result=combined,
         invocations=invocations,
@@ -2740,6 +2868,8 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
         budgets=budgets,
         pending_count=pending_count,
         legs=legs,
+        cost_attribution=attribution,
+        budget_policy=policy.to_dict(),
     )
 
 
@@ -2799,7 +2929,8 @@ class _ShardResult:
 def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_allow: list,
                max_turns: int, max_budget_usd: float, first_resume: bool, audit: Path,
                engagement_id: str, shard_models, gate_verify=None, emit=None, now=None, sleep=None,
-               executor_factory=None) -> LoopResult:
+               executor_factory=None, task_budget_usd: float | None = None,
+               reserve_usd: float | None = None) -> LoopResult:
     """Run the autonomous engagement to completion as CONCURRENT per-model SHARDS — the Wave-2 (2b)
     multi-process worker pool. Where ``drive`` resumes ONE session leg after leg, ``drive_pool`` fans several
     ``claude -p`` legs out at once (one per ``shard_models`` entry, each on its own model), joins them into a
@@ -2866,6 +2997,9 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
     monotonic = now or time.monotonic
     sleep = sleep or time.sleep
     executor_factory = executor_factory or concurrent.futures.ThreadPoolExecutor
+    policy = costguard.build_policy(
+        max_budget_usd, task_budget_usd=task_budget_usd, reserve_usd=reserve_usd,
+        floor=BUDGET_FLOOR, reserve_frac=BUDGET_RESERVE_FRAC)
 
     models = shard_model_list(shard_models) or [None]
     n = len(models)
@@ -2934,9 +3068,13 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             except Exception:
                 pass
             wave_prompt = (continue_prompt(engagement_id, eng_dir)
-                           + budget_pressure_clause(max_budget_usd - cumulative_cost, max_budget_usd))
+                           + budget_pressure_clause(max_budget_usd - cumulative_cost, max_budget_usd,
+                                                    reserve_usd=policy.reserve_usd))
         else:
             wave_prompt = first_prompt
+            if policy.wrap_up(max_budget_usd - cumulative_cost):
+                wave_prompt = first_prompt + budget_pressure_clause(
+                    max_budget_usd - cumulative_cost, max_budget_usd, reserve_usd=policy.reserve_usd)
 
         # --- TRANSPORT block-adaptation (DELIVER 1): when the transport is blocked, REDUCE the concurrent
         #     shard count this wave so N parallel `claude -p` legs don't pile onto a WAF already throttling
@@ -2960,8 +3098,9 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
         #     guaranteed per-shard FLOOR so every owned class keeps a non-zero escalation budget. `budgets`
         #     records the even-split REFERENCE; the actual per-shard slices are the weighted ones. ---
         remaining = max_budget_usd - cumulative_cost
-        even_slice = max(remaining / n_active, BUDGET_FLOOR)
-        shard_slices = weighted_shard_budgets(remaining, shard_parts)
+        wave_remaining = policy.wave_budget(remaining, n_active)
+        even_slice = max(wave_remaining / n_active, BUDGET_FLOOR)
+        shard_slices = [policy.clamp_shard(x) for x in weighted_shard_budgets(wave_remaining, shard_parts)]
         budgets.append(even_slice)
         cpf = cost_per_finding(cumulative_cost, _findings_total(eng_dir))
         if cpf is not None:
@@ -3036,6 +3175,7 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             for a in getattr(oc, "attempts", None) or []:
                 rec = dict(a)
                 rec["shard"], rec["model"] = s.idx, s.model
+                rec.setdefault("role", "executor")
                 legs.append(rec)
             res = getattr(oc, "res", None)
             if res is not None:
@@ -3129,6 +3269,9 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
     if detail:
         emit(ui.warn(detail))
 
+    attribution = costguard.attribute_costs(legs, findings=_findings_total(eng_dir))
+    costguard.write_cost_attribution(eng_dir, attribution, policy=policy, reason=reason,
+                                     spent=cumulative_cost)
     return LoopResult(
         result=combined,
         invocations=waves,
@@ -3138,4 +3281,6 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
         budgets=budgets,
         pending_count=pending_count,
         legs=legs,
+        cost_attribution=attribution,
+        budget_policy=policy.to_dict(),
     )

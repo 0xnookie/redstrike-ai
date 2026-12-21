@@ -182,3 +182,9 @@ claude "<begin prompt>" --add-dir <repo> --append-system-prompt-file runtime/roe
 # run the unit tests (stdlib unittest)
 for t in cli/tests/test_*.py; do python "$t"; done
 ```
+
+## Cost controls, adaptive coverage, and model failover (P1.2)
+
+See [`COST-RESILIENCE.md`](COST-RESILIENCE.md) for `--task-budget-usd`, `--reserve-usd`,
+`--coverage-profile ctf`, `--model-pool`, cost/token attribution (`runtime/cost_attribution.json`),
+and provider failover with cooldown/circuit-breaker state (`runtime/llm_pool_state.json`).
