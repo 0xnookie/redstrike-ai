@@ -108,17 +108,18 @@ What the adapter does (all exercised end-to-end on v2.5.1):
   allowed, and a thrown / missing-scope / bridge-error evaluation **fails CLOSED** (opencode denies across
   read/shell/grep/glob, even under `--auto`). The plugin spawns the bridge **through the shell** so a
   Windows Store-Python App Execution Alias resolves as it would in a terminal.
-- **MCP is isolated — deny-all, two layers.** (1) `prepare()` points `OPENCODE_CONFIG_DIR` at an empty,
-  engagement-local `.opencode-config/` so opencode loads **no** ambient `~/.config/opencode` — where
-  global MCP servers live (verified on v2.5.1: `OPENCODE_CONFIG_DIR` moves the resolved config path, and
-  `mcp add --global` writes `mcp.servers.*` into that dir's `opencode.json`); provider auth lives in the
-  separate *data* dir, so models still work. (2) The rendered `opencode.jsonc` declares no project
-  servers (`mcp.servers: {}`) and carries a `policies` hard-deny `{action: "mcp.use", resource: "*"}`
-  (opencode retains/canonicalises it), and the bridge hard-denies any `mcp*` action. Verified: ambient
-  isolation and config acceptance on v2.5.1; the live block of a *running* MCP server's tool call isn't
-  exercised (no server stood up), but no MCP path depends on a single layer.
+- **MCP is isolated -- deny-all by default, governed allowlist on opt-in (P1.5).** (1) `prepare()`
+  points `OPENCODE_CONFIG_DIR` at an empty, engagement-local `.opencode-config/` so opencode loads
+  **no** ambient `~/.config/opencode` (where global MCP servers live; verified on v2.5.1). Provider
+  auth lives in the separate *data* dir, so models still work. (2) With no allowlist the rendered
+  `opencode.jsonc` declares no project servers (`mcp.servers: {}`) and carries the policies hard-deny
+  `{action: "mcp.use", resource: "*"}`; the bridge hard-denies every `mcp*` action. When the operator
+  declares `scope.yaml` `mcp_servers:`, `mcp_wiring.py` renders ONLY those servers into
+  `mcp.servers`, omits the static deny-all, and the bridge allowlists MCP actions to those declared
+  server names while still running the shared `scope_gate.evaluate` over the call's resources/inputs
+  (out-of-scope hosts denied). An undeclared/ambient server remains denied.
 - **Live-safe (P1.4).** `supports_tool_gating = True` and opencode is in `engines.available()`.
-  The gate is proven fail-closed; MCP is deny-all + isolated; `OpencodeEngine.run` streams
+  The gate is proven fail-closed; MCP is deny-all by default / allowlisted + scope-gated on opt-in; `OpencodeEngine.run` streams
   `opencode run --format json`, counts tool calls/steps, sums cost events (/ result totals), enforces
   `--max-turns`, `--max-budget-usd` and `REDSTRIKE_OPENCODE_WALL_SECONDS`, and kills the process group
   on a cap. A cap stop returns `rc=0` with `error_max_turns` / `error_max_budget` / `error_timeout` so

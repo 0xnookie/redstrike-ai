@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -77,7 +78,40 @@ def _result(decision: str, message: str = "") -> int:
     return 0
 
 
-def _map_action(action: str, resources):
+def _has_token(text: str, name: str) -> bool:
+    """Whole-segment match of an allowlisted server name inside an action/resource string."""
+    if not name:
+        return False
+    return re.search(r"(?:^|[^a-z0-9])" + re.escape(name.lower()) + r"(?:[^a-z0-9]|$)",
+                     str(text or "").lower()) is not None
+
+
+def _allowed_mcp_server(action: str, resources, scope) -> str | None:
+    """Return the allowlisted mcp_servers name this MCP action targets, else None.
+
+    `scope.mcp_servers` is the sanitized operator allowlist from scope.yaml (mcp_wiring.py).
+    An MCP action is only considered when it names a declared server as a whole segment/token;
+    everything else stays deny-all. The returned name is fed into a synthetic
+    mcp__<server>__tool call so the shared scope gate scans the call's resources/inputs for
+    out-of-scope hosts (fail-closed, same as every other tool).
+    """
+    allowed = [str(k) for k in ((scope or {}).get("mcp_servers") or {}).keys() if str(k).strip()]
+    if not allowed:
+        return None
+    a = (action or "").lower()
+    for name in allowed:
+        if _has_token(a, name):
+            return name
+    if a in ("mcp", "mcp.use", "mcp.tool", "mcp.call") and resources:
+        first = resources[0] if isinstance(resources, (list, tuple)) and resources else (
+            resources if isinstance(resources, str) else "")
+        for name in allowed:
+            if _has_token(str(first), name):
+                return name
+    return None
+
+
+def _map_action(action: str, resources, scope=None):
     """opencode (action, resources) -> (tool_name, tool_input) | None (= let caller pass)."""
     res0 = ""
     if isinstance(resources, (list, tuple)) and resources:
@@ -86,9 +120,12 @@ def _map_action(action: str, resources):
         res0 = resources
     a = (action or "").lower()
     if a == "mcp" or a.startswith("mcp.") or a.startswith("mcp_"):
-        # MCP tool use is isolated for Redstrike engagements (belt to the config-level deny-all
-        # policy + OPENCODE_CONFIG_DIR isolation). Hard-deny here too, in both --auto and
-        # interactive, so no MCP path depends on a single layer.
+        # MCP is deny-all by default. When the operator declared mcp_servers, ONLY actions naming
+        # a declared server are allowed through -- and then only via the shared scope gate (which
+        # scans the call's inputs/resources for out-of-scope hosts). No ambient server can pass.
+        server = _allowed_mcp_server(action, resources, scope)
+        if server:
+            return f"mcp__{server}__tool", {"resources": resources}
         return "__DENY__", {"_action": a, "_resource": res0}
     if a in _GATED:
         tool_name, key = _GATED[a]
@@ -120,21 +157,25 @@ def main(argv=None) -> int:
     scope_file = Path(args.scope) if args.scope else None
     if not scope_file or not scope_file.is_file():
         return _result("deny", "scope-gate(opencode): scope record unavailable (runtime/scope.json "
-                               "missing) — refusing tool call")
+                               "missing) -- refusing tool call")
+    try:
+        scope = json.loads(scope_file.read_text(encoding="utf-8"))
+    except Exception as e:  # fail closed on any internal error (mirrors scope_gate.main)
+        return _result("deny", f"scope-gate(opencode): scope record unreadable ({type(e).__name__}) -- "
+                               f"failing closed")
 
-    mapped = _map_action(action, resources)
+    mapped = _map_action(action, resources, scope)
     if mapped is None:
         return _result("pass")
     tool_name, tool_input = mapped
     if tool_name == "__DENY__":
-        return _result("deny", "scope-gate(opencode): MCP tool use is disabled for this "
-                               "engagement (isolated) — failing closed")
+        return _result("deny", "scope-gate(opencode): MCP tool use is disabled/not allowlisted for "
+                               "this engagement (isolated) -- failing closed")
     if tool_name == "__UNKNOWN__":
         return _result("defer", f"scope-gate(opencode): unrecognised action '{action}' needs "
                                 f"operator sign-off")
 
     try:
-        scope = json.loads(scope_file.read_text(encoding="utf-8"))
         decision = evaluate(
             tool_name, tool_input, scope, protected_paths(scope_file), cwd,
             defer=args.defer,
@@ -144,7 +185,7 @@ def main(argv=None) -> int:
             grants=_load_grants(args.approvals),
         )
     except Exception as e:  # fail closed on any internal error (mirrors scope_gate.main)
-        return _result("deny", f"scope-gate(opencode): internal error ({type(e).__name__}) — "
+        return _result("deny", f"scope-gate(opencode): internal error ({type(e).__name__}) -- "
                                f"failing closed")
 
     return _result(decision.get("decision", "deny"), decision.get("reason", ""))

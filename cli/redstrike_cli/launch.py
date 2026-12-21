@@ -13,6 +13,7 @@ from . import approvals as approvalsmod
 from . import audit as auditmod
 from . import roe as roemod
 from . import scope as scopemod
+from . import mcp_wiring
 from . import settings as settingsmod
 
 # Default model for an AUTONOMOUS run on the native Claude engine when the operator pins no --model
@@ -336,10 +337,11 @@ def prepare_runtime(
     # scope.normalize_mcp_servers), ONLY those servers are written to runtime/mcp-governed.json and
     # loaded; --strict-mcp-config still blocks everything else, and the PreToolUse scope hook still
     # scans `mcp__.*` inputs. No declaration -> byte-identical empty mcp-none.json.
-    mcp_servers = proj.get("mcp_servers") if isinstance(proj.get("mcp_servers"), dict) else {}
+    mcp_servers = mcp_wiring.governed_servers(proj)
     if mcp_servers:
         mcp_config = runtime / "mcp-governed.json"
-        mcp_config.write_text(json.dumps({"mcpServers": mcp_servers}, indent=2) + "\n", encoding="utf-8")
+        mcp_config.write_text(json.dumps(mcp_wiring.claude_config(proj), indent=2) + "\n",
+                              encoding="utf-8")
         try:
             (runtime / "mcp-none.json").unlink()
         except OSError:
