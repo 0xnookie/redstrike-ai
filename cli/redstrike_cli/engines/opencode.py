@@ -28,7 +28,7 @@ import sys
 import threading
 from pathlib import Path
 
-from .. import local_models
+from .. import local_models, mcp_wiring
 from . import Engine, Invocation, RunResult
 
 
@@ -120,15 +120,11 @@ _OPENCODE_JSONC = """{
   // Local Ollama / vLLM OpenAI-compatible providers are injected here by prepare() when selected
   // (loopback-only by default; see cli/LOCAL-MODELS.md). Empty in the default/cloud path.
   "provider": {},
-  // Deny-all MCP (layer 2 of 2): declare no project MCP servers and hard-deny every MCP tool
-  // call. Ambient GLOBAL MCP is additionally cut off (layer 1) by relocating OPENCODE_CONFIG_DIR
-  // to an empty engagement-local dir in run() -- see _isolated_config_dir / _gate_env.
-  "mcp": { "servers": {} },
-  "policies": [
-    { "action": "mcp.use", "resource": "*", "effect": "deny" },
-    { "action": "tool.use", "resource": "shell:rm -rf *", "effect": "deny" },
-    { "action": "tool.use", "resource": "shell:sudo *", "effect": "deny" }
-  ]
+  // Governed MCP (layer 2 of 2): only operator-allowlisted mcp_servers are declared here; with
+  // none the config is deny-all (policies mcp.use hard-deny) + ambient GLOBAL MCP is cut off
+  // (layer 1) by relocating OPENCODE_CONFIG_DIR to an engagement-local empty dir in run().
+  "mcp": { "servers": __MCP_SERVERS__ },
+  "policies": __OPENCODE_POLICIES__
 }
 """
 
@@ -397,7 +393,12 @@ class OpencodeEngine(Engine):
         # loopback-only and raises ValueError on a refused remote URL (fail-closed prepare).
         blocks = local_models.opencode_provider_blocks(
             env=os.environ, model=os.environ.get("OPENCODE_MODEL"))
+        scope_proj = getattr(prep, "scope", None)
+        mcp_servers = mcp_wiring.opencode_config(scope_proj).get("servers", {})
+        policies = mcp_wiring.opencode_policies(scope_proj)
         cfg = _OPENCODE_JSONC
+        cfg = cfg.replace("__MCP_SERVERS__", json.dumps(mcp_servers, indent=2), 1)
+        cfg = cfg.replace("__OPENCODE_POLICIES__", json.dumps(policies, indent=2), 1)
         if blocks:
             cfg = cfg.replace('"provider": {}', '"provider": ' + json.dumps(blocks, indent=2), 1)
         (eng_dir / "opencode.jsonc").write_text(cfg, encoding="utf-8")
@@ -436,7 +437,10 @@ class OpencodeEngine(Engine):
             ("scope-gate plugin", rel(eng_dir / ".opencode" / "plugins" / "redstrike-scope-gate")),
             ("scope-gate bridge", rel(_bridge_path())),
             ("AGENTS.md (RoE)", rel(eng_dir / "AGENTS.md")),
-            ("mcp", "deny-all: no servers + mcp.use hard-deny + OPENCODE_CONFIG_DIR isolated"),
+            ("mcp", ("governed allowlist: " + ", ".join(mcp_wiring.governed_names(getattr(prep, "scope", None)))
+                     + " + plugin scope-gate allowlist + OPENCODE_CONFIG_DIR isolated")
+                    if mcp_wiring.governed_names(getattr(prep, "scope", None)) else
+                    "deny-all: no servers + mcp.use hard-deny + OPENCODE_CONFIG_DIR isolated"),
             ("session", prep.session_id),
         ]
         try:

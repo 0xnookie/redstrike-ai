@@ -202,3 +202,11 @@ handoffs, and the optional shared SQLite target-knowledge store (`--state-db`, `
 See [`LOCAL-MODELS.md`](LOCAL-MODELS.md) for the live-safe opencode engine (launcher-enforced
 turn/budget caps), the fail-closed Codex and Agent SDK adapters, local loopback Ollama/vLLM
 support, and connecting opencode + choosing models in the console.
+
+## Live tooling, evidence capture, and governed MCP (P1.5)
+
+See [`LIVE-TOOLING.md`](LIVE-TOOLING.md) for the built-in loopback recording proxy (`proxy serve`,
+`proxy backfill`), the scope-gated Playwright browser driver (`browser drive`), persistent
+scope-gated shell sessions (`shell open|run|list|close`), and the per-engine governed MCP wiring
+(`mcp status`, `mcp_servers` allowlist with opencode allowlisted bridge).
+

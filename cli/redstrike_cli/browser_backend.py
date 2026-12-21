@@ -80,6 +80,46 @@ def is_configured(scope=None, env=None) -> bool:
     return resolve(scope, env) is not None
 
 
+def driver_status(backend: str | None = None, *, scope=None, env=None) -> dict:
+    """Readiness of a browser-drive backend for this host (non-secret, never launches a browser).
+
+    ``playwright`` is the headless driver implemented by ``browser_driver.py``; the other
+    contract names are operator/MCP tool surfaces, reported honestly rather than guessed as ready.
+    """
+    import importlib.util
+    import shutil
+    env = os.environ if env is None else env
+    pid = normalize(backend) if backend else resolve(scope, env=env)
+    if not pid:
+        return {"backend": None, "configured": False, "available": False,
+                "driver": False, "status": "needs-browser",
+                "detail": "no browser-drive backend configured -- human-capture floor stands"}
+    if pid == "playwright":
+        present = importlib.util.find_spec("playwright") is not None
+        return {"backend": pid, "configured": True, "available": bool(present),
+                "driver": True, "status": "ready" if present else "backend-unavailable",
+                "detail": ("playwright package importable (headless Chromium driver ready)"
+                           if present else
+                           "playwright package not installed -- install `playwright` or configure "
+                           "an operator/MCP backend")}
+    if pid == "chrome-devtools-mcp":
+        exe = shutil.which("chrome-devtools-mcp")
+        return {"backend": pid, "configured": True, "available": bool(exe), "driver": False,
+                "status": "operator-managed" if exe else "backend-unavailable",
+                "detail": ("chrome-devtools-mcp on PATH (drive via its MCP tool surface)"
+                           if exe else "chrome-devtools-mcp not on PATH")}
+    if pid == "puppeteer":
+        exe = shutil.which("puppeteer")
+        return {"backend": pid, "configured": True, "available": bool(exe), "driver": False,
+                "status": "operator-managed" if exe else "backend-unavailable",
+                "detail": ("puppeteer on PATH (drive via its tool surface)"
+                           if exe else "puppeteer CLI not on PATH")}
+    # claude-in-chrome drives the operator's own Chrome via its extension/connector
+    return {"backend": pid, "configured": True, "available": True, "driver": False,
+            "status": "operator-managed",
+            "detail": "operator's own Chrome connector (not a headless scripted driver)"}
+
+
 def selftest() -> int:
     assert normalize("Playwright") == "playwright"
     assert normalize(" chrome-devtools ") == "chrome-devtools-mcp"

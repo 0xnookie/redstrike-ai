@@ -1565,17 +1565,70 @@ def _load_proxy_import(repo: Path):
 
 
 def cmd_proxy(args, repo: Path) -> int:
-    """`proxy import <file> --engagement <dir>` — ingest a STATIC proxy capture (a Burp 'Save items'
-    XML, a DevTools HAR, or a 'Copy as cURL' paste) into the engagement's
-    proxy-context/http_history.json. Secrets are REDACTED through the SAME choke point as the live
-    proxy-context export; the merge is idempotent (a re-import adds no duplicates) and marks
-    source=import. It adds SURFACE only (captured loci become coverage-tracked) — never a finding."""
+    """`proxy import <file>` -- ingest a STATIC capture; `proxy serve` -- start the built-in
+    loopback recording proxy; `proxy backfill` -- capture a recorded exchange as sealed evidence
+    for a finding (receipt-backed)."""
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
         return 1
-    src = Path(args.file)
-    if not src.is_file():
+    action = getattr(args, "action", "import") or "import"
+    if action == "serve":
+        from . import recording_proxy
+        port = int(getattr(args, "port", 0) or 0)
+        try:
+            px = recording_proxy.RecordingProxy(eng_dir, port=port)
+        except ValueError as e:
+            print(ui.err(str(e)))
+            return 2
+        if not args.no_banner:
+            ui.print_banner(f"recording proxy -- {eng_dir.name}")
+        try:
+            px.start()
+        except OSError as e:
+            print(ui.err(f"could not bind proxy: {e}"))
+            return 1
+        url = px.url
+        if getattr(args, "as_json", False):
+            print(json.dumps({"url": url, "state": str(px._state_path),
+                              "history": str(px.history.path)}, indent=2))
+        else:
+            print(ui.ok(f"recording proxy listening on {url} (loopback only, scope-enforced)"))
+            print(ui.kv("history", str(px.history.path)))
+            print(ui.kv("state", str(px._state_path)))
+            print(ui.info("route tools through it: set HTTP_PROXY/HTTPS_PROXY/RS_PROXY=" + url))
+            print(ui.info("HTTPS CONNECT tunnels are recorded as opaque metadata (TLS not decrypted); "
+                          "DNS-rebinding/CONNECT are scope-checked fail-closed"))
+        try:
+            px.serve_forever()
+        except KeyboardInterrupt:
+            print(ui.info("stopping recording proxy"))
+        finally:
+            px.stop()
+        return 0
+    if action == "backfill":
+        from . import recording_proxy
+        eid = getattr(args, "exchange", None)
+        fid = getattr(args, "finding", None)
+        if not eid or not fid:
+            print(ui.err("usage: redstrike proxy backfill --engagement ENG --exchange ID --finding FINDING_ID"))
+            return 2
+        try:
+            res = recording_proxy.backfill_evidence(eng_dir, eid, fid)
+        except (KeyError, ValueError, FileNotFoundError) as e:
+            print(ui.err(f"backfill failed: {e}"))
+            return 2
+        if getattr(args, "as_json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            ev = res.get("evidence") or {}
+            print(ui.ok(f"exchange {eid} captured as evidence for {fid}"))
+            print(ui.kv("evidence", str(ev.get("ref"))))
+            print(ui.kv("receipt", str(ev.get("receipt_id") or "(none)")))
+            print(ui.kv("sha256", str(ev.get("sha256") or "")))
+        return 0
+    src = Path(args.file) if getattr(args, "file", None) else None
+    if src is None or not src.is_file():
         print(ui.err(f"capture file not found: {src}"))
         return 2
     pim = _load_proxy_import(repo)
@@ -1583,7 +1636,7 @@ def cmd_proxy(args, repo: Path) -> int:
         print(ui.err(f"proxy_import.py not found at {repo / 'scripts' / 'proxy_import.py'}"))
         return 2
     if not args.no_banner:
-        ui.print_banner(f"proxy capture import · {eng_dir.name}")
+        ui.print_banner(f"proxy capture import -- {eng_dir.name}")
     try:
         res = pim.import_capture(str(src), eng_dir, engagement_id=eng_dir.name)
     except ValueError as e:
@@ -1592,10 +1645,10 @@ def cmd_proxy(args, repo: Path) -> int:
     except OSError as e:
         print(ui.err(f"could not read/write capture: {e}"))
         return 1
-    print(ui.ok(f"imported {res['format'].upper()} capture · {res['added']} new exchange(s) "
+    print(ui.ok(f"imported {res['format'].upper()} capture -- {res['added']} new exchange(s) "
                 f"(parsed {res['parsed']}, {res['total']} in history)"))
-    print(ui.kv("http_history", str(Path(res['path'])) + "  (secrets redacted · source=import)"))
-    print(ui.info("captured loci are now coverage-tracked surface — run/resume the engagement to hunt them "
+    print(ui.kv("http_history", str(Path(res['path'])) + "  (secrets redacted -- source=import)"))
+    print(ui.info("captured loci are now coverage-tracked surface -- run/resume the engagement to hunt them "
                   "(imported requests flow through the normal gated executor + reviewer pipeline)"))
     return 0
 
@@ -2577,6 +2630,164 @@ def _doctor_provider_block() -> None:
         print(ui.warn("safety posture: lab-only / UNPROVEN — a real run needs --allow-unproven-model"))
 
 
+# --- live tooling commands (P1.5): browser-drive, persistent shells, governed MCP ---------------
+def cmd_browser(args, repo: Path) -> int:
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    from . import browser_backend as bb
+    if args.action == "status":
+        scope_json = eng_dir / "runtime" / "scope.json"
+        if not scope_json.is_file():
+            print(ui.err("runtime/scope.json missing -- prepare the engagement first"))
+            return 2
+        import json as _json
+        scope = _json.loads(scope_json.read_text(encoding="utf-8"))
+        st = bb.driver_status(scope=scope)
+        if getattr(args, "as_json", False):
+            print(_json.dumps(st, indent=2))
+        else:
+            print(ui.kv("backend", str(st.get("backend") or "(none configured)")))
+            print(ui.kv("status", str(st.get("status"))))
+            print(ui.kv("driver", str(st.get("driver"))))
+            print(ui.kv("detail", str(st.get("detail") or "")))
+        return 0 if st.get("available") or st.get("status") == "operator-managed" else 1
+    if args.action == "drive":
+        if not getattr(args, "plan", None):
+            print(ui.err("usage: redstrike browser drive <eng> --plan PLAN.json "
+                         "[--finding-id ID] [--approve-state-change]"))
+            return 2
+        plan_path = Path(args.plan)
+        if not plan_path.is_file():
+            print(ui.err(f"plan not found: {plan_path}"))
+            return 2
+        try:
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        except Exception as e:
+            print(ui.err(f"could not read plan: {e}"))
+            return 2
+        from . import browser_driver
+        takeover = None
+        if getattr(args, "takeover", False):
+            takeover = browser_driver._default_takeover
+        res = browser_driver.execute_plan(
+            eng_dir, plan, finding_id=getattr(args, "finding_id", None),
+            approve_state_change=bool(getattr(args, "approve_state_change", False)),
+            operator_takeover=takeover,
+        )
+        if getattr(args, "as_json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            if res.get("ok"):
+                print(ui.ok(f"browser drive complete -- session {res.get('session_id')}"))
+                print(ui.kv("manifest", str(res.get("manifest"))))
+                for ev in res.get("evidence") or []:
+                    print(ui.kv("evidence", f"{ev.get('ref')}  ({ev.get('receipt_id', 'no-receipt')})"))
+            else:
+                print(ui.err(f"browser drive {res.get('status')}: {res.get('detail') or ''}"))
+                if res.get("manifest"):
+                    print(ui.kv("manifest", str(res.get("manifest"))))
+        if res.get("ok"):
+            return 0
+        return 4 if res.get("status") in ("approval-required", "operator-declined") else 2
+    return 2
+
+
+def cmd_shell(args, repo: Path) -> int:
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    from . import shell_session as sh
+    action = args.action
+    if action == "list":
+        rows = sh.list_sessions(eng_dir)
+        if getattr(args, "as_json", False):
+            print(json.dumps(rows, indent=2))
+        else:
+            if not rows:
+                print(ui.info("no persistent shell sessions"))
+            for r in rows:
+                print(ui.kv("session", f"{r.get('session_id')}  ({'alive' if r.get('alive') else 'dead'})"))
+                print(ui.kv("  shell", str(r.get("shell"))))
+                print(ui.kv("  cwd", str(r.get("cwd"))))
+                print(ui.kv("  port", str(r.get("port"))))
+        return 0
+    if action == "open":
+        try:
+            st = sh.open_session(eng_dir, session_id=getattr(args, "session_id", None))
+        except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as e:
+            print(ui.err(str(e)))
+            return 2
+        if getattr(args, "as_json", False):
+            print(json.dumps(st, indent=2))
+        else:
+            print(ui.ok(f"persistent shell session {st['session_id']} opened "
+                        f"(loopback 127.0.0.1:{st['port']}, scope-gated)"))
+            print(ui.kv("shell", str(st.get("shell"))))
+            print(ui.kv("cwd", str(st.get("cwd"))))
+            print(ui.info("run: redstrike shell run <eng> --session " + str(st["session_id"]) +
+                          " --command '<cmd>'"))
+        return 0
+    if action == "close":
+        sid = getattr(args, "session_id", None)
+        if not sid:
+            print(ui.err("--session is required for `shell close`"))
+            return 2
+        res = sh.close_session(eng_dir, sid)
+        print(json.dumps(res, indent=2) if getattr(args, "as_json", False)
+              else ui.ok(f"closed shell session {sid}"))
+        return 0
+    if action == "run":
+        sid = getattr(args, "session_id", None)
+        cmd = getattr(args, "command", None)
+        if not sid or not cmd:
+            print(ui.err("usage: redstrike shell run <eng> --session ID --command '<cmd>'"))
+            return 2
+        res = sh.run_command(eng_dir, sid, cmd, timeout=float(getattr(args, "timeout", 30.0)),
+                             gate=not bool(getattr(args, "no_gate", False)),
+                             defer=not bool(getattr(args, "allow_defer", False)))
+        if getattr(args, "as_json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            if res.get("ok"):
+                print(res.get("output") or "", end="")
+            else:
+                print(ui.err(f"shell command {res.get('status')}: {res.get('reason') or ''}"))
+        if res.get("ok"):
+            return 0
+        return 2 if res.get("status") in ("denied", "deferred") else 3
+    return 2
+
+
+def cmd_mcp(args, repo: Path) -> int:
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    scope_json = eng_dir / "runtime" / "scope.json"
+    if not scope_json.is_file():
+        print(ui.err("runtime/scope.json missing -- prepare the engagement first"))
+        return 2
+    from . import mcp_wiring
+    try:
+        proj = json.loads(scope_json.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(ui.err(f"could not read scope projection: {e}"))
+        return 2
+    doc = mcp_wiring.describe(proj)
+    if getattr(args, "as_json", False):
+        print(json.dumps(doc, indent=2))
+    else:
+        print(ui.rule("governed MCP wiring"))
+        print(ui.kv("governed servers", ", ".join(doc["governed"]) or "(none -- deny-all / isolated)"))
+        print(ui.kv("claude-code", doc["claude"]))
+        print(ui.kv("opencode", doc["opencode"]))
+        print(ui.kv("codex", doc["codex"]))
+    return 0
+
+
 # --- parser ----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
@@ -2902,13 +3113,54 @@ def build_parser() -> argparse.ArgumentParser:
 
     px = sub.add_parser(
         "proxy",
-        help="import a STATIC proxy capture (Burp items-XML / HAR / 'Copy as cURL') into "
-             "proxy-context/http_history.json as redacted, coverage-tracked surface")
-    px.add_argument("action", choices=["import"],
-                    help="import: ingest a Burp 'Save items' XML, a DevTools HAR, or a 'Copy as cURL' file")
-    px.add_argument("file", help="path to the capture file (format autodetected)")
+        help="proxy tooling: import a static capture / run the built-in recording proxy / backfill "
+             "recorded exchanges into sealed evidence")
+    px.add_argument("action", choices=["import", "serve", "backfill"])
+    px.add_argument("file", nargs="?", help="import: path to the capture file (format autodetected)")
     px.add_argument("--engagement", required=True, metavar="ENG",
-                    help="engagement id or path to merge the capture into")
+                    help="engagement id or path")
+    px.add_argument("--port", type=int, default=0, help="serve: bind port (default 0 = ephemeral)")
+    px.add_argument("--exchange", help="backfill: exchange id from proxy-context/http_history.json")
+    px.add_argument("--finding", help="backfill: finding id to attach the evidence to")
+    px.add_argument("--json", action="store_true", dest="as_json",
+                    help="serve/backfill: machine-readable JSON output")
+
+    br = sub.add_parser(
+        "browser",
+        help="browser-drive capability (P1.5): status of the configured backend, or execute a "
+             "scope-gated, approval/takeover-aware Playwright navigation plan")
+    br.add_argument("action", choices=["status", "drive"])
+    br.add_argument("engagement", help="engagement id or path")
+    br.add_argument("--plan", metavar="JSON", help="drive: navigation plan JSON file")
+    br.add_argument("--finding-id", dest="finding_id", metavar="ID",
+                    help="drive: capture dom_capture evidence under this finding id")
+    br.add_argument("--approve-state-change", dest="approve_state_change", action="store_true",
+                    help="drive: attest operator approval for state-changing actions")
+    br.add_argument("--takeover", action="store_true",
+                    help="drive: allow interactive operator takeover prompts (MFA/CAPTCHA)")
+    br.add_argument("--json", action="store_true", dest="as_json")
+
+    shl = sub.add_parser(
+        "shell",
+        help="persistent, scope-gated shell sessions (loopback broker; output survives across calls)")
+    shl.add_argument("action", choices=["open", "run", "list", "close"])
+    shl.add_argument("engagement", help="engagement id or path")
+    shl.add_argument("--session", dest="session_id", help="session id (open: optional; others: required)")
+    shl.add_argument("--command", help="run: command to execute in the persistent shell")
+    shl.add_argument("--timeout", type=float, default=30.0, help="run: timeout seconds (default 30)")
+    shl.add_argument("--no-gate", dest="no_gate", action="store_true",
+                     help="run: operator-only escape hatch bypassing the command scope gate")
+    shl.add_argument("--allow-defer", dest="allow_defer", action="store_true",
+                     help="run: evaluate in-scope commands without waiting for approval (out-of-scope "
+                          "is still denied)")
+    shl.add_argument("--json", action="store_true", dest="as_json")
+
+    mcp_ = sub.add_parser(
+        "mcp",
+        help="show governed MCP wiring (the scope.yaml mcp_servers allowlist rendered per engine)")
+    mcp_.add_argument("action", choices=["status"])
+    mcp_.add_argument("engagement", help="engagement id or path")
+    mcp_.add_argument("--json", action="store_true", dest="as_json")
 
     scn = sub.add_parser(
         "scan",
@@ -3073,6 +3325,9 @@ _DISPATCH = {
     "accounts": cmd_accounts,
     "session": cmd_session,
     "proxy": cmd_proxy,
+    "browser": cmd_browser,
+    "shell": cmd_shell,
+    "mcp": cmd_mcp,
     "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
