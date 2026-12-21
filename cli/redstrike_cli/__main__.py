@@ -995,6 +995,10 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
             emit=loop_emit,
             task_budget_usd=getattr(args, "task_budget_usd", None),
             reserve_usd=getattr(args, "reserve_usd", None),
+            context_mode=getattr(args, "context_mode", None),
+            context_token_threshold=getattr(args, "context_token_threshold", None),
+            context_reset_every=getattr(args, "context_reset_every", None),
+            state_db=getattr(args, "state_db", None),
         )
     else:
         loop = runloop.drive(
@@ -1012,6 +1016,10 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
             reserve_usd=getattr(args, "reserve_usd", None),
             model_pool=model_pool_entries,
             prefer_cheap=bool(getattr(args, "prefer_cheap_model", False)),
+            context_mode=getattr(args, "context_mode", None),
+            context_token_threshold=getattr(args, "context_token_threshold", None),
+            context_reset_every=getattr(args, "context_reset_every", None),
+            state_db=getattr(args, "state_db", None),
         )
     rc = _post_run_gate(repo, eng_dir, loop.result, prep=prep, mode="autonomous", loop=loop,
                         run_log=collector.lines)
@@ -2690,6 +2698,19 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--prefer-cheap-model", dest="prefer_cheap_model", action="store_true",
                    help="with --model-pool: prefer entries with a lower #cost_rank suffix, e.g. "
                         "provider=model#3 (cost-aware routing)")
+    r.add_argument("--context-mode", dest="context_mode", choices=["resume", "fresh", "auto"], default=None,
+                   help="fresh-context dispatch policy: resume (default, reuse session), fresh (new session "
+                        "per leg seeded from runtime/handoff.json/md) or auto (reseed at the token/leg "
+                        "thresholds). Env: REDSTRIKE_CONTEXT_MODE")
+    r.add_argument("--context-token-threshold", dest="context_token_threshold", type=int, default=None,
+                   metavar="N", help="auto context mode: cumulative session tokens that trigger a fresh "
+                                     "session (default 250000; env REDSTRIKE_CONTEXT_TOKEN_THRESHOLD)")
+    r.add_argument("--context-reset-every", dest="context_reset_every", type=int, default=None,
+                   metavar="LEGS", help="auto context mode: legs on one session before a fresh session "
+                                        "(0 = off; env REDSTRIKE_CONTEXT_RESET_EVERY)")
+    r.add_argument("--state-db", dest="state_db", default=None, metavar="PATH",
+                   help="optional shared SQLite cross-engagement target-knowledge store (syncs at leg/close; "
+                        "prior findings for in-scope hosts appear in the handoff). Env: REDSTRIKE_STATE_DB")
     r.add_argument("--console", action="store_true",
                    help="when the run finishes, bring up the web console over engagements/ (or set REDSTRIKE_CONSOLE=1)")
     r.add_argument("--console-port", type=int, default=8787, help="port for --console (default 8787)")
@@ -2733,6 +2754,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("status", help="summarize findings + scope")
     s.add_argument("engagement")
+
+    stt = sub.add_parser("state",
+                         help="optional shared SQLite cross-engagement target-knowledge store: "
+                              "sync an engagement or look up prior knowledge for a host")
+    stt.add_argument("action", choices=["sync", "lookup"],
+                     help="sync: upsert an engagement's non-secret summary -> lookup: prior targets/findings "
+                          "recorded for a host")
+    stt.add_argument("target", help="engagement id/path (sync) or host (lookup)")
+    stt.add_argument("--db", dest="db", default=None,
+                     help="SQLite path (default: REDSTRIKE_STATE_DB or ~/.redstrike/state/redstrike.sqlite3)")
+    stt.add_argument("--json", action="store_true", dest="as_json")
 
     sc = sub.add_parser(
         "scope",
@@ -2932,6 +2964,48 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def cmd_state(args, repo: Path) -> int:
+    """Optional shared SQLite cross-engagement target-knowledge store (sync / lookup)."""
+    from . import state_store as ss
+    db = args.db or None
+    if args.action == "sync":
+        eng = resolve_engagement(repo, args.target)
+        if not eng:
+            p = Path(args.target)
+            if p.is_dir() and (p / "scope.yaml").is_file():
+                eng = p.resolve()
+        if not eng:
+            print(ui.err(f"engagement '{args.target}' not found"))
+            return 1
+        try:
+            out = ss.sync_engagement(eng, db_path=db)
+        except Exception as e:
+            print(ui.err(f"state store sync failed: {type(e).__name__}: {e}"))
+            return 2
+        if args.as_json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(ui.ok(f"state store synced: {out['engagement_id']} -> {out['targets']} target(s), "
+                        f"{out['findings']} finding(s)"))
+        return 0
+    if args.action == "lookup":
+        try:
+            out = ss.lookup_target(args.target, db_path=db)
+        except Exception as e:
+            print(ui.err(f"state store lookup failed: {type(e).__name__}: {e}"))
+            return 2
+        if args.as_json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(f"host: {out['host']}  engagements={len(out['engagements'])} targets={len(out['targets'])} "
+                  f"findings={len(out['findings'])}")
+            for f in out["findings"]:
+                print(f"  - [{f.get('severity') or '-'}] {f.get('finding_id')} {f.get('title') or ''} "
+                      f"(engagement={f.get('engagement_id')}, status={f.get('status') or '-'})")
+        return 0
+    return 2
+
+
 _DISPATCH = {
     "version": cmd_version,
     "doctor": cmd_doctor,
@@ -2945,6 +3019,7 @@ _DISPATCH = {
     "console": cmd_console,
     "verify": cmd_verify,
     "status": cmd_status,
+    "state": cmd_state,
     "scope": cmd_scope,
     "program-intel": cmd_program_intel,
     "approve": cmd_approve,

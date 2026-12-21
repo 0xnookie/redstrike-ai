@@ -55,8 +55,10 @@ from pathlib import Path
 from . import costguard
 from . import diagnostics
 from . import gate as gatemod
+from . import handoff as handoffmod
 from . import llmpool
 from . import reasoning_trace
+from . import state_store
 from . import scope as scopemod
 from . import ui
 from .engines import RunResult
@@ -2435,7 +2437,7 @@ def _execute_leg(engine, prep, repo: Path, eng_dir: Path, *, prompt: str, resume
     return engine.run(prep, eng_dir, inv, mode="autonomous", audit=audit)
 
 
-def _reseed_session(prep, eng_dir: Path) -> str | None:
+def _reseed_session(prep, eng_dir: Path, *, note: str | None = None) -> str | None:
     """Mint a FRESH `claude` session id for the resume-failure fallback and record it as the new resume
     anchor. Returns the new id (None if it can't be set). The engagement STATE is already on disk
     (ledgers / findings), so a brand-new session seeded by the continue-prompt rebuilds context — this
@@ -2453,7 +2455,7 @@ def _reseed_session(prep, eng_dir: Path) -> str | None:
         sf.write_text(json.dumps({
             "session_id": new_id,
             "created": _dt.datetime.now(_dt.timezone.utc).isoformat(),
-            "note": "reseeded by runloop after a resume-leg crash (un-resumable-session fallback)",
+            "note": (note or "reseeded by runloop after a resume-leg crash (un-resumable-session fallback)"),
         }, indent=2) + "\n", encoding="utf-8")
     except Exception:
         pass
@@ -2632,12 +2634,62 @@ def _pool_failure_text(outcome) -> str:
     return " | ".join(p for p in parts if p)[:400]
 
 
+def _resolve_state_db(state_db) -> str | None:
+    """Explicit --state-db value, else REDSTRIKE_STATE_DB env; None/falsy disables the shared store."""
+    v = state_db if state_db is not None else os.environ.get(state_store.ENV_DB, "")
+    v = str(v or "").strip()
+    return v or None
+
+
+def _build_context_policy(context_mode, token_threshold, reset_every, emit):
+    try:
+        return handoffmod.build_context_policy(context_mode, token_threshold, reset_every)
+    except ValueError as e:
+        emit(ui.warn(f"context policy: {e} -- using resume mode"))
+        return handoffmod.ContextPolicy()
+
+
+def _leg_tokens(outcome) -> int:
+    """Total tokens_in + tokens_out across a logical leg's attempts (0 when not reported)."""
+    total = 0
+    for rec in getattr(outcome, "attempts", None) or []:
+        if isinstance(rec, dict):
+            total += int(rec.get("tokens_in") or 0) + int(rec.get("tokens_out") or 0)
+    return total
+
+
+def _build_and_write_handoff(eng_dir, engagement_id, *, leg_index, policy, decision, session_id,
+                             budget, state_db, emit=None):
+    """Optionally sync the shared SQLite store, build the compact handoff + write handoff.json/md
+    (+ context_policy.json). Best-effort: a handoff failure never breaks a leg. Returns the doc|None."""
+    prior = None
+    if state_db:
+        try:
+            state_store.sync_engagement(eng_dir, db_path=state_db)
+            prior = state_store.prior_knowledge(eng_dir, db_path=state_db)
+        except Exception as e:  # noqa: BLE001
+            if emit:
+                emit(ui.warn(f"state store: sync skipped ({type(e).__name__})"))
+    try:
+        hdoc = handoffmod.build_handoff(
+            eng_dir, engagement_id=engagement_id, leg_index=leg_index,
+            context_mode=policy.mode, fresh=bool(decision.get("fresh")),
+            fresh_reason=str(decision.get("reason") or ""), session_id=session_id,
+            budget=budget, prior_knowledge=prior)
+        handoffmod.write_handoff(eng_dir, hdoc, policy=policy)
+        return hdoc
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_allow: list,
           max_turns: int, max_budget_usd: float, first_resume: bool, audit: Path,
           engagement_id: str, gate_verify=None, emit=None, now=None, sleep=None,
           model: str | None = None, task_budget_usd: float | None = None,
           reserve_usd: float | None = None, model_pool=None,
-          prefer_cheap: bool = False) -> LoopResult:
+          prefer_cheap: bool = False, context_mode: str | None = None,
+          context_token_threshold: int | None = None, context_reset_every: int | None = None,
+          state_db: str | None = None) -> LoopResult:
     """Run the autonomous engagement to completion across resumed legs. Builds + runs the first
     invocation (honoring an operator ``first_resume``), then resumes the stable session with a
     fresh continue-prompt each time until the completion contract or a ceiling trips. Returns a
@@ -2664,6 +2716,11 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
     pool = _make_model_pool(model_pool, eng_dir)
     pool_ctl = llmpool.PoolEnvController() if pool is not None else None
     _pool_warned = False
+    ctx_policy = _build_context_policy(context_mode, context_token_threshold,
+                                       context_reset_every, emit)
+    state_db_eff = _resolve_state_db(state_db)
+    session_legs = 0
+    session_tokens = 0
 
     cumulative_cost = 0.0
     invocations = 0
@@ -2719,7 +2776,25 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
                 _pool_warned = True
                 for w in pwarns:
                     emit(ui.warn(f"model pool: {w}"))
-        resume = first_resume if invocations == 0 else True
+        ctx_dec = handoffmod.plan_context(
+            leg_index=invocations, session_legs=session_legs, session_tokens=session_tokens,
+            first_resume=first_resume, policy=ctx_policy)
+        if ctx_dec.get("fresh"):
+            _reseed_session(prep, eng_dir,
+                            note="fresh-context session seeded from runtime/handoff.json (P1.3 context policy)")
+            session_legs = 0
+            session_tokens = 0
+            resume = False
+        else:
+            resume = bool(ctx_dec.get("resume"))
+        hdoc = _build_and_write_handoff(
+            eng_dir, engagement_id, leg_index=invocations + 1, policy=ctx_policy,
+            decision=ctx_dec, session_id=getattr(prep, "session_id", None),
+            budget={"spent_usd": round(cumulative_cost, 6),
+                    "remaining_usd": round(max(0.0, max_budget_usd - cumulative_cost), 6),
+                    "max_budget_usd": max_budget_usd, "reserve_usd": policy.reserve_usd,
+                    "wrap_up": policy.wrap_up(remaining)},
+            state_db=state_db_eff, emit=emit)
         if invocations == 0:
             prompt = first_prompt
             if policy.wrap_up(remaining):
@@ -2743,6 +2818,8 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
             prompt = (continue_prompt(engagement_id, eng_dir) + host_focus_clause(eng_dir)
                       + budget_pressure_clause(max_budget_usd - cumulative_cost, max_budget_usd,
                                                reserve_usd=policy.reserve_usd))
+        if ctx_dec.get("fresh") and isinstance(hdoc, dict):
+            prompt = prompt + handoffmod.handoff_clause(hdoc)
         budgets.append(leg_budget)
         # KEYSTONE A: stamp the model this executor leg ACTUALLY dispatched into runtime/model_ledger.json
         # (best-effort; skips when the model can't be resolved). Every leg auto-populates the ledger so
@@ -2773,6 +2850,8 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
             rec.setdefault("role", "executor")
             rec["model"] = dispatched_model
         legs.extend(outcome.attempts)
+        session_legs += 1
+        session_tokens += _leg_tokens(outcome)
 
         # --- rc branch: an UNRECOVERABLE engine crash ends the loop honestly (never "no-progress") ---
         if outcome.crashed:
@@ -2859,6 +2938,11 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
     attribution = costguard.attribute_costs(legs, findings=_findings_total(eng_dir))
     costguard.write_cost_attribution(eng_dir, attribution, policy=policy, reason=reason,
                                      spent=cumulative_cost)
+    if state_db_eff:
+        try:
+            state_store.sync_engagement(eng_dir, db_path=state_db_eff)
+        except Exception:
+            pass
     return LoopResult(
         result=combined,
         invocations=invocations,
@@ -2930,7 +3014,9 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
                max_turns: int, max_budget_usd: float, first_resume: bool, audit: Path,
                engagement_id: str, shard_models, gate_verify=None, emit=None, now=None, sleep=None,
                executor_factory=None, task_budget_usd: float | None = None,
-               reserve_usd: float | None = None) -> LoopResult:
+               reserve_usd: float | None = None, context_mode: str | None = None,
+               context_token_threshold: int | None = None, context_reset_every: int | None = None,
+               state_db: str | None = None) -> LoopResult:
     """Run the autonomous engagement to completion as CONCURRENT per-model SHARDS — the Wave-2 (2b)
     multi-process worker pool. Where ``drive`` resumes ONE session leg after leg, ``drive_pool`` fans several
     ``claude -p`` legs out at once (one per ``shard_models`` entry, each on its own model), joins them into a
@@ -3000,6 +3086,11 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
     policy = costguard.build_policy(
         max_budget_usd, task_budget_usd=task_budget_usd, reserve_usd=reserve_usd,
         floor=BUDGET_FLOOR, reserve_frac=BUDGET_RESERVE_FRAC)
+    ctx_policy = _build_context_policy(context_mode, context_token_threshold,
+                                       context_reset_every, emit)
+    state_db_eff = _resolve_state_db(state_db)
+    pool_session_waves = 0
+    pool_session_tokens = 0
 
     models = shard_model_list(shard_models) or [None]
     n = len(models)
@@ -3057,6 +3148,25 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
                 reason = WALL_CLOCK
                 break
 
+        # --- P1.3 fresh-context decision + handoff for this wave ---
+        ctx_dec = handoffmod.plan_context(
+            leg_index=waves, session_legs=pool_session_waves, session_tokens=pool_session_tokens,
+            first_resume=first_resume if waves == 0 else False, policy=ctx_policy)
+        if ctx_dec.get("fresh"):
+            # fresh wave: drop cached shard sessions so every shard starts a NEW session from the handoff
+            shard_seeded.clear()
+            shard_sessions.clear()
+            pool_session_waves = 0
+            pool_session_tokens = 0
+        hdoc = _build_and_write_handoff(
+            eng_dir, engagement_id, leg_index=waves + 1, policy=ctx_policy, decision=ctx_dec,
+            session_id=getattr(prep, "session_id", None),
+            budget={"spent_usd": round(cumulative_cost, 6),
+                    "remaining_usd": round(max(0.0, max_budget_usd - cumulative_cost), 6),
+                    "max_budget_usd": max_budget_usd, "reserve_usd": policy.reserve_usd,
+                    "wrap_up": policy.wrap_up(max_budget_usd - cumulative_cost)},
+            state_db=state_db_eff, emit=emit)
+
         # --- wave prompt: the launch prompt only for a FRESH first wave; otherwise the continue-prompt,
         #     with the deterministic plan pre-steps run ONCE here (before fan-out), never per shard. ---
         if waves > 0 or first_resume:
@@ -3075,6 +3185,8 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             if policy.wrap_up(max_budget_usd - cumulative_cost):
                 wave_prompt = first_prompt + budget_pressure_clause(
                     max_budget_usd - cumulative_cost, max_budget_usd, reserve_usd=policy.reserve_usd)
+        if ctx_dec.get("fresh") and isinstance(hdoc, dict):
+            wave_prompt = wave_prompt + handoffmod.handoff_clause(hdoc)
 
         # --- TRANSPORT block-adaptation (DELIVER 1): when the transport is blocked, REDUCE the concurrent
         #     shard count this wave so N parallel `claude -p` legs don't pile onto a WAF already throttling
@@ -3164,6 +3276,7 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
 
         # --- join: aggregate cost + every attempt (tagged by shard/model) + a representative final res ---
         wave_cost = 0.0
+        wave_tokens = 0
         wave_tool_calls = 0
         wave_last_res = None       # last res from ANY shard (crashed or not)
         wave_last_ok_res = None    # last res from a NON-crashed shard — preferred for combined.rc
@@ -3172,6 +3285,7 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
             oc = s.outcome
             if oc is None:
                 continue
+            wave_tokens += _leg_tokens(oc)
             for a in getattr(oc, "attempts", None) or []:
                 rec = dict(a)
                 rec["shard"], rec["model"] = s.idx, s.model
@@ -3186,6 +3300,8 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
                     started_first = getattr(res, "started", "") or ""
                 wave_tool_calls += _tool_calls_of(res)
         cumulative_cost += wave_cost
+        pool_session_waves += 1
+        pool_session_tokens += wave_tokens
         rep = wave_last_ok_res or wave_last_res
         if rep is not None:
             last_res = rep
@@ -3272,6 +3388,11 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
     attribution = costguard.attribute_costs(legs, findings=_findings_total(eng_dir))
     costguard.write_cost_attribution(eng_dir, attribution, policy=policy, reason=reason,
                                      spent=cumulative_cost)
+    if state_db_eff:
+        try:
+            state_store.sync_engagement(eng_dir, db_path=state_db_eff)
+        except Exception:
+            pass
     return LoopResult(
         result=combined,
         invocations=waves,
