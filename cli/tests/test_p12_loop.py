@@ -210,8 +210,9 @@ class TestPoolBudgetPolicy(unittest.TestCase):
                 task_budget_usd=2.0, reserve_usd=3.0)
             self.assertEqual(res.reason, runloop.BUDGET_EXHAUSTED)
             # first wave: remaining 10 - reserve 3 = 7 pool, even slice 3.5 per shard, task cap clamps
-            # each shard's actual --max-budget to 2.0; later waves shrink as the reserve is protected
-            self.assertEqual(calls[:2], [("A", 2.0), ("B", 2.0)])
+            # each shard's actual --max-budget to 2.0; later waves shrink as the reserve is protected.
+            # The two shards run concurrently, so only the (model, cap) multiset is ordered.
+            self.assertEqual(sorted(calls[:2]), [("A", 2.0), ("B", 2.0)])
             self.assertTrue(all(b <= 2.0 for _m, b in calls), calls)
             self.assertLess(min(b for _m, b in calls), 2.0)
             self.assertEqual(res.budget_policy["task_budget_usd"], 2.0)
