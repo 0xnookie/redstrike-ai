@@ -224,5 +224,123 @@ class TestGateIntegration(unittest.TestCase):
         self.assertTrue(any("altered since attestation" in h for h in hard2), hard2)
 
 
+class TestP2ProvenanceBindings(unittest.TestCase):
+    """P2 provenance tightening: verdict receipts bind the P2 contract (negative control / positive PoC /
+    expected-vs-observed / CVSS), the evidence-vault seal, and the reviewer's attested model identity."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.eng = self.tmp / "eng"
+        (self.eng / "reviews").mkdir(parents=True)
+        (self.eng / "runtime").mkdir(parents=True)
+        (self.eng / "evidence").mkdir()
+        (self.eng / "evidence" / "resp.http").write_text("HTTP/1.1 200 OK\nproof\n", encoding="utf-8")
+        (self.eng / "evidence" / "neg.txt").write_text("benign control: no execution\n", encoding="utf-8")
+        (self.eng / "evidence" / "manifest.json").write_text(json.dumps({
+            "artifacts": [{"path": "evidence/resp.http", "sha256": "a" * 64}],
+            "time_anchor": {"manifest_digest": "seal-digest-1"},
+        }), encoding="utf-8")
+        self.finding = {
+            "id": "RS-2026-001",
+            "title": "x",
+            "evidence": [{"type": "request_response", "ref": "evidence/resp.http"}],
+            "positive_poc": {"description": "payload executes",
+                             "evidence_refs": ["evidence/resp.http"]},
+            "negative_control": {"description": "benign variant", "expected": "no execution",
+                                 "observed": "no execution", "equivalent": True,
+                                 "evidence_refs": ["evidence/neg.txt"]},
+            "expected_vs_observed": {"expected": "exec", "observed": "exec"},
+            "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        }
+        (self.eng / "findings.json").write_text(json.dumps([self.finding]), encoding="utf-8")
+        (self.eng / "reviews" / "RS-2026-001.verdict.json").write_text(json.dumps({
+            "verdict": "accepted", "reviewer": "xss-reflected-verify"}), encoding="utf-8")
+        (self.eng / "runtime" / "session.json").write_text(json.dumps({"session_id": "sess-1"}), encoding="utf-8")
+        self.repo = self.tmp / "repo"
+        adir = self.repo / ".claude" / "agents"
+        adir.mkdir(parents=True)
+        (adir / "xss-reflected-verify.md").write_text(
+            "---\nname: xss-reflected-verify\nmodel: sonnet\n---\nbody\n", encoding="utf-8")
+        self._env = _temp_key(self.tmp)
+        self._env.__enter__()
+        self.addCleanup(self._env.__exit__, None, None, None)
+
+    def _attest(self):
+        ml.record(self.eng, "executor", "xss", "opus", agent_id="leg-1", source="dispatch-explicit", attest=True)
+        ml.record(self.eng, "reviewer", "xss", "sonnet", agent_id="xss-reflected-verify",
+                  source="agent-frontmatter-pin", attest=True)
+        prov.emit_dispatch(self.eng, role="executor", model="opus", agent_id="leg-1", session_id="sess-1")
+        prov.attest_engagement(self.eng, repo=self.repo)
+
+    def _verdict_receipt(self):
+        p = next((self.eng / "runtime" / "provenance" / "receipts").glob("verdict-*.json"))
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def test_receipt_binds_contract_seal_vendor_and_identity(self):
+        self._attest()
+        res = prov.verify_engagement(self.eng)
+        self.assertTrue(res["ok"], res["errors"])
+        payload = self._verdict_receipt()["payload"]
+        self.assertRegex(payload["contract"]["negative_control_sha256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(payload["contract"]["positive_poc_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(payload["evidence_seal_sha256"], "seal-digest-1")
+        self.assertEqual(payload["reviewer_vendor"], "anthropic")
+        self.assertEqual(payload["reviewer_model_family"], "sonnet")
+        self.assertTrue(payload["reviewer_dispatch"]["model_ledger_entry_sha256"])
+        self.assertTrue(payload["reviewer_dispatch"]["dispatch_digest"])
+
+    def test_negative_control_tamper_after_attestation_detected(self):
+        self._attest()
+        f = json.loads((self.eng / "findings.json").read_text(encoding="utf-8"))
+        f[0]["negative_control"]["description"] = "rewritten after review"
+        (self.eng / "findings.json").write_text(json.dumps(f), encoding="utf-8")
+        res = prov.verify_engagement(self.eng)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("negative_control changed since attestation" in e for e in res["errors"]),
+                        res["errors"])
+
+    def test_negative_control_evidence_file_tamper_detected(self):
+        self._attest()
+        (self.eng / "evidence" / "neg.txt").write_text("tampered control\n", encoding="utf-8")
+        res = prov.verify_engagement(self.eng)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("negative-control digest changed" in e for e in res["errors"]), res["errors"])
+
+    def test_evidence_seal_tamper_detected(self):
+        self._attest()
+        mp = self.eng / "evidence" / "manifest.json"
+        doc = json.loads(mp.read_text(encoding="utf-8"))
+        doc["time_anchor"]["manifest_digest"] = "seal-digest-2"
+        mp.write_text(json.dumps(doc), encoding="utf-8")
+        res = prov.verify_engagement(self.eng)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("evidence-vault seal changed" in e for e in res["errors"]), res["errors"])
+
+    def test_reviewer_model_identity_replacement_detected(self):
+        self._attest()
+        lp = self.eng / "runtime" / "model_ledger.json"
+        led = json.loads(lp.read_text(encoding="utf-8"))
+        new_entry = {
+            "role": "reviewer", "category": "xss", "model": "opus", "model_family": "opus",
+            "vendor": "anthropic", "agent_id": "xss-reflected-verify",
+            "source": "agent-frontmatter-pin",
+        }
+        new_entry["attestation"] = prov.attest_entry(new_entry)
+        led["entries"] = [e for e in led["entries"] if e.get("role") != "reviewer"] + [new_entry]
+        lp.write_text(json.dumps(led, indent=2) + "\n", encoding="utf-8")
+        res = prov.verify_engagement(self.eng)
+        self.assertFalse(res["ok"])
+        joined = " ".join(res["errors"])
+        self.assertIn("no longer bound to its attested model-ledger entry", joined)
+        self.assertIn("reviewer model identity drift", joined)
+
+    def test_vendor_helper_matches_model_ledger_taxonomy(self):
+        for model in ("opus", "claude-sonnet-4-5", "deepseek/deepseek-v4.1-flash",
+                      "deepseek-v4-pro", "openai/gpt-4o", "mistral-large", "anthropic/claude-x", ""):
+            self.assertEqual(prov._vendor_of(model), ml.vendor_of(model), model)
+
+
 if __name__ == "__main__":
     unittest.main()

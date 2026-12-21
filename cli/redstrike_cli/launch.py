@@ -37,6 +37,7 @@ class Prepared:
     scope_sha256: str = ""           # fingerprint of the live scope.yaml at this launch
     scope_integrity_warning: str = ""  # set when the live scope.yaml drifted from the acknowledged one
     enablement_ask: str = ""         # (D4) one-line consolidated up-front enablement ask (gate-ON autonomous)
+    workflow_pin_warning: str = ""   # (P2) set when the skills/agents/policy drifted from the start pin
 
 
 def default_prompt(engagement_id: str) -> str:
@@ -254,6 +255,21 @@ def _seed_notebook(engagement_dir: Path, repo_root: Path, python_exe: str) -> No
         )
 
 
+def _load_workflow_pin(repo_root: Path):
+    """Path-load scripts/workflow_pin.py (P2 workflow SHA pin). None when absent/unimportable."""
+    try:
+        import importlib.util
+        p = Path(repo_root) / "scripts" / "workflow_pin.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_launch_workflow_pin", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001 - pinning is best-effort at launch
+        return None
+
+
 def prepare_runtime(
     engagement_dir: Path,
     repo_root: Path,
@@ -279,6 +295,17 @@ def prepare_runtime(
     # warns rather than blocks: scope legitimately evolves between runs (e.g. a discovered subdomain).
     scope_sha256 = auditmod.scope_fingerprint(scope_yaml)
     scope_integrity_warning = _verify_scope_integrity(engagement_dir, scope_sha256)
+
+    # P2 workflow pin: snapshot skills/agents/policy once at engagement start; on resume verify drift and
+    # surface it on the Prepared object (the CLI warns before launch; the completion gate enforces at close).
+    workflow_pin_warning = ""
+    wp_mod = _load_workflow_pin(repo_root)
+    if wp_mod is not None and hasattr(wp_mod, "ensure_at_start"):
+        try:
+            pin_res = wp_mod.ensure_at_start(engagement_dir, repo_root)
+            workflow_pin_warning = str((pin_res or {}).get("warning") or "")
+        except Exception:  # noqa: BLE001 - a pin failure never blocks a launch
+            workflow_pin_warning = ""
 
     # Track category coverage from the start (deterministic routing, not model discretion). The enablement
     # gate (D4): a declared `enablements:` block drives it in either mode; an AUTONOMOUS run defaults the gate
@@ -391,6 +418,7 @@ def prepare_runtime(
         scope_sha256=scope_sha256,
         scope_integrity_warning=scope_integrity_warning,
         enablement_ask=enablement_ask_note,
+        workflow_pin_warning=workflow_pin_warning,
     )
 
 

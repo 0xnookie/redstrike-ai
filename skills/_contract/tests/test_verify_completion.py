@@ -53,6 +53,27 @@ def valid_finding(**over) -> dict:
         "evidence": [{"type": "request_response", "ref": "findings/evidence/xss-1.txt",
                       "receipt_id": "operator-captured"}],
         "reproduction": ["Send `GET /search?q=<svg/onload=alert(1)>`", "Observe script execution"],
+        # P2 finding contract (positive PoC + equivalent negative control + expected-vs-observed + complete
+        # CVSS 3.1 base vector). A report-ready fixture carries it just as a real accepted finding does; the
+        # contract gate's own enforcement is covered in its dedicated tests.
+        "positive_poc": {
+            "description": "Send `<svg/onload=alert(1)>` in `q`; the response reflects it unescaped and executes.",
+            "evidence_refs": ["findings/evidence/xss-1.txt"],
+            "observed": "script executed in the response",
+        },
+        "negative_control": {
+            "description": "Send a benign `q=hello` variant against the same endpoint/context.",
+            "expected": "text reflected, no script executes",
+            "observed": "text reflected, no script executes",
+            "equivalent": True,
+            "evidence_refs": ["findings/evidence/xss-1.txt"],
+        },
+        "expected_vs_observed": {
+            "expected": "the unescaped payload executes in the response",
+            "observed": "script executed",
+            "result": "confirmed",
+        },
+        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",  # 7.5 High
         # Measured evidence-sufficiency score (W0.2 + B2): a real reviewer records this on every accepted
         # dynamic/Medium+ finding (score>=75 => PASS). A report-ready fixture carries it just as a real run does;
         # the B2 floor gate's own enforcement (absent block => open-proof-gap) is covered in its dedicated tests.
@@ -69,17 +90,29 @@ def valid_finding(**over) -> dict:
                              "rubric": {"reflection_vs_execution": "pass"}},
     }
     f.update(over)
+    if "cvss_vector" not in over:
+        # keep severity/CVSS consistent when a test overrides severity via valid_finding(severity=...)
+        f["cvss_vector"] = {
+            "critical": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "high": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            "medium": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "low": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "info": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
+        }.get(str(f.get("severity", "high")).lower(), f.get("cvss_vector"))
     return f
 
 
 def write_evidence(eng: pathlib.Path, finding: dict) -> None:
-    for item in finding.get("evidence", []):
-        ref = (item or {}).get("ref")
-        if ref:
-            p = eng / ref
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text("GET /search?q=<svg/onload=alert(1)>\n\nHTTP/1.1 200 OK\n<svg/onload=alert(1)>\n",
-                         encoding="utf-8")
+    refs = [(item or {}).get("ref") for item in finding.get("evidence", [])]
+    for key in ("positive_poc", "negative_control"):
+        blk = finding.get(key)
+        if isinstance(blk, dict):
+            refs += [r for r in (blk.get("evidence_refs") or []) if isinstance(r, str)]
+    for ref in dict.fromkeys(r for r in refs if r):
+        p = eng / ref
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("GET /search?q=<svg/onload=alert(1)>\n\nHTTP/1.1 200 OK\n<svg/onload=alert(1)>\n",
+                     encoding="utf-8")
 
 
 def write_verdicts(eng: pathlib.Path, findings=None) -> None:

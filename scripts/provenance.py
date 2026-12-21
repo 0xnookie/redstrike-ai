@@ -245,6 +245,26 @@ def _model_family(model) -> str:
     return re.sub(r"[^a-z]+", "-", re.sub(r"[0-9]+", "", s)).strip("-") or s
 
 
+def _vendor_of(model) -> str:
+    """Normalize a model string to its vendor token (mirrors scripts/model_ledger.vendor_of).
+
+    Kept local so provenance.py stays importable without model_ledger (model_ledger imports this module).
+    The taxonomy: claude/opus/sonnet/haiku -> anthropic; a provider slug before '/' wins; a deepseek token
+    -> deepseek; otherwise a digit-stripped token or 'unknown'."""
+    if not model:
+        return ""
+    s = str(model).strip().lower()
+    if not s:
+        return ""
+    if "claude" in s or any(tok in s for tok in ("opus", "sonnet", "haiku")):
+        return "anthropic"
+    if "deepseek" in s:
+        return "deepseek"
+    if "/" in s:
+        return s.split("/", 1)[0].strip() or "unknown"
+    return "unknown"
+
+
 def sign_envelope(kind: str, payload: dict, *, key_path=None) -> dict:
     seed = load_or_create_seed(key_path)
     pub = ed25519_public_key(seed)
@@ -446,30 +466,155 @@ def _resolve_evidence_ref(eng: Path, ref: str, base_dir: Path):
     return None
 
 
-def evidence_digest_for(eng: Path, finding_id: str) -> str:
-    """sha256 over the canonical sorted [{ref, sha256}] list of evidence referenced by finding_id.
-    Empty-string hash when the finding/evidence cannot be resolved (never raises)."""
-    items = {}
+def _read_findings_doc(path: Path):
+    """Parse a findings document that may be a bare LIST or a {findings, attack_chains} object."""
     try:
-        for ff in _findings_docs(eng):
-            doc = _load_json(ff)
-            for f in _iter_findings(doc):
-                if str(f.get("id") or "") != str(finding_id):
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _finding_docs_for(eng: Path, finding_id: str):
+    """Yield (findings_file, finding_obj) pairs matching finding_id across all findings layouts."""
+    for ff in _findings_docs(eng):
+        doc = _read_findings_doc(ff)
+        if doc is None:
+            continue
+        for f in _iter_findings(doc):
+            if str(f.get("id") or "") == str(finding_id):
+                yield ff, f
+
+
+def evidence_seal_sha256(eng: Path) -> str | None:
+    """The sealed evidence-vault digest (evidence/manifest.json time_anchor.manifest_digest, else the raw
+    file sha256), or None when the vault was never sealed. Binds verdict receipts to the evidence seal."""
+    try:
+        mp = Path(eng) / "evidence" / "manifest.json"
+        if not mp.is_file():
+            return None
+        doc = _load_json(mp)
+        anchor = doc.get("time_anchor") if isinstance(doc, dict) else None
+        if isinstance(anchor, dict) and isinstance(anchor.get("manifest_digest"), str) and anchor["manifest_digest"]:
+            return anchor["manifest_digest"]
+        return sha256_file(mp)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def evidence_digest_for(eng: Path, finding_id: str) -> str:
+    """sha256 over the canonical sorted [{ref, sha256}] list of EVERY artifact a finding cites: its main
+    `evidence[]` refs PLUS the `positive_poc.evidence_refs` and `negative_control.evidence_refs` (P2 contract),
+    plus the evidence-vault seal digest when the vault was sealed (`__evidence_seal__`). So a verdict receipt
+    binds the reviewer's decision to the positive proof, the negative control, AND the evidence seal (not only
+    the legacy evidence[] list). Hash of "[]" when the finding has no refs; never raises."""
+    items: dict[str, str] = {}
+    try:
+        for ff, f in _finding_docs_for(eng, finding_id):
+            for ev in (f.get("evidence") or []):
+                if not isinstance(ev, dict):
                     continue
-                for ev in (f.get("evidence") or []):
-                    if not isinstance(ev, dict):
+                ref = ev.get("ref")
+                fp = _resolve_evidence_ref(eng, ref, ff.parent)
+                if fp is not None:
+                    items[str(ref)] = sha256_file(fp)
+                elif isinstance(ev.get("sha256"), str):
+                    items[str(ref)] = ev["sha256"]
+            for block_key, prefix in (("positive_poc", "positive_poc"), ("negative_control", "negative_control")):
+                blk = f.get(block_key)
+                if not isinstance(blk, dict):
+                    continue
+                refs = blk.get("evidence_refs")
+                if not isinstance(refs, list):
+                    continue
+                for ref in refs:
+                    if not isinstance(ref, str) or not ref.strip():
                         continue
-                    ref = ev.get("ref")
                     fp = _resolve_evidence_ref(eng, ref, ff.parent)
                     if fp is not None:
-                        key = str(ref)
-                        items[key] = sha256_file(fp)
-                    elif isinstance(ev.get("sha256"), str):
-                        items[str(ref)] = ev["sha256"]
+                        items[f"{prefix}:{ref}"] = sha256_file(fp)
+                    else:
+                        items[f"{prefix}:{ref}"] = "MISSING"
+        seal = evidence_seal_sha256(eng)
+        if seal:
+            items["__evidence_seal__"] = seal
         canon = [{"ref": k, "sha256": items[k]} for k in sorted(items)]
         return sha256_bytes(canonical_json(canon))
     except Exception:  # noqa: BLE001
         return hashlib.sha256(b"").hexdigest()
+
+
+def contract_digest_for(eng: Path, finding_id: str) -> dict:
+    """Canonical sha256 of the finding's P2 contract blocks (positive_poc, negative_control,
+    expected_vs_observed) plus cvss_vector; None for an absent block. Binds a reviewer verdict receipt to the
+    exact negative control and expected-vs-observed claim it reviewed."""
+    out = {"negative_control_sha256": None, "positive_poc_sha256": None,
+           "expected_vs_observed_sha256": None, "cvss_vector_sha256": None}
+    try:
+        for _ff, f in _finding_docs_for(eng, finding_id):
+            for key, out_key in (("negative_control", "negative_control_sha256"),
+                                 ("positive_poc", "positive_poc_sha256"),
+                                 ("expected_vs_observed", "expected_vs_observed_sha256")):
+                blk = f.get(key)
+                if blk is not None:
+                    out[out_key] = sha256_bytes(canonical_json(blk))
+            vec = f.get("cvss_vector")
+            if isinstance(vec, str) and vec.strip():
+                out["cvss_vector_sha256"] = sha256_bytes(vec.strip().encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _reviewer_dispatch_binding(eng: Path, reviewer: str) -> dict:
+    """Bind a reviewer verdict to the dispatcher-attested model-ledger entries for that reviewer and to any
+    reviewer-role dispatch receipts. `model_ledger_entry_sha256` is the canonical body hash of each matching
+    ledger entry (without its attestation field), so a verdict receipt proves WHICH attested model identity
+    produced the review rather than a self-reported model string."""
+    entries = []
+    try:
+        led = _load_json(eng / "runtime" / "model_ledger.json")
+        entries = led.get("entries") if isinstance(led.get("entries"), list) else []
+    except Exception:  # noqa: BLE001
+        entries = []
+    matched = []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        role = str(e.get("role") or "")
+        agent_id = str(e.get("agent_id") or "")
+        if reviewer and agent_id == reviewer:
+            matched.append(e)
+        elif reviewer in ("exhaustion-adversary", "recall-audit") and role == "exhaustion-adversary":
+            matched.append(e)
+        elif reviewer == "adversarial-verify" and role == "secondary-review":
+            matched.append(e)
+    if not matched and reviewer:
+        # fallback: a reviewer-role entry whose agent_id is absent (legacy ledger) still counts as a binding
+        for e in entries:
+            if isinstance(e, dict) and str(e.get("role") or "") in ("reviewer", "secondary-review", "exhaustion-adversary") \
+                    and not e.get("agent_id"):
+                matched.append(e)
+    hashes = sorted({sha256_bytes(canonical_json(_entry_body(e))) for e in matched})
+    # reviewer-role dispatch receipts (emit_dispatch may be called for reviewer roles on future paths)
+    rec_ids = []
+    try:
+        for p in sorted(receipts_dir(eng).glob("dispatch-*.json")):
+            env = _load_json(p)
+            payload = env.get("payload") if isinstance(env, dict) else None
+            if not isinstance(payload, dict):
+                continue
+            role = str(payload.get("role") or "")
+            if role in ("reviewer", "secondary-review", "exhaustion-adversary") or (
+                    reviewer and str(payload.get("agent_id") or "") == reviewer):
+                rec_ids.append(p.name)
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "reviewer": reviewer,
+        "model_ledger_entry_sha256": hashes,
+        "dispatch_receipt_ids": rec_ids,
+        "dispatch_digest": sha256_bytes(canonical_json(rec_ids)),
+    }
 
 
 def _reviewer_model(eng: Path, reviewer: str, repo: Path | None) -> str | None:
@@ -568,6 +713,7 @@ def attest_verdict_files(eng, repo=None, *, key_path=None) -> list[dict]:
                 else:
                     reviewer = _verdict_file_id(rel) + "-verify"
             finding_id = _verdict_file_id(rel)
+            reviewer_model = _reviewer_model(eng_p, reviewer, repo_p)
             payload = {
                 "ts": _utcnow(),
                 "engagement": eng_p.name,
@@ -576,9 +722,14 @@ def attest_verdict_files(eng, repo=None, *, key_path=None) -> list[dict]:
                 "finding_id": finding_id,
                 "reviewer": reviewer,
                 "verdict": data.get("verdict"),
-                "reviewer_model": _reviewer_model(eng_p, reviewer, repo_p),
+                "reviewer_model": reviewer_model,
+                "reviewer_model_family": _model_family(reviewer_model),
+                "reviewer_vendor": _vendor_of(reviewer_model),
                 "reviewer_prompt_sha256": _reviewer_prompt_sha(repo_p, reviewer),
                 "evidence_sha256": evidence_digest_for(eng_p, finding_id),
+                "evidence_seal_sha256": evidence_seal_sha256(eng_p),
+                "contract": contract_digest_for(eng_p, finding_id),
+                "reviewer_dispatch": _reviewer_dispatch_binding(eng_p, reviewer),
                 "engine_invocation": binding,
             }
             env = sign_envelope("verdict", payload, key_path=key_path)
@@ -734,6 +885,41 @@ def verify_engagement(eng) -> dict:
             errors.append(f"verdict file altered since attestation: {rel}")
         else:
             result["verdicts_covered"] += 1
+            payload = receipt_by_verdict[rel]
+            fid = payload.get("finding_id")
+            # P2 provenance tightening: bind the verdict receipt to the finding's evidence/negative control,
+            # the evidence seal, and the reviewer's attested model identity.
+            if isinstance(payload.get("evidence_sha256"), str) and payload["evidence_sha256"]:
+                if evidence_digest_for(eng_p, fid) != payload["evidence_sha256"]:
+                    errors.append(f"verdict receipt for {rel}: evidence / negative-control digest changed "
+                                  f"since attestation (finding {fid})")
+            if "evidence_seal_sha256" in payload:
+                if evidence_seal_sha256(eng_p) != payload.get("evidence_seal_sha256"):
+                    errors.append(f"verdict receipt for {rel}: evidence-vault seal changed since attestation")
+            if isinstance(payload.get("contract"), dict):
+                cur_contract = contract_digest_for(eng_p, fid)
+                for key in ("negative_control_sha256", "positive_poc_sha256",
+                            "expected_vs_observed_sha256", "cvss_vector_sha256"):
+                    if payload["contract"].get(key) != cur_contract.get(key):
+                        errors.append(f"verdict receipt for {rel}: {key.replace('_sha256', '')} changed "
+                                      f"since attestation (finding {fid})")
+            pinned = payload.get("reviewer_dispatch")
+            if isinstance(pinned, dict):
+                cur_bind = _reviewer_dispatch_binding(eng_p, str(payload.get("reviewer") or ""))
+                pinned_hashes = set(pinned.get("model_ledger_entry_sha256") or [])
+                cur_hashes = set(cur_bind.get("model_ledger_entry_sha256") or [])
+                if pinned_hashes and not (pinned_hashes & cur_hashes):
+                    errors.append(f"verdict receipt for {rel}: reviewer model identity is no longer bound to "
+                                  f"its attested model-ledger entry (reviewer {payload.get('reviewer')!r})")
+                for rid in (pinned.get("dispatch_receipt_ids") or []):
+                    if not (rdir / str(rid)).is_file():
+                        errors.append(f"verdict receipt for {rel}: bound reviewer dispatch receipt missing: {rid}")
+            rm = payload.get("reviewer_model")
+            if isinstance(rm, str) and rm:
+                cur_rm = _reviewer_model(eng_p, str(payload.get("reviewer") or ""), None)
+                if cur_rm and cur_rm != rm:
+                    errors.append(f"verdict receipt for {rel}: reviewer model identity drift "
+                                  f"(attested {rm!r}, ledger/{cur_rm!r})")
     for rel in receipt_by_verdict:
         if rel not in current:
             errors.append(f"attested verdict file is missing: {rel}")

@@ -420,6 +420,94 @@ def _try_import_provenance():
         return None
 
 
+def _try_import_workflow_pin():
+    """Path-import scripts/workflow_pin.py (P2 engagement-start workflow SHA pin). None on failure."""
+    try:
+        import importlib.util
+        p = _repo_root() / "scripts" / "workflow_pin.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_workflow_pin", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _try_import_objective_dag():
+    """Path-import scripts/objective_dag.py (P2 versioned objective DAG). None on failure."""
+    try:
+        import importlib.util
+        p = _repo_root() / "scripts" / "objective_dag.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_objective_dag", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _workflow_pin_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings, summary) for the P2 engagement-start workflow SHA pin.
+
+    A pin is written by ``launch.prepare_runtime`` at engagement start. When it is present, the current
+    skills / agents / policy scripts must still match it. Drift is a warning while hunting and HARD once
+    the gates arm (so an upgrade or prompt edit cannot silently alter the methodology mid-engagement). A
+    legacy engagement with no pin gets a visible warning only (never a false hard fail)."""
+    wp = _try_import_workflow_pin()
+    if wp is None:
+        return [], [], {"present": None, "ok": None, "reason": "scripts/workflow_pin.py not importable"}
+    try:
+        res = wp.verify_pin(eng, _repo_root())
+    except Exception as e:  # noqa: BLE001 - a pin read must never crash the completion gate
+        return [], [], {"present": None, "ok": None, "reason": f"workflow pin check error: {type(e).__name__}"}
+    summary = dict(res) if isinstance(res, dict) else {"present": False, "ok": False, "reason": "bad result"}
+    if not summary.get("present"):
+        summary["warned"] = True
+        return [], [("workflow pin: no runtime/workflow_pin.json for this engagement - the workflow "
+                     "(skills/agents/policy) it ran on is not pinned (legacy engagement; not a hard fail). "
+                     "New launcher runs pin at engagement start. [warning]")], summary
+    if summary.get("ok"):
+        return [], [], summary
+    armed = _gates_armed(eng, findings)
+    why = str(summary.get("reason") or "workflow drifted from the engagement-start pin")
+    detail = f"{why}. Re-pin intentionally with `redstrike workflow pin <eng> --force` after reviewing the drift."
+    if armed:
+        return [f"workflow-pin gate FAILED (report/close present -> the skills/agents/policy workflow must "
+                f"still match the engagement-start SHA snapshot): {detail}"], [], summary
+    return [], [f"workflow pin: {detail} [becomes a hard gate once a report exists]"], summary
+
+
+def _objective_dag_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings, summary) for the P2 versioned objective/evidence DAG.
+
+    Opt-in artifact (``runtime/objective_dag.json``): no file -> no-op. When present its integrity
+    (ids/revisions/prerequisites/cycle-free/evidence refs) and blocked objectives (transitive blocking
+    after a revocation) are checked; a soft warning while hunting, HARD once the gates arm."""
+    od = _try_import_objective_dag()
+    if od is None or not hasattr(od, "engagement_dag_check"):
+        return [], [], {"present": None, "ok": None, "reason": "scripts/objective_dag.py not importable"}
+    try:
+        errs, warns, summary = od.engagement_dag_check(eng)
+    except Exception as e:  # noqa: BLE001 - a DAG read must never crash the completion gate
+        return [], [], {"present": None, "ok": None, "reason": f"objective DAG check error: {type(e).__name__}"}
+    summary = dict(summary) if isinstance(summary, dict) else {"present": False}
+    errs = [str(x) for x in (errs or [])]
+    warns = [str(x) for x in (warns or [])]
+    if not summary.get("present"):
+        return [], [], summary
+    if not errs:
+        return [], warns, summary
+    armed = _gates_armed(eng, findings)
+    if armed:
+        return [f"objective-dag gate (report/close present -> the objective DAG must be consistent and no "
+                f"objective may be left blocked by a revoked prerequisite): {e}" for e in errs], warns, summary
+    return [], [f"objective DAG: {e} [becomes a hard gate once a report exists]" for e in errs] + warns, summary
+
+
 def _provenance_check(eng: Path, findings: list) -> tuple:
     """(hard_errors, warnings, summary) for launcher-signed provenance (P0).
 
@@ -2014,6 +2102,159 @@ def _cvss_drift_check(eng: Path, findings: list, cvss_mod) -> tuple:
     return hard, warns
 
 
+# --- P2 FINDING CONTRACT gate: positive PoC + equivalent negative control + expected-vs-observed + CVSS --- #
+# A finding that reaches reporting must be a CONTROLLED proof, not a one-armed assertion:
+#   * `positive_poc` - the proof that the claimed effect occurred (description + evidence refs that resolve);
+#   * `negative_control` - an EQUIVALENT control (benign variant differing only in the tested factor) that
+#     did NOT produce the effect, with its own evidence refs and expected/observed outcome;
+#   * `expected_vs_observed` - the observable named BEFORE firing vs what was observed;
+#   * `cvss_vector` - a COMPLETE CVSS 3.1 base vector (all 8 base metrics, CVSS:3.1 prefix).
+# The schema keeps the fields OPTIONAL for backward compatibility (legacy fixtures/persisted findings
+# still validate), while this gate enforces them on every accepted/blocked (reportable) finding:
+# warn mid-hunt, HARD once the gates arm (same escalation shape as the sibling gates).
+_CVSS31_BASE_VALUES = {
+    "AV": {"N", "A", "L", "P"},
+    "AC": {"L", "H"},
+    "PR": {"N", "L", "H"},
+    "UI": {"N", "R"},
+    "S": {"U", "C"},
+    "C": {"H", "L", "N"},
+    "I": {"H", "L", "N"},
+    "A": {"H", "L", "N"},
+}
+_CVSS31_BASE_KEYS = ("AV", "AC", "PR", "UI", "S", "C", "I", "A")
+
+
+def _cvss31_base_problem(vector) -> str:
+    """Return why `vector` is NOT a complete CVSS 3.1 base vector, or '' when it is complete."""
+    if not isinstance(vector, str) or not vector.strip():
+        return "cvss_vector is missing (a complete CVSS:3.1 base vector is required)"
+    v = vector.strip()
+    if not v.startswith("CVSS:3.1/"):
+        return f"cvss_vector must start with 'CVSS:3.1/' (got {v[:24]!r})"
+    parts = [p for p in v.split("/") if p]
+    metrics: dict[str, str] = {}
+    for part in parts[1:]:
+        if ":" not in part:
+            return f"cvss_vector has a malformed component {part!r}"
+        k, val = part.split(":", 1)
+        if k in metrics:
+            return f"cvss_vector repeats base metric '{k}'"
+        metrics[k] = val
+    missing = [k for k in _CVSS31_BASE_KEYS if k not in metrics]
+    if missing:
+        return f"cvss_vector is incomplete - missing base metric(s): {', '.join(missing)}"
+    for k in _CVSS31_BASE_KEYS:
+        allowed = _CVSS31_BASE_VALUES[k]
+        if metrics[k] not in allowed:
+            return f"cvss_vector base metric {k}={metrics[k]!r} not in {sorted(allowed)}"
+    # Temporal/environmental metrics are tolerated; only the base vector completeness is enforced.
+    return ""
+
+
+def _safe_contract_ref(eng: Path, ref) -> str | None:
+    """Resolve an engagement-relative evidence ref for the finding contract; error string or None."""
+    s = str(ref or "").strip()
+    if not s:
+        return "empty evidence ref"
+    if os.path.isabs(s) or re.match(r"^[A-Za-z]:[\\/]", s):
+        return f"evidence ref must be engagement-relative, not absolute: {s!r}"
+    norm = s.replace("\\", "/")
+    if ".." in norm.split("/"):
+        return f"evidence ref escapes the engagement (path traversal): {s!r}"
+    p = (eng / norm).resolve()
+    try:
+        p.relative_to(eng.resolve())
+    except Exception:
+        return f"evidence ref resolves outside the engagement: {s!r}"
+    if not p.is_file():
+        return f"evidence ref does not exist: {s!r}"
+    try:
+        if p.stat().st_size == 0:
+            return f"evidence ref is an empty file: {s!r}"
+    except OSError:
+        return f"evidence ref unreadable: {s!r}"
+    return None
+
+
+def _finding_contract_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings) for the P2 finding contract (positive PoC + equivalent negative control +
+    expected-vs-observed + complete CVSS 3.1 base vector). Scope: every reportable (accepted/blocked)
+    finding. Warn mid-hunt, HARD once the gates arm. Never touches recall: it routes to needs-evidence /
+    open-proof-gap, never reject-FP."""
+    armed = _gates_armed(eng, findings)
+    hard, warns = [], []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        verdict, _ = _review_of(f, eng)
+        if verdict not in ("accepted", "blocked"):
+            continue
+        fid = f.get("id", "<no-id>")
+        problems: list[str] = []
+        # 1. positive_poc
+        pp = f.get("positive_poc")
+        if not isinstance(pp, dict) or not pp:
+            problems.append("missing positive_poc (the proof that the claimed effect occurred, with evidence refs)")
+        else:
+            if not str(pp.get("description") or "").strip():
+                problems.append("positive_poc.description is empty")
+            refs = pp.get("evidence_refs")
+            if not isinstance(refs, list) or not refs:
+                problems.append("positive_poc.evidence_refs is missing/empty")
+            else:
+                for ref in refs:
+                    bad = _safe_contract_ref(eng, ref)
+                    if bad:
+                        problems.append(f"positive_poc.{bad}")
+        # 2. equivalent negative_control
+        nc = f.get("negative_control")
+        if not isinstance(nc, dict) or not nc:
+            problems.append("missing negative_control (an equivalent benign variant with expected/observed + "
+                            "evidence refs)")
+        else:
+            if not str(nc.get("description") or "").strip():
+                problems.append("negative_control.description is empty")
+            if nc.get("equivalent") is not True:
+                problems.append("negative_control.equivalent must be true (the control must differ only in the "
+                                "tested factor)")
+            for key in ("expected", "observed"):
+                if not str(nc.get(key) or "").strip():
+                    problems.append(f"negative_control.{key} is empty")
+            nrefs = nc.get("evidence_refs")
+            if not isinstance(nrefs, list) or not nrefs:
+                problems.append("negative_control.evidence_refs is missing/empty")
+            else:
+                for ref in nrefs:
+                    bad = _safe_contract_ref(eng, ref)
+                    if bad:
+                        problems.append(f"negative_control.{bad}")
+        # 3. expected_vs_observed
+        evo = f.get("expected_vs_observed")
+        if not isinstance(evo, dict) or not evo:
+            problems.append("missing expected_vs_observed (expected observable vs observed result)")
+        else:
+            for key in ("expected", "observed"):
+                if not str(evo.get(key) or "").strip():
+                    problems.append(f"expected_vs_observed.{key} is empty")
+        # 4. complete CVSS 3.1 base vector
+        cvss_problem = _cvss31_base_problem(f.get("cvss_vector"))
+        if cvss_problem:
+            problems.append(cvss_problem)
+        if not problems:
+            continue
+        msg = (f"{fid} accepted/reportable finding violates the finding contract: " + "; ".join(problems) +
+               ". Add the positive PoC + equivalent negative control + expected-vs-observed and a complete "
+               "CVSS:3.1 base vector, or route the finding to needs-evidence / open-proof-gap (never reject-FP).")
+        if armed:
+            hard.append("finding-contract gate (report/close present -> every accepted/reportable finding must "
+                        "carry positive_poc, equivalent negative_control, expected_vs_observed and a complete "
+                        f"CVSS:3.1 base vector): {msg}")
+        else:
+            warns.append(msg + " [becomes a hard gate once a report exists]")
+    return hard, warns
+
+
 # --- VRT-governance HARD gate (L-B) ------------------------------------------------------------- #
 # A FABRICATED VRT category once shipped in a bug-bounty submission (an operator caught it). On a
 # program-flagged bug-bounty engagement — scope.yaml program.platform != none AND program.taxonomy ==
@@ -2778,8 +3019,66 @@ def _vendor_cross_check(eng: Path, findings: list) -> tuple:
         verif_vendors.add(adv)
     if verif_vendors - exec_vendors:
         # A reviewer/adversary ran on a DIFFERENT vendor than the non-anchor executor (ideally the anchor) ->
-        # cross-vendor verification is satisfied -> GREEN.
-        return [], []
+        # cross-vendor verification is satisfied at engagement altitude -> GREEN, EXCEPT (P2) a per-finding
+        # audit can still show THIS High/Critical finding's own reviewer ran on the same non-anchor vendor
+        # (another finding's cross-vendor reviewer must not launder it). A model_ledger without the new helper
+        # keeps the legacy engagement-level behaviour unchanged.
+        audit_fn = getattr(ml, "finding_reviewer_vendor_audit", None)
+        if not callable(audit_fn):
+            return [], []
+        armed = _gates_armed(eng, findings)
+        hard, warns = [], []
+        for f in in_scope:
+            fid = f.get("id", "<no-id>")
+            f_verdict, f_reviewer = _review_of(f, eng)
+            sr = f.get("secondary_review") if isinstance(f.get("secondary_review"), dict) else {}
+            sec_reviewer = str(sr.get("reviewer") or "")
+            if not sec_reviewer:
+                for vp in [eng / "reviews" / f"{fid}.secondary.verdict.json"] + \
+                        sorted(eng.glob(f"*/reviews/{fid}.secondary.verdict.json")):
+                    if vp.is_file():
+                        try:
+                            sec_reviewer = str((json.loads(vp.read_text(encoding="utf-8")) or {})
+                                               .get("reviewer") or "")
+                        except Exception:  # noqa: BLE001
+                            sec_reviewer = ""
+                        break
+            cat = str(f.get("_rs_source_skill") or "")
+            if not cat and f_reviewer.endswith("-verify"):
+                cat = f_reviewer[:-len("-verify")]
+            try:
+                audit = audit_fn(eng, reviewer=str(f_reviewer or ""), secondary_reviewer=sec_reviewer,
+                                 category=cat or None, finding_id=fid)
+            except Exception:  # noqa: BLE001
+                audit = {}
+            if not isinstance(audit, dict) or not audit.get("applicable"):
+                continue
+            if not (audit.get("same_vendor") or audit.get("unmeasured")):
+                continue
+            is_chain = bool(f.get("composite") or f.get("_composite"))
+            what = ("composite/chain finding" if is_chain
+                    else f"accepted {str(f.get('severity', '')).lower()}-severity finding")
+            if audit.get("same_vendor"):
+                msg = (f"{fid} ({what}): PER-FINDING same-vendor verification - {audit.get('reason')}. "
+                       f"Another finding's cross-vendor reviewer does not verify THIS finding; re-review it on "
+                       f"a reviewer of a different vendor (ideally the anchor '{anchor}') and record the "
+                       f"dispatch (scripts/model_ledger.py record --role reviewer --category {cat or '<class>'} "
+                       f"--model <anchor-model> --agent-id {f_reviewer or '<class>-verify'}); hold the finding "
+                       f"at NEEDS-EVIDENCE / open-proof-gap until that cross-vendor re-review lands (recall-"
+                       f"safe - bounced for re-review, never dropped).")
+                if armed:
+                    hard.append("per-finding cross-vendor gate (report present -> a High/Critical or composite "
+                                "finding's OWN reviewer must be of a different vendor than its non-anchor "
+                                f"executor): {msg}")
+                else:
+                    warns.append(msg + " [becomes a hard gate once a report exists]")
+            else:
+                warn = (f"{fid} ({what}): {audit.get('reason')}. Record the reviewer model identity "
+                        f"(scripts/model_ledger.py record --role reviewer --model <model> "
+                        f"--agent-id {f_reviewer or '<class>-verify'}) so cross-vendor verification for this "
+                        f"finding is a measured fact. [warning - recall-safe, never a hard fail]")
+                warns.append(warn)
+        return hard, warns
     armed = _gates_armed(eng, findings)
     exec_desc = ", ".join(non_anchor_execs)
     hard, warns = [], []
@@ -3261,6 +3560,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # potential_severity) is drift — a warning while hunting, HARD once a report exists.
     cvss_errors, cvss_warns = _cvss_drift_check(eng, findings, cvss_mod)
     top_warnings.extend(cvss_warns)
+    # Finding-contract gate (P2): every accepted/reportable finding must carry a positive_poc, an
+    # equivalent negative_control, expected_vs_observed and a complete CVSS 3.1 base vector. Warn while
+    # hunting, HARD once the gates arm. Schema keeps the fields optional for backward compatibility.
+    contract_errors, contract_warns = _finding_contract_check(eng, findings)
+    top_warnings.extend(contract_warns)
     # VRT-governance gate (L-B): on a bug-bounty engagement (scope program.platform != none AND
     # program.taxonomy == vrt), every accepted in-scope reportable finding must carry a valid,
     # non-inflated VRT whose path resolves in the pinned taxonomy. No-op for an ordinary pentest. Warn
@@ -3326,6 +3630,15 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # before close, HARD once armed; a legacy engagement with no receipts gets a visible warning only.
     provenance_errors, provenance_warns, provenance_summary = _provenance_check(eng, findings)
     top_warnings.extend(provenance_warns)
+    # P2 WORKFLOW-PIN gate: when the engagement-start runtime/workflow_pin.json exists, the current
+    # skills / agents / policy scripts must still match its SHA snapshot. Warn mid-hunt, HARD once armed;
+    # a legacy engagement with no pin gets a visible warning only.
+    workflow_pin_errors, workflow_pin_warns, workflow_pin_summary = _workflow_pin_check(eng, findings)
+    top_warnings.extend(workflow_pin_warns)
+    # P2 OBJECTIVE-DAG gate: opt-in runtime/objective_dag.json integrity + transitive blocking after a
+    # revoked fact. No file -> no-op. Warn mid-hunt, HARD once armed.
+    objective_dag_errors, objective_dag_warns, objective_dag_summary = _objective_dag_check(eng, findings)
+    top_warnings.extend(objective_dag_warns)
     # Deliverable-consistency gate (R4): a report/attestation must not assert a clean/hardened posture
     # while recall gaps are unadjudicated or the run was degraded/failed. HARD once a report exists.
     deliverable_errors = _deliverable_consistency_errors(eng, findings)
@@ -3393,13 +3706,15 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not dup_errors) and (not integrity_errors) and (not recall_errors)
                and (not chain_errors) and (not diagnostics_errors)
                and (not whitebox_errors) and (not candidate_errors)
-               and (not cvss_errors) and (not vrt_errors) and (not evidence_errors)
+               and (not cvss_errors) and (not contract_errors)
+               and (not vrt_errors) and (not evidence_errors)
                and (not exec_prov_errors) and (not evscore_errors)
                and (not secondary_errors) and (not exhaustion_errors)
                and (not deliverable_errors) and (not coverage_floor_errors)
                and (not recon_depth_errors) and (not objective_errors)
                and (not fp_control_errors) and (not reviewer_xmodel_errors)
                and (not vendor_xvendor_errors) and (not provenance_errors)
+               and (not workflow_pin_errors) and (not objective_dag_errors)
                and (not recon_source_errors)
                and (not subdomain_errors) and (not recon_converge_errors))
 
@@ -3416,6 +3731,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "whitebox_errors": whitebox_errors,
                           "candidate_reconciliation_errors": candidate_errors,
                           "cvss_drift_errors": cvss_errors,
+                          "finding_contract_errors": contract_errors,
                           "vrt_governance_errors": vrt_errors,
                           "independent_evidence_errors": evidence_errors,
                           "execution_provenance_errors": exec_prov_errors,
@@ -3434,6 +3750,10 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "vendor_cross_errors": vendor_xvendor_errors,
                           "provenance_errors": provenance_errors,
                           "provenance": provenance_summary,
+                          "workflow_pin_errors": workflow_pin_errors,
+                          "workflow_pin": workflow_pin_summary,
+                          "objective_dag_errors": objective_dag_errors,
+                          "objective_dag": objective_dag_summary,
                           "diversity": diversity_summary,
                           "results": results, "warnings": all_warnings,
                           "unreferenced_evidence": orphans, "cvss_available": bool(cvss_mod)}, indent=2))
@@ -3488,6 +3808,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "recomputed CVSS rating or be flagged demonstrated-vs-potential):")
             for cde in cvss_errors:
                 print(f"  - {cde}")
+        if contract_errors:
+            print("\n- finding-contract gate FAILED (an accepted/reportable finding lacks its positive PoC / "
+                  "equivalent negative control / expected-vs-observed / complete CVSS 3.1 base vector):")
+            for fce in contract_errors:
+                print(f"  - {fce}")
         if vrt_errors:
             print("\n✗ VRT-governance gate FAILED (a bug-bounty finding carries no VRT, a fabricated VRT "
                   "path, or an inflated priority):")
@@ -3575,6 +3900,16 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "dispatcher-attested model ledger must verify when provenance is present):")
             for pve in provenance_errors:
                 print(f"  - {pve}")
+        if workflow_pin_errors:
+            print("\n- workflow-pin gate FAILED (the skills/agents/policy workflow drifted from the "
+                  "engagement-start SHA snapshot):")
+            for wpe in workflow_pin_errors:
+                print(f"  - {wpe}")
+        if objective_dag_errors:
+            print("\n- objective-dag gate FAILED (the versioned objective/evidence DAG is inconsistent or an "
+                  "objective is blocked by a revoked prerequisite):")
+            for ode in objective_dag_errors:
+                print(f"  - {ode}")
         # Cross-model diversity (roadmap L-H) — a recorded, VISIBLE deliverable fact (never a hard gate):
         # was the `model:` pin's cross-model diversity actually achieved, or did it collapse to same-model?
         _div_mark = "✓" if diversity_summary.get("available") else ("⚠" if diversity_summary.get("warned") else "ℹ")
@@ -3662,6 +3997,10 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "vector/severity (don't hand-override the score); for a conservative under-statement set "
                   "potential_severity (demonstrated-vs-potential), for an argued over-statement set "
                   "severity_basis=argued-elevation + a severity_rationale, before reporting.")
+        if contract_errors:
+            print("An accepted/reportable finding violates the finding contract => add positive_poc, an "
+                  "equivalent negative_control (with evidence refs), expected_vs_observed and a complete "
+                  "CVSS:3.1 base vector, or route it to needs-evidence / open-proof-gap, before reporting.")
         if vrt_errors:
             print("A bug-bounty (program.taxonomy=vrt) finding is missing its VRT, points at a "
                   "fabricated VRT path, or claims an inflated priority => stamp/repair finding.vrt with a "
@@ -3740,6 +4079,14 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "teardown runs scripts/provenance.py --attest) after the verdicts and model ledger are final; "
                   "do not edit attested verdict/ledger files post-close. Run `python scripts/provenance.py "
                   "--verify --engagement <dir>` for the exact mismatches.")
+        if workflow_pin_errors:
+            print("Workflow pin drift => the skills/agents/policy changed after the engagement started. "
+                  "Review the drift (redstrike workflow verify <eng>), then re-pin explicitly with "
+                  "`redstrike workflow pin <eng> --force` if the change is intentional, before reporting.")
+        if objective_dag_errors:
+            print("The objective DAG is inconsistent or a revoked fact blocked a dependent objective => fix "
+                  "the DAG (scripts/objective_dag.py check) or re-drive/unblock the objective with fresh "
+                  "supporting evidence before reporting.")
     return gate_ok
 
 

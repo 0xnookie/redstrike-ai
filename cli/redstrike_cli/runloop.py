@@ -455,6 +455,21 @@ def _load_provenance(repo):
         return None
 
 
+def _load_workflow_pin(repo):
+    """Path-load scripts/workflow_pin.py (P2 workflow SHA pin). None on any failure (best-effort)."""
+    try:
+        import importlib.util
+        p = Path(repo) / "scripts" / "workflow_pin.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_runloop_workflow_pin", str(p))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def _load_close(repo):
     """Path-load scripts/close.py (its benchmark-scoring hooks resolve_benchmark_target / score_time_series are
     only reachable from close.py main() today — this lets the AUTONOMOUS teardown reuse them). scripts/ is not on
@@ -1970,6 +1985,23 @@ def close_artifacts(repo: Path, eng_dir: Path, *, emit=None) -> None:
             if isinstance(pres, dict) and not pres.get("error"):
                 emit(ui.info(f"provenance attested: {pres.get('receipts', 0)} signed receipt(s), "
                              f"{pres.get('verdicts_attested', 0)} verdict(s) bound to the dispatch trail"))
+    except Exception:
+        pass
+
+    # 4c. P2 WORKFLOW PIN -- verify the skills/agents/policy tree still matches the engagement-start SHA
+    #     snapshot (records runtime/workflow_pin_check.json; drift is surfaced, the completion gate enforces).
+    try:
+        wp = _load_workflow_pin(repo)
+        if wp is not None:
+            wres = wp.record_verification(eng, repo)
+            if not wres.get("present"):
+                emit(ui.warn("workflow pin: no runtime/workflow_pin.json for this engagement (legacy)"))
+            elif wres.get("ok"):
+                emit(ui.info(f"workflow pin verified: {wres.get('file_count', 0)} file(s) match the "
+                             f"engagement-start snapshot"))
+            else:
+                emit(ui.warn(f"workflow pin DRIFT: {wres.get('reason')} -- review with "
+                             f"`redstrike workflow verify <eng>`; re-pin explicitly if intentional"))
     except Exception:
         pass
 

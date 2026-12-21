@@ -36,7 +36,7 @@
         "proof_basis": { "enum": ["executed-live", "executed-lab", "static-unexecuted"], "description": "OPTIONAL, additive. The EVIDENTIARY basis of the finding: `executed-live` = demonstrated against the real in-scope target this engagement; `executed-lab` = demonstrated against a reconstructed/benchmark copy (not the live target); `static-unexecuted` = argued from code/config/version WITHOUT a dynamic proof (the reviewer caps confidence accordingly — a static-unexecuted finding can never be `confirmed` on dynamic grounds). Absent on legacy findings (treated as unspecified); the `*-verify` reviewer READS it to calibrate confidence but never BLOCKS on its absence." },
         "measured_impact": { "type": "object", "description": "OPTIONAL, additive — the attacker outcome as a NUMBER WITH A DENOMINATOR, so impact is a measured fact, not an adjective (e.g. 3 of 20 payload variants returned another tenant's rows; 17 were rejected). Sharpens the finding and resists inflation. The `*-verify` reviewer reads it; never blocks on its absence.", "additionalProperties": false, "properties": { "numerator": { "type": "integer", "minimum": 0, "description": "The attacker-favourable outcomes observed (e.g. payloads that returned cross-tenant data, accounts reached, records exfiltrated in the bounded demo)." }, "denominator": { "type": "integer", "minimum": 0, "description": "The attempts/scope the numerator is out of (e.g. payload variants tried, accounts probed) — what makes the numerator a RATE rather than a bare count." }, "unit": { "type": "string", "description": "What is being counted (e.g. `payload-variants`, `tenant-rows`, `accounts`). Keeps the ratio self-describing." }, "blocked_by": { "type": "string", "description": "OPTIONAL — the control/environment that capped the numerator below its potential (e.g. `rate-limit after 17 attempts`, `unseeded DB`), pairing with `potential_severity`/severity_basis to explain a demonstrated-vs-potential gap." } } },
         "composite": { "type": "boolean", "description": "True for a composite/kill-chain finding (from attack-chain-discovery) that re-states already-counted component findings. Reporting lists it under Attack Chains and EXCLUDES it from the severity counts (non-additive)." },
-        "cvss_vector": { "type": "string", "description": "CVSS 3.1 base vector. Compute it with scripts/cvss.py (do not hand-assert the score); the reviewer recomputes and flags drift. v4.0 vectors are not yet scored by the tool." },
+        "cvss_vector": { "type": "string", "description": "Complete CVSS 3.1 base vector (all 8 base metrics: AV/AC/PR/UI/S/C/I/A). Compute it with scripts/cvss.py (do not hand-assert the score); the reviewer recomputes and flags drift. The completion gate requires a complete CVSS:3.1 base vector on every accepted/reportable finding once the gates arm. v4.0 vectors are not yet scored by the tool." },
         "vrt": {
           "type": "object",
           "description": "OPTIONAL bug-bounty Vulnerability Rating Taxonomy (VRT) classification. Stamped only on a program-flagged bug-bounty engagement (scope.yaml program.taxonomy == vrt); ABSENT on an ordinary pentest finding, so existing findings are unaffected. Lifts the VRT determination out of the free-text `impact` string into a structured, validatable field. The `path`/`id` MUST resolve to a real node in the pinned taxonomy (skills/bug-bounty/refs/vrt/vulnerability-rating-taxonomy.json) — scripts/validate.py rejects a FABRICATED path — and `priority` may not be MORE severe than the node's taxonomy baseline unless `priority_basis` is `argued-elevation` with a non-empty `priority_rationale` (anti-INFLATION).",
@@ -58,6 +58,9 @@
           "items": { "$ref": "#/$defs/evidence" }
         },
         "reproduction": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Ordered steps to reproduce. Wrap every inline payload, request line, JSON body or command in Markdown backticks (e.g. `POST /tokens {\"username\":\"admin'-- -\"}`) so the console renders it verbatim as code." },
+        "positive_poc": { "$ref": "#/$defs/positive_poc", "description": "P2 finding contract: the positive proof-of-concept that demonstrates the claimed effect, with engagement-relative evidence refs. Optional in the schema for backward compatibility; the completion gate (verify_completion._finding_contract_check) requires it on every accepted/reportable finding (warn mid-hunt, HARD at close)." },
+        "negative_control": { "$ref": "#/$defs/negative_control", "description": "P2 finding contract: an EQUIVALENT negative control (a benign/inert variant differing only in the tested factor) with expected vs observed outcome and evidence refs. Proves the positive effect is caused by the claimed weakness and not noise. Required by the completion gate once the gates arm." },
+        "expected_vs_observed": { "$ref": "#/$defs/expected_vs_observed", "description": "P2 finding contract: the expected observable stated before firing vs the observed result. Required by the completion gate once the gates arm." },
         "impact": { "type": "string", "description": "What the evidence proves an attacker can do. Backtick any inline payload/command/JSON as in `reproduction`." },
         "remediation": { "type": "string", "description": "How to fix it. Backtick any inline code/config/payload." },
         "references": { "type": "array", "items": { "type": "string" } },
@@ -147,6 +150,43 @@
           }
         }
       ]
+    },
+    "positive_poc": {
+      "type": "object",
+      "description": "P2 finding contract: the positive proof-of-concept. `description` says what was fired; `evidence_refs` points at the captured artifacts under the engagement vault that show it (resolved and checked by the completion gate).",
+      "additionalProperties": false,
+      "required": ["description", "evidence_refs"],
+      "properties": {
+        "description": { "type": "string", "minLength": 3 },
+        "evidence_refs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "poc_script": { "type": "string", "description": "Optional path/name of the runnable PoC script backing the proof." },
+        "observed": { "type": "string", "description": "What the positive attempt produced." }
+      }
+    },
+    "negative_control": {
+      "type": "object",
+      "description": "P2 finding contract: an equivalent negative control. `equivalent` must be true (the control differs only in the tested factor); `expected` names the benign observable and `observed` records what actually happened; `evidence_refs` points at the control artifacts.",
+      "additionalProperties": false,
+      "required": ["description", "expected", "observed", "equivalent", "evidence_refs"],
+      "properties": {
+        "description": { "type": "string", "minLength": 3 },
+        "expected": { "type": "string", "minLength": 1 },
+        "observed": { "type": "string", "minLength": 1 },
+        "equivalent": { "type": "boolean" },
+        "evidence_refs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "rationale": { "type": "string", "description": "Optional note on why the control is equivalent (same endpoint/context, only the tested factor varied)." }
+      }
+    },
+    "expected_vs_observed": {
+      "type": "object",
+      "description": "P2 finding contract: the expected observable stated before firing vs the observed result.",
+      "additionalProperties": false,
+      "required": ["expected", "observed"],
+      "properties": {
+        "expected": { "type": "string", "minLength": 1 },
+        "observed": { "type": "string", "minLength": 1 },
+        "result": { "enum": ["confirmed", "refuted", "inconclusive"] }
+      }
     },
     "review": {
       "type": "object",

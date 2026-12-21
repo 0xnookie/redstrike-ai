@@ -50,19 +50,45 @@ def valid_finding(**over) -> dict:
         "status": "verified",
         "evidence": [{"type": "request_response", "ref": "findings/evidence/idor-1.txt"}],
         "reproduction": ["As user A request `GET /api/orders/2`", "Observe user B's order returned"],
+        "positive_poc": {
+            "description": "As user A request user B's order id; the response returns user B's order.",
+            "evidence_refs": ["findings/evidence/idor-1.txt"],
+        },
+        "negative_control": {
+            "description": "As user A request user A's own order id (the equivalent in-scope control).",
+            "expected": "user A's own order returned",
+            "observed": "user A's own order returned",
+            "equivalent": True,
+            "evidence_refs": ["findings/evidence/idor-negative.txt"],
+        },
+        "expected_vs_observed": {"expected": "user B's order is returned to user A",
+                                 "observed": "user B's order is returned to user A", "result": "confirmed"},
+        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "evidence_score": {"score": 90, "decision": "pass"},
         "review": {"verdict": "accepted", "reviewer": "idor-verify", "scope_ok": True},
     }
     f.update(over)
+    if "cvss_vector" not in over:
+        f["cvss_vector"] = {
+            "critical": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "high": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            "medium": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "low": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "info": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N",
+        }.get(str(f.get("severity", "high")).lower(), f.get("cvss_vector"))
     return f
 
 
 def write_evidence(eng: pathlib.Path, finding: dict) -> None:
-    for item in finding.get("evidence", []):
-        ref = (item or {}).get("ref")
-        if ref:
-            p = eng / ref
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text("GET /api/orders/2\n\nHTTP/1.1 200 OK\n{\"owner\":\"userB\"}\n", encoding="utf-8")
+    refs = [(item or {}).get("ref") for item in finding.get("evidence", [])]
+    for key in ("positive_poc", "negative_control"):
+        blk = finding.get(key)
+        if isinstance(blk, dict):
+            refs += [r for r in (blk.get("evidence_refs") or []) if isinstance(r, str)]
+    for ref in dict.fromkeys(r for r in refs if r):
+        p = eng / ref
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("GET /api/orders/2\n\nHTTP/1.1 200 OK\n{\"owner\":\"userB\"}\n", encoding="utf-8")
 
 
 def write_scope_json(eng: pathlib.Path, objectives) -> None:
