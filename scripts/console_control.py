@@ -79,6 +79,32 @@ import time
 from http import HTTPStatus
 from pathlib import Path
 
+_LOOPBACK_BINDS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def bind_is_loopback(host) -> bool:
+    return str(host or "").strip().lower() in _LOOPBACK_BINDS
+
+
+def bind_guard(host, *, allow_non_loopback: bool = False) -> tuple[bool, str]:
+    """P3 fail-closed bind policy for the launch-capable control plane.
+
+    A loopback bind is always allowed. A non-loopback bind (e.g. 0.0.0.0 inside a container) now
+    requires the explicit ``--allow-non-loopback`` flag; a bare ``REDSTRIKE_CONSOLE_HOST=0.0.0.0``
+    (or the old default behaviour) is refused so the plane cannot be exposed by accident. When the
+    flag is passed a warning is returned for the startup banner."""
+    if bind_is_loopback(host):
+        return True, ""
+    if allow_non_loopback:
+        return True, (f"WARNING: control plane bound to NON-LOOPBACK address {host!r} because "
+                      f"--allow-non-loopback was passed. Expose it ONLY behind a trusted boundary "
+                      f"(e.g. container port published to host 127.0.0.1); the bearer token + "
+                      f"Host/Origin checks remain the access control.")
+    return False, ("refusing to bind the launch-capable control plane to non-loopback address "
+                   f"{host!r} -- pass --allow-non-loopback explicitly if this is intentional "
+                   "(e.g. inside a container published to host loopback only)")
+
+
 # Reuse the read-only console: same dir, stdlib import.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import console  # type: ignore  # noqa: E402  (console.py — static serving + engagement discovery)
@@ -1707,7 +1733,17 @@ def main() -> int:
                          "behind a trusted boundary — e.g. a container published to the host loopback "
                          "(-p 127.0.0.1:8788:8788). The bearer token and the Host/Origin checks remain "
                          "the access control regardless of bind address.")
+    ap.add_argument("--allow-non-loopback", action="store_true", dest="allow_non_loopback",
+                    help="explicitly allow a non-loopback bind (e.g. 0.0.0.0 inside a container); "
+                         "refused by default so the launch-capable plane is not exposed by accident")
     args = ap.parse_args()
+
+    ok_bind, bind_msg = bind_guard(args.host, allow_non_loopback=getattr(args, "allow_non_loopback", False))
+    if not ok_bind:
+        print(bind_msg, file=sys.stderr)
+        return 2
+    if bind_msg:
+        print(bind_msg, file=sys.stderr)
 
     if not args.enable_control:
         print("refusing to start: this plane can LAUNCH engagements from the browser.", file=sys.stderr)

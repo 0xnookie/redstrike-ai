@@ -38,6 +38,7 @@ class Prepared:
     scope_integrity_warning: str = ""  # set when the live scope.yaml drifted from the acknowledged one
     enablement_ask: str = ""         # (D4) one-line consolidated up-front enablement ask (gate-ON autonomous)
     workflow_pin_warning: str = ""   # (P2) set when the skills/agents/policy drifted from the start pin
+    mcp_pin_warning: str = ""        # (P3) set when governed MCP server/tools drifted from the approved pin
 
 
 def default_prompt(engagement_id: str) -> str:
@@ -270,6 +271,21 @@ def _load_workflow_pin(repo_root: Path):
         return None
 
 
+def _load_mcp_pin(repo_root: Path):
+    """Path-load scripts/mcp_pin.py (P3 MCP definition/tool-descriptor pin). None when absent."""
+    try:
+        import importlib.util
+        p = Path(repo_root) / "scripts" / "mcp_pin.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_launch_mcp_pin", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def prepare_runtime(
     engagement_dir: Path,
     repo_root: Path,
@@ -381,6 +397,17 @@ def prepare_runtime(
         except OSError:
             pass
 
+    # P3 MCP pin: snapshot governed server configs + approve their tool descriptors at start; on
+    # resume verify drift (config or tool description/schema change) and surface it for re-approval.
+    mcp_pin_warning = ""
+    mp_mod = _load_mcp_pin(repo_root)
+    if mp_mod is not None and hasattr(mp_mod, "ensure_at_start"):
+        try:
+            mp_res = mp_mod.ensure_at_start(engagement_dir, proj)
+            mcp_pin_warning = str((mp_res or {}).get("warning") or "")
+        except Exception:  # noqa: BLE001 - a pin failure never blocks a launch
+            mcp_pin_warning = ""
+
     # Session id: claude REJECTS a reused `--session-id` ("Session ID … is already in use"),
     # so a fresh (non-resume) launch must mint a NEW id every time — reusing the stored one only
     # works through `--resume`. The stored id is therefore the resume anchor: the last fresh run's
@@ -419,6 +446,7 @@ def prepare_runtime(
         scope_integrity_warning=scope_integrity_warning,
         enablement_ask=enablement_ask_note,
         workflow_pin_warning=workflow_pin_warning,
+        mcp_pin_warning=mcp_pin_warning,
     )
 
 

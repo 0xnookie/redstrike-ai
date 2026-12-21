@@ -42,7 +42,18 @@ PORT="${REDSTRIKE_CONSOLE_PORT:-8788}"
 echo ":: Redstrike control plane starting — open  http://localhost:${PORT}/"
 echo ":: paste the bearer token below into the console's 'Control plane' view."
 
+HOST="${REDSTRIKE_CONSOLE_HOST:-0.0.0.0}"
+# P3: the control plane refuses a non-loopback bind unless --allow-non-loopback is explicit. In the
+# container we bind 0.0.0.0 (so Docker's port mapping can reach it) while docker-compose publishes the
+# port to host LOOPBACK only (127.0.0.1:8788:8788). Pass the flag only for that non-loopback bind.
+EXTRA_HOST_ARGS=()
+case "${HOST}" in
+  127.0.0.1|localhost|::1) ;;
+  *) EXTRA_HOST_ARGS=(--allow-non-loopback) ;;
+esac
+
 exec python3 scripts/console_control.py --enable-control \
-  --host "${REDSTRIKE_CONSOLE_HOST:-0.0.0.0}" \
+  --host "${HOST}" \
+  "${EXTRA_HOST_ARGS[@]}" \
   --port "${PORT}" \
   "${REDSTRIKE_TARGET:-engagements}"

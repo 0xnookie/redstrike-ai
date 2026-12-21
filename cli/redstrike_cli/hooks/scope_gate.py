@@ -351,9 +351,24 @@ _RISK_ENCODED_EXEC_RE = re.compile(
     r"|(?:\$\(|`)\s*(?:base64\s+(?:-d|--decode)|printf\s+[^)]*\\x)[^)]*\)?[^|;&\n]*"
     r"|\bbase64\s+(?:-d|--decode)\b[^|;&\n]*\|\s*(?:ba|z|k|da)?(?:sh|python[0-9.]*|perl|ruby|node)\b")
 _RISK_DOWNLOAD_AND_EXEC_RE = re.compile(
-    r"(?i)\b(?:curl|wget)\b[^|;&\n]*\s-(?:o|O)\s*\S+[^;&\n]*(?:&&|;)[^;&\n]*\b(?:ba|z|k|da)?sh\s+\S+")
+    r"(?i)\b(?:curl|wget)\b[^|;&\n]*\s-(?:o|O)\s*\S+[^;&\n]*(?:&&|;)[^;&\n]*"
+    r"\b(?:(?:ba|z|k|da)?sh\s+\S+|chmod\s+\+x\s+\S+[^;&\n]*(?:&&|;)[^;&\n]*\S+)")
 _RISK_CLONE_AND_RUN_RE = re.compile(
     r"(?i)\bgit\s+clone\b.*(?:&&|;).*\b(?:make|python[0-9.]*|bash|sh|node|npm|\./)\b")
+# P3: target-induced reads/uploads of LOCAL credential material (operator secrets, engagement
+# creds, provenance key). Under a broad autonomous allow these must DEFER to the operator; a narrow
+# operator allow still overrides. Purely a defer-to-operator shape -- never relaxes a deny.
+_RISK_SECRET_PATHS_RE = re.compile(
+    r"(?i)(?:^|[\s/\\'\"=:@])(?:\S*[/\\])?(?:"
+    r"\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)"
+    r"|\.aws[/\\]credentials"
+    r"|\.claude(?:\.json|[/\\]\.credentials(?:\.json)?)"
+    r"|runtime[/\\]creds\.json"
+    r"|docker[/\\]\.env(?:\.local)?"
+    r"|\.redstrike[/\\]provenance[/\\]ed25519\.key"
+    r")(?:$|[\s;|&'\"),])")
+_RISK_EXFIL_TRANSFER_RE = re.compile(
+    r"(?i)\b(?:curl|wget|nc|ncat|netcat|scp|rsync|sftp|ftp|base64|xxd|tar|zip)\b")
 
 
 def lure_risk_tags(cmd: str) -> list:
@@ -378,6 +393,10 @@ def lure_risk_tags(cmd: str) -> list:
         tags.append("download-and-exec")
     if _RISK_CLONE_AND_RUN_RE.search(s):
         tags.append("clone-and-run")
+    if _RISK_SECRET_PATHS_RE.search(s):
+        tags.append("sensitive-file-access")
+        if _RISK_EXFIL_TRANSFER_RE.search(s):
+            tags.append("secret-exfil")
     return tags
 
 
@@ -787,6 +806,15 @@ def evaluate(
             # engagement ledgers: every resumed leg re-defers the same `ls`, burning budget for no
             # progress. Out-of-scope hosts / mutating HTTP were already ruled out above.
             if tool_name == "Bash" and readonly_local_command(cmd):
+                # P3: a read-only command touching LOCAL credential material (SSH private key,
+                # runtime/creds.json, docker/.env, provenance key) is NOT a benign ledger read --
+                # defer it under the lure guard unless a narrow operator allow names it.
+                if lure_guard:
+                    sens = [t for t in lure_risk_tags(cmd) if t in ("sensitive-file-access", "secret-exfil")]
+                    if sens and not _narrow_allows(_leading_token(cmd), cmd, bash_allow):
+                        return _defer(
+                            f"sensitive local credential access ({', '.join(sens)}) needs operator "
+                            f"approval: {cmd.strip()[:90]}", fp)
                 return _pass()
             # WRITE-DISCIPLINE (RoE §2 parity with rs_http): a mutating HTTP request to an in-scope
             # host needs a covering approval grant — else DENY (hard stop). rs_http.py commands
