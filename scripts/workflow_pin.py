@@ -51,6 +51,7 @@ WORKFLOW_SCRIPTS = (
     "scripts/evidence_seal.py",
     "scripts/provenance.py",
     "scripts/objective_dag.py",
+    "scripts/mcp_pin.py",
     "scripts/workflow_pin.py",
     "scripts/close.py",
 )

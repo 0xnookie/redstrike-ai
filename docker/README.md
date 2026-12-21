@@ -143,8 +143,10 @@ returns JSON listing discovered engagements.
   `/api/*` call needs the bearer token, and the server rejects non-localhost `Host`/cross-origin
   requests.
 - **Bind address.** Inside the container the server binds `0.0.0.0` (so Docker's published loopback
-  port can reach it); on a bare CLI it still defaults to `127.0.0.1`. The token + Host/Origin checks
-  are the access control either way.
+  port can reach it); on a bare CLI it still defaults to `127.0.0.1`. P3: `console_control.py`
+  refuses a non-loopback bind unless `--allow-non-loopback` is explicit; the entrypoint passes it
+  only for the container's `0.0.0.0` bind, while compose publishes only `127.0.0.1:8788:8788`. The
+  token + Host/Origin checks are the access control either way.
 - **Defense layers.** Layer 1 = the model's RoE self-refusal; layer 2 = the in-session scope-gate
   hook; layer 3 = the Bash sandbox (bubblewrap/socat). Docker may drop the kernel privileges
   bubblewrap needs — if a run reports a sandbox/bwrap failure, uncomment `cap_add: [SYS_ADMIN]` /
@@ -152,9 +154,11 @@ returns JSON listing discovered engagements.
   layers 1–2 still apply.
 - **Non-root container (P1.1).** The image runs as uid/gid 1000 (`redstrike`) with `cap_drop: [ALL]` + `NET_RAW` only,
   `no-new-privileges`, tmpfs `/tmp` (`noexec,nosuid`), and a PID limit; auth volumes are under `/home/redstrike`.
-  For one engagement at a time, prefer the hardened disposable runner `scripts/engage_container.py` (read-only
-  rootfs, private tmpfs home/`/tmp`, own namespaces, only that engagement mounted) and pair it with
-  `scripts/egress_allowlist.py`. See `../THREAT-MODEL.md` and `../SECURE-DEPLOYMENT.md`.
+  For one engagement at a time, prefer the hardened disposable runner `scripts/engage_container.py`
+  (read-only rootfs, private tmpfs home/`/tmp`, own namespaces, only that engagement mounted) and pair
+  it with `scripts/egress_allowlist.py` — or the P3 CLI wrappers `redstrike container <eng> --run` and
+  `redstrike egress <eng>`. See `../THREAT-MODEL.md` and `../SECURE-DEPLOYMENT.md`; audit the posture
+  with `redstrike doctor --security [--engagement <eng>]`.
 - Secrets live in `docker/.env` (git-ignored) and in the `*-auth` volumes. Don't commit them.
 
 ---

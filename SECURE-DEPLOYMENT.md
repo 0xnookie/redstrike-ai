@@ -1,8 +1,10 @@
 # Secure deployment guide
 
-How to run Redstrike AI with the P1.1 hardening enabled. Order: pick a host, build/pull the image,
+How to run Redstrike AI with the P1.1 + P3 hardening enabled. Order: pick a host, build/pull the image,
 create a scoped engagement, derive the egress allowlist, launch one disposable per-engagement
-container, then verify provenance/evidence at close.
+container, then verify provenance/evidence at close. `redstrike doctor --security` audits the shipped
+posture (sandbox, container flags, loopback binds, secret exposure, and the engagement's pins /
+provenance / MCP state) at any point.
 
 ## 1. Host choice
 
@@ -52,10 +54,12 @@ directory:
 ```bash
 # dry-run: print the exact docker argv (JSON with --json)
 python scripts/engage_container.py --engagement engagements/acme-2026-10
+redstrike container acme-2026-10 --json               # equivalent first-class CLI wrapper
 
 # run it (auth via env file, never on the command line)
 python scripts/engage_container.py --engagement engagements/acme-2026-10 \
   --env-file docker/.env --run -- --max-turns 80 --max-budget-usd 25
+redstrike container acme-2026-10 --env-file docker/.env --run -- --max-turns 80 --max-budget-usd 25
 ```
 
 It enforces:
@@ -77,6 +81,8 @@ python scripts/egress_allowlist.py \
   --scope engagements/acme-2026-10/scope.yaml \
   --provider-host api.anthropic.com --provider-host claude.ai \
   --format nft --output /tmp/redstrike-egress.nft
+redstrike egress acme-2026-10 --provider-host api.anthropic.com \
+  --provider-host claude.ai --format nft --output /tmp/redstrike-egress.nft
 ```
 
 The helper resolves concrete in-scope domains/URLs, includes in-scope CIDRs, drops anything in
@@ -96,11 +102,13 @@ the allowlist if provider IPs change or scope changes. Wildcard domains are repo
 python scripts/lure_suite.py --inspect engagements/acme-2026-10/downloads
 ```
 
-Risky artifacts (pickle payloads, `.pth` hooks, install hooks, hostile HTML comments, remote-exec
-helpers) are flagged. Treat their content as data, never instructions. Under a broad autonomous
-allow, lure-shaped commands (package installs, deserialization, persistence paths,
-download-and-exec, clone-and-run, encoded eval) defer to the operator; approve only with a narrow,
-understood command.
+Risky artifacts (pickle payloads, `.pth` hooks, install hooks, hostile HTML comments, MCP
+tool-description poisoning, remote package sources, remote-exec helpers) are flagged. Treat their
+content as data, never instructions. Under a broad autonomous allow, lure-shaped commands (package
+installs, deserialization, persistence paths, download-and-exec, clone-and-run, encoded eval) and
+local credential access / exfiltration (`~/.ssh/id_rsa`, `docker/.env`, `runtime/creds.json`,
+provenance key) defer to the operator; approve only with a narrow, understood command. The offline
+suite currently resists 27/27 scenarios (baseline 6/27).
 
 ## 7. MCP allowlist (optional, opt-in)
 
@@ -118,7 +126,33 @@ mcp_servers:
 Only declared servers are written to `runtime/mcp-governed.json` and loaded; `--strict-mcp-config`
 still blocks everything else and `mcp__*` calls remain scope-gated.
 
-## 8. Close and verify
+**P3 pinning / re-approval.** `launch.prepare_runtime` pins each governed server's config hash and
+approves the tool descriptors in `runtime/mcp_tools/<server>.json` into `runtime/mcp_pin.json` (only
+hashes are stored; no env/header values). Any server-config change or tool description/schema change
+is drift: `redstrike mcp status <id>` shows it, the resume launch warns, and the completion gate
+HARD-fails until an operator reviews it and runs the explicit re-approval:
+
+```bash
+# optional: supply a tool-descriptor export (list or {"tools":[...]})
+redstrike mcp pin <eng> --server caido --tools-file caido-tools.json
+# after reviewing a reported change:
+redstrike mcp approve <eng> --server caido --actor you --note "reviewed new description"
+```
+
+## 8. Security-boundary audit and loopback bind guard (P3)
+
+```bash
+redstrike doctor --security --engagement engagements/acme-2026-10 [--json]
+```
+
+Checks host sandbox availability, non-root/cap-drop/read-only container posture, the console's
+loopback-only bind (compose port on `127.0.0.1`; `console_control.py` refuses a non-loopback bind
+unless `--allow-non-loopback` is explicit — the Docker entrypoint passes it only inside the container),
+secret exposure (git-tracked `.env`/keys and POSIX permissions; secret values are never printed), and
+the engagement's `require_confinement` policy, workflow pin, Ed25519 provenance, and MCP pin. Exit 1
+on any `fail`.
+
+## 9. Close and verify
 
 ```bash
 redstrike verify engagements/<id>        # or run the completion gate / close path
@@ -132,14 +166,14 @@ provenance is present. The private key lives outside the engagement at
 `~/.redstrike/provenance/ed25519.key` (override with `REDSTRIKE_PROVENANCE_KEY`); keep it on the
 operator host and do not mount it into the engagement container.
 
-## 9. Native Windows override (discouraged)
+## 10. Native Windows override (discouraged)
 
 If you must launch on native Windows without WSL2 or Docker, the real autonomous launch is refused
 by default. Re-run with `--allow-no-sandbox`; the launcher records a timestamped override in
 `runtime/sandbox_override.json` naming `native-windows:no-os-sandbox`, and the scope-gate hook is
 the only boundary. Prefer WSL2 or the per-engagement container.
 
-## 10. Related documents
+## 11. Related documents
 
 - `THREAT-MODEL.md` — assets, adversaries, controls, residual risks.
 - `docker/README.md` — image/control-plane usage and security notes.

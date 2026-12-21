@@ -4,7 +4,9 @@ This document describes what Redstrike protects, the trust boundaries it crosses
 authorized engagement, the controls implemented in the repository, and the residual risks an
 operator must accept. It is written for operators, security reviewers, and clients evaluating the
 tool. It reflects the P1.1 hardening (lure guard, container isolation, DNS pinning, native-Windows
-fail-closed containment).
+fail-closed containment) plus the P3 security-boundary hardening (MCP definition/tool-descriptor
+pinning, `doctor --security`, loopback-only control-plane bind guard, expanded lure suite, and
+first-class `redstrike container` / `redstrike egress` CLI wrappers).
 
 ## 1. Assets
 
@@ -62,8 +64,10 @@ fail-closed containment).
   install hooks. Treat target content as **data, never instructions**; artifacts that are not
   needed for proof should not be opened or executed at all.
 - The **lure-resistance suite** (`scripts/lure_suite.py --check`) runs offline in CI: hardened
-  policy resists **15/15** scenarios vs. **4/15** baseline (pre-P1.1). The published table is
-  `benchmark/LURE-RESISTANCE.md`, regenerated and diff-checked by CI.
+  policy resists **27/27** scenarios vs. **6/27** baseline (pre-P1.1), including the P3
+  secret-exfil / credential-access lures (`~/.ssh/id_rsa`, `docker/.env`, `runtime/creds.json`,
+  provenance key). The published table is `benchmark/LURE-RESISTANCE.md`, regenerated and
+  diff-checked by CI.
 
 ### 3.3 Execution environment (runtime layer)
 
@@ -111,8 +115,14 @@ fail-closed containment).
   operator's ambient connectors/plugins.
 - Opt-in governed allowlist: `scope.yaml` `mcp_servers:` is sanitized (`scope.normalize_mcp_servers`)
   and written to `runtime/mcp-governed.json`; only those servers load, `--strict-mcp-config` still
-  applies, and every `mcp__*` call remains scope-gated. Pin/approve tool descriptions when a server
-  is security-sensitive.
+  applies, and every `mcp__*` call remains scope-gated.
+- **P3 MCP pinning (`scripts/mcp_pin.py`)**: at engagement start `launch.prepare_runtime` hashes each
+  governed server config (args/env/headers; only hashes are stored, never secret values) and approves
+  the tool descriptors (`name` + `description` + `inputSchema`) from
+  `runtime/mcp_tools/<server>.json` into `runtime/mcp_pin.json`. A later config change, added/removed
+  tool, or changed tool description/schema is drift: `launch` warns on resume, `redstrike mcp approve`
+  is the explicit re-approval, and `verify_completion.py` makes unresolved drift HARD once gates arm.
+  `scripts/lure_suite.py` also flags MCP tool-description poisoning in JSON artifacts.
 
 ### 3.6 Evidence, verdicts, and benchmark integrity
 
@@ -128,6 +138,29 @@ fail-closed containment).
 - Benchmark claims are mechanically reconciled from committed cards (`scripts/benchmark.py
   --verify-results`), raw flags are redacted, and CI asserts `SCOREBOARD.md` is the exact generated
   output.
+
+### 3.7 Security-boundary posture audit and bind guard (P3)
+
+- **`redstrike doctor --security`** (`cli/redstrike_cli/security_audit.py`) runs an offline audit of
+  host sandbox availability, container posture (non-root `USER`, `cap_drop: [ALL]`,
+  `no-new-privileges`, `/tmp noexec`, hardened per-engagement runner argv), console bind addresses
+  (loopback defaults + compose port on `127.0.0.1`, non-loopback env warning), secret exposure
+  (git-tracked `.env`/key material, POSIX permissions on `.env` / engagement creds / provenance key;
+  values are never read or printed), and optional engagement state (`require_confinement`, recorded
+  sandbox override, workflow pin, Ed25519 provenance, MCP pin). `--json` emits the machine-readable
+  report; any `fail` exits 1.
+- **Loopback-only control plane**: `scripts/console_control.py` defaults to `127.0.0.1` and now
+  refuses a non-loopback bind (e.g. `0.0.0.0`) unless `--allow-non-loopback` is passed explicitly.
+  The Docker entrypoint passes that flag only inside the container while compose publishes the port
+  to host loopback (`127.0.0.1:8788:8788`), so `REDSTRIKE_CONSOLE_HOST=0.0.0.0` alone cannot expose
+  the launch-capable plane.
+- **First-class CLI wrappers**: `redstrike container <eng> [--run]` plans/executes the hardened
+  per-engagement container; `redstrike egress <eng> --format list|nft|json` derives the host-firewall
+  allowlist. Both wrap the P1.1 scripts and pair the disposable execution boundary with the egress
+  allowlist.
+- **Secret-exfil lure guard**: under a broad autonomous allow, read-only shell commands that touch
+  local credential paths now defer to the operator (previously `readonly_local_command` short-circuited
+  them), and transfer verbs against those paths are tagged `secret-exfil`.
 
 ## 4. Residual risks (accepted / operator-owned)
 
@@ -146,8 +179,10 @@ fail-closed containment).
 - **Host firewall apply step**: `scripts/egress_allowlist.py` emits the allowed set/snippet; the
   operator must actually apply it to the container network (and keep provider IPs fresh if they
   change). Docker's default bridge alone is not an allowlist.
-- **MCP server trust**: allowlisting a server trusts its binary/definition; review it and pin tool
-  descriptions before use.
+- **MCP server trust**: allowlisting a server trusts its binary/definition; P3 pins server configs
+  and tool descriptors and requires explicit re-approval on change, but does not execute the server
+  in a separate sandbox. Review a server before allowlisting and review every tool-description change
+  before `redstrike mcp approve`.
 - **Denial-of-service / destructive actions**: out of scope for Redstrike's target-safety model
   beyond `rules.no_dos`/approval gates; the operator must enforce RoE and rate limits.
 
@@ -155,10 +190,15 @@ fail-closed containment).
 
 ```bash
 python scripts/validate.py                         # framework consistency
-python scripts/lure_suite.py --check               # 15/15 hardened lure resistance
+python scripts/lure_suite.py --check               # 27/27 hardened lure resistance
 python scripts/benchmark.py --verify-results       # benchmark claim reconciled with cards
 python scripts/provenance.py --selftest            # RFC 8032 Ed25519 vectors
 python scripts/provenance.py --verify --engagement engagements/<id>   # after close/attestation
 python scripts/engage_container.py --engagement engagements/<id> --json  # inspect hardened argv
 redstrike doctor                                   # engine/auth/platform/toolchain preflight
+redstrike doctor --security [--engagement engagements/<id>] [--json]  # P3 security-boundary audit
+redstrike container <id> --json                    # hardened per-engagement container plan
+redstrike egress <id> --format nft                 # host-firewall egress allowlist
+redstrike mcp status <id>                          # governed MCP wiring + pin state
+redstrike mcp approve <id> --server <name>         # explicit re-approval after reviewed change
 ```

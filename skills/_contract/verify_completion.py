@@ -435,6 +435,21 @@ def _try_import_workflow_pin():
         return None
 
 
+def _try_import_mcp_pin():
+    """Path-import scripts/mcp_pin.py (P3 MCP config + tool-descriptor pin). None on failure."""
+    try:
+        import importlib.util
+        p = _repo_root() / "scripts" / "mcp_pin.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_mcp_pin", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def _try_import_objective_dag():
     """Path-import scripts/objective_dag.py (P2 versioned objective DAG). None on failure."""
     try:
@@ -479,6 +494,43 @@ def _workflow_pin_check(eng: Path, findings: list) -> tuple:
         return [f"workflow-pin gate FAILED (report/close present -> the skills/agents/policy workflow must "
                 f"still match the engagement-start SHA snapshot): {detail}"], [], summary
     return [], [f"workflow pin: {detail} [becomes a hard gate once a report exists]"], summary
+
+
+def _mcp_pin_check(eng: Path, findings: list) -> tuple:
+    """(hard_errors, warnings, summary) for the P3 MCP config + tool-descriptor pin.
+
+    When an engagement declares governed MCP servers, ``launch.prepare_runtime`` pins their config
+    hashes and approves their tool descriptors into ``runtime/mcp_pin.json``. A later config change,
+    tool added/removed, or changed tool description/schema is drift and requires explicit operator
+    re-approval (``redstrike mcp approve``). Warn mid-hunt, HARD once the gates arm. No governed
+    servers and no pin -> silent no-op; servers declared without a pin -> a visible warning."""
+    mp = _try_import_mcp_pin()
+    if mp is None:
+        return [], [], {"present": None, "ok": None, "reason": "scripts/mcp_pin.py not importable"}
+    try:
+        res = mp.verify_pin(eng)
+    except Exception as e:  # noqa: BLE001 - a pin read must never crash the completion gate
+        return [], [], {"present": None, "ok": None, "reason": f"MCP pin check error: {type(e).__name__}"}
+    summary = dict(res) if isinstance(res, dict) else {"present": False, "ok": False, "reason": "bad result"}
+    if not summary.get("present"):
+        declared = [str(x) for x in (summary.get("servers_declared") or [])]
+        if not declared:
+            return [], [], summary
+        msg = ("MCP pin: governed MCP server(s) declared (" + ", ".join(declared) +
+               ") but runtime/mcp_pin.json is absent - server configs/tool descriptors are not pinned. "
+               "New launcher runs pin at engagement start; pin now with `redstrike mcp pin <eng>`.")
+        return [], [msg + " [warning]"], summary
+    if summary.get("ok"):
+        return [], [], summary
+    armed = _gates_armed(eng, findings)
+    why = str(summary.get("reason") or "MCP pin drift / re-approval required")
+    detail = (f"{why}. Review the changed server/tool descriptions and re-approve deliberately with "
+              f"`redstrike mcp approve <eng> --server <name>` (or re-pin with `redstrike mcp pin <eng>`) "
+              f"before relying on the server.")
+    if armed:
+        return [f"MCP-pin gate FAILED (report/close present -> governed MCP server configs and approved tool "
+                f"descriptors must match runtime/mcp_pin.json): {detail}"], [], summary
+    return [], [f"MCP pin: {detail} [becomes a hard gate once a report exists]"], summary
 
 
 def _objective_dag_check(eng: Path, findings: list) -> tuple:
@@ -3635,6 +3687,9 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # a legacy engagement with no pin gets a visible warning only.
     workflow_pin_errors, workflow_pin_warns, workflow_pin_summary = _workflow_pin_check(eng, findings)
     top_warnings.extend(workflow_pin_warns)
+    # P3 MCP-PIN gate: governed MCP server configs + tool descriptors must match the approved pin.
+    mcp_pin_errors, mcp_pin_warns, mcp_pin_summary = _mcp_pin_check(eng, findings)
+    top_warnings.extend(mcp_pin_warns)
     # P2 OBJECTIVE-DAG gate: opt-in runtime/objective_dag.json integrity + transitive blocking after a
     # revoked fact. No file -> no-op. Warn mid-hunt, HARD once armed.
     objective_dag_errors, objective_dag_warns, objective_dag_summary = _objective_dag_check(eng, findings)
@@ -3714,7 +3769,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                and (not recon_depth_errors) and (not objective_errors)
                and (not fp_control_errors) and (not reviewer_xmodel_errors)
                and (not vendor_xvendor_errors) and (not provenance_errors)
-               and (not workflow_pin_errors) and (not objective_dag_errors)
+               and (not workflow_pin_errors) and (not mcp_pin_errors)
+               and (not objective_dag_errors)
                and (not recon_source_errors)
                and (not subdomain_errors) and (not recon_converge_errors))
 
@@ -3752,6 +3808,8 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                           "provenance": provenance_summary,
                           "workflow_pin_errors": workflow_pin_errors,
                           "workflow_pin": workflow_pin_summary,
+                          "mcp_pin_errors": mcp_pin_errors,
+                          "mcp_pin": mcp_pin_summary,
                           "objective_dag_errors": objective_dag_errors,
                           "objective_dag": objective_dag_summary,
                           "diversity": diversity_summary,
@@ -3905,6 +3963,11 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
                   "engagement-start SHA snapshot):")
             for wpe in workflow_pin_errors:
                 print(f"  - {wpe}")
+        if mcp_pin_errors:
+            print("\n- MCP-pin gate FAILED (a governed MCP server config or approved tool descriptor "
+                  "changed without explicit re-approval):")
+            for mpe in mcp_pin_errors:
+                print(f"  - {mpe}")
         if objective_dag_errors:
             print("\n- objective-dag gate FAILED (the versioned objective/evidence DAG is inconsistent or an "
                   "objective is blocked by a revoked prerequisite):")
@@ -4083,6 +4146,10 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
             print("Workflow pin drift => the skills/agents/policy changed after the engagement started. "
                   "Review the drift (redstrike workflow verify <eng>), then re-pin explicitly with "
                   "`redstrike workflow pin <eng> --force` if the change is intentional, before reporting.")
+        if mcp_pin_errors:
+            print("MCP pin drift => a governed MCP server config or tool description/schema changed after "
+                  "approval. Review the change and re-approve explicitly (`redstrike mcp approve <eng> "
+                  "--server <name>`) before relying on the server.")
         if objective_dag_errors:
             print("The objective DAG is inconsistent or a revoked fact blocked a dependent objective => fix "
                   "the DAG (scripts/objective_dag.py check) or re-drive/unblock the objective with fresh "

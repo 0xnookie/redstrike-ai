@@ -218,3 +218,11 @@ contract (positive PoC + equivalent negative control + expected-vs-observed + co
 vector), engagement-start workflow/skill/agent SHA pinning (`redstrike workflow pin|verify`), and
 tightened provenance bindings including per-finding same-vendor verification for High/Critical findings.
 
+## Security-boundary hardening (P3)
+
+See [`SECURITY-BOUNDARY.md`](SECURITY-BOUNDARY.md) for `redstrike doctor --security` (sandbox,
+container posture, loopback binds, secret exposure, engagement pins/provenance/MCP), MCP server
+config + tool-descriptor pinning with explicit re-approval (`redstrike mcp pin|approve`), the
+loopback-only control-plane bind guard (`--allow-non-loopback`), first-class `redstrike container` /
+`redstrike egress` wrappers, and the expanded 27-scenario lure + secret-exfil guard.
+

@@ -168,6 +168,34 @@ def _doctor_workflow_pin_block(repo: Path, eng_arg: str) -> None:
 
 
 def cmd_doctor(args, repo: Path) -> int:
+    # P3 security-boundary posture audit (`doctor --security`): offline checks over host sandbox,
+    # container posture, bind addresses, secret exposure, and optional engagement pins/provenance.
+    if getattr(args, "security", False):
+        eng_dir = None
+        if getattr(args, "engagement", None):
+            eng_dir = resolve_engagement(repo, args.engagement)
+            if not eng_dir:
+                print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+                return 1
+        from . import security_audit
+        res = security_audit.audit(repo, eng_dir)
+        if getattr(args, "json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            if not args.no_banner:
+                ui.print_banner("security-boundary audit (P3)", hero=True)
+            print(ui.rule("security posture"))
+            render = {"ok": ui.ok, "warn": ui.warn, "fail": ui.err}
+            for c in res.get("checks") or []:
+                print(render.get(c.get("status"), ui.info)(f"{c.get('id'):<24} {c.get('detail')}"))
+            print()
+            if res["status"] == "ok":
+                print(ui.ok("security audit: OK"))
+            elif res["status"] == "warn":
+                print(ui.warn("security audit: warnings (see above)"))
+            else:
+                print(ui.err("security audit: FAILED (fix fail checks before a live run)"))
+        return 0 if res.get("status") != "fail" else 1
     # Machine-readable toolchain capability snapshot. Probes the REAL execution environment (WSL on
     # Windows) for each recon/web capability's primary + fallbacks and reports ok|degraded. With
     # --engagement it ALSO writes that engagement's runtime/tooling.json (the per-engagement record
@@ -564,6 +592,13 @@ def _warn_workflow_pin(prep) -> None:
         print(ui.warn(w))
 
 
+def _warn_mcp_pin(prep) -> None:
+    """(P3) Surface governed-MCP config/tool-descriptor drift vs the approved pin before launch."""
+    w = getattr(prep, "mcp_pin_warning", "")
+    if w:
+        print(ui.warn(w))
+
+
 def _read_runtime_scope(eng_dir: Path) -> dict:
     """Best-effort read of the derived runtime/scope.json projection (D2 browser-backend resolution reads
     `enablements.browser_backend` from it). Returns {} on any error — never raises."""
@@ -856,6 +891,7 @@ def cmd_run(args, repo: Path) -> int:
     _warn_scope_integrity(prep)
     _warn_enablement_ask(prep)
     _warn_workflow_pin(prep)
+    _warn_mcp_pin(prep)
     try:
         launch.apply_coverage_profile(eng_dir, repo, sys.executable,
                                       _resolve_coverage_profile(args, prep))
@@ -950,6 +986,7 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
     _warn_scope_integrity(prep)
     _warn_enablement_ask(prep)
     _warn_workflow_pin(prep)
+    _warn_mcp_pin(prep)
     # Flag --allow globs broad enough to run active-exploit commands with no per-command deferral,
     # i.e. that would bypass the autonomous approval gate for the highest-impact classes.
     for w in settingsmod.broad_allow_warnings(extra_allow):
@@ -2818,7 +2855,63 @@ def cmd_mcp(args, repo: Path) -> int:
     except Exception as e:
         print(ui.err(f"could not read scope projection: {e}"))
         return 2
+    action = getattr(args, "action", "status") or "status"
+    mp = _load_repo_script(repo, "scripts/mcp_pin.py", "rs_cli_mcp_pin")
+    if action in ("pin", "approve") and mp is None:
+        print(ui.err(f"mcp_pin.py not found at {repo / 'scripts' / 'mcp_pin.py'}"))
+        return 2
+    tools_doc = None
+    if getattr(args, "tools_file", None):
+        try:
+            tools_doc = json.loads(Path(args.tools_file).read_text(encoding="utf-8"))
+        except Exception as e:
+            print(ui.err(f"could not read --tools-file: {e}"))
+            return 2
+    if action == "pin":
+        tools_by_server = None
+        if tools_doc is not None:
+            if not getattr(args, "server", None):
+                print(ui.err("--server is required with --tools-file"))
+                return 2
+            tools_by_server = {args.server: tools_doc}
+        try:
+            pin_doc = mp.write_pin(eng_dir, proj, tools_by_server=tools_by_server,
+                                   approve_tools=True, actor=getattr(args, "actor", None) or "operator")
+        except (ValueError, KeyError, OSError) as e:
+            print(ui.err(f"mcp pin failed: {e}"))
+            return 2
+        out = {"pin_path": str(mp.pin_path(eng_dir)),
+               "servers": sorted((pin_doc.get("servers") or {}).keys())}
+        if getattr(args, "as_json", False):
+            print(json.dumps(out, indent=2))
+        else:
+            print(ui.ok(f"MCP pin written: {len(out['servers'])} server(s) -> {out['pin_path']}"))
+        return 0
+    if action == "approve":
+        server = getattr(args, "server", None)
+        if not server:
+            print(ui.err("--server is required for `mcp approve`"))
+            return 2
+        try:
+            entry = mp.approve_server(eng_dir, server, tools_doc=tools_doc,
+                                      actor=getattr(args, "actor", None) or "operator",
+                                      note=getattr(args, "note", "") or "")
+        except (ValueError, KeyError, OSError) as e:
+            print(ui.err(f"mcp approve failed: {e}"))
+            return 2
+        out = {"server": server, "approved_sha256": entry.get("approved_sha256"),
+               "approved_at": entry.get("approved_at"), "approved_by": entry.get("approved_by")}
+        if getattr(args, "as_json", False):
+            print(json.dumps(out, indent=2))
+        else:
+            print(ui.ok(f"MCP server {server!r} approved -> {out['approved_sha256']}"))
+        return 0
     doc = mcp_wiring.describe(proj)
+    if mp is not None:
+        try:
+            doc["pin"] = mp.verify_pin(eng_dir, proj)
+        except Exception:  # noqa: BLE001
+            pass
     if getattr(args, "as_json", False):
         print(json.dumps(doc, indent=2))
     else:
@@ -2827,6 +2920,15 @@ def cmd_mcp(args, repo: Path) -> int:
         print(ui.kv("claude-code", doc["claude"]))
         print(ui.kv("opencode", doc["opencode"]))
         print(ui.kv("codex", doc["codex"]))
+        pin = doc.get("pin")
+        if isinstance(pin, dict):
+            msg = mp.format_drift(pin) if mp is not None else str(pin.get("reason") or "")
+            if pin.get("present") and pin.get("ok"):
+                print(ui.ok(f"MCP pin: {msg}"))
+            elif pin.get("present") or pin.get("servers_declared"):
+                print(ui.warn(f"MCP pin: {msg}"))
+            else:
+                print(ui.info("MCP pin: none (no governed MCP servers)"))
     return 0
 
 
@@ -2991,6 +3093,99 @@ def cmd_workflow(args, repo: Path) -> int:
     return 2
 
 
+def cmd_container(args, repo: Path) -> int:
+    """`container <eng>` -- plan/run the P1.1 hardened disposable per-engagement container (P3 CLI)."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    if not (eng_dir / "scope.yaml").is_file():
+        print(ui.err(f"{eng_dir / 'scope.yaml'} missing -- initialize/sign the engagement first"))
+        return 2
+    ec = _load_repo_script(repo, "scripts/engage_container.py", "rs_cli_engage_container")
+    if ec is None:
+        print(ui.err(f"engage_container.py not found at {repo / 'scripts' / 'engage_container.py'}"))
+        return 2
+    env_file = getattr(args, "env_file", "") or ""
+    if env_file and not Path(env_file).is_file():
+        print(ui.err(f"env file not found: {env_file}"))
+        return 2
+    extra = list(getattr(args, "extra", None) or [])
+    if extra and extra[0] == "--":
+        extra = extra[1:]
+    try:
+        argv = ec.build_run_argv(
+            eng_dir, image=getattr(args, "image", None) or ec.DEFAULT_IMAGE,
+            uid=int(getattr(args, "uid", 1000)), gid=int(getattr(args, "gid", 1000)),
+            env_file=env_file or None, network=getattr(args, "network", "bridge"),
+            name=getattr(args, "name", None) or None, memory=getattr(args, "memory", "4g"),
+            cpus=getattr(args, "cpus", "2"), pids_limit=int(getattr(args, "pids_limit", 512)),
+            extra_command=extra,
+        )
+    except Exception as e:  # noqa: BLE001
+        print(ui.err(f"could not build container argv: {e}"))
+        return 2
+    if getattr(args, "as_json", False):
+        print(json.dumps({"argv": argv, "dry_run": not getattr(args, "run", False),
+                          "egress_hint": "pair with `redstrike egress <eng>` + host firewall allowlist"},
+                         indent=2))
+    else:
+        print(shlex.join(argv) if hasattr(shlex, "join") else " ".join(shlex.quote(a) for a in argv))
+        if not getattr(args, "run", False):
+            print(ui.info("dry-run: add --run to execute docker. Pair with `redstrike egress <eng>` "
+                          "and apply the allowlist to the container network (see SECURE-DEPLOYMENT.md)."))
+    if not getattr(args, "run", False):
+        return 0
+    try:
+        return subprocess.run(argv, check=False).returncode
+    except FileNotFoundError:
+        print(ui.err("docker not found on PATH"))
+        return 127
+
+
+def cmd_egress(args, repo: Path) -> int:
+    """`egress <eng>` -- derive the host-firewall egress allowlist from the engagement scope (P3 CLI)."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    scope_file = eng_dir / "scope.yaml"
+    if not scope_file.is_file():
+        scope_file = eng_dir / "runtime" / "scope.json"
+    if not scope_file.is_file():
+        print(ui.err("no scope.yaml / runtime/scope.json for this engagement"))
+        return 2
+    ea = _load_repo_script(repo, "scripts/egress_allowlist.py", "rs_cli_egress_allowlist")
+    if ea is None:
+        print(ui.err(f"egress_allowlist.py not found at {repo / 'scripts' / 'egress_allowlist.py'}"))
+        return 2
+    scope = ea._load_scope(scope_file)
+    if not scope:
+        print(ui.err(f"could not parse scope file: {scope_file}"))
+        return 2
+    res = ea.allowed_entries(scope, getattr(args, "provider_host", None) or [])
+    fmt = getattr(args, "format", "list") or "list"
+    if fmt == "json":
+        out = json.dumps(res, indent=2) + "\n"
+    elif fmt == "nft":
+        out = ea.render_nft(res)
+    else:
+        out = ea.render_list(res)
+    output = getattr(args, "output", "") or ""
+    if output:
+        Path(output).write_text(out, encoding="utf-8")
+        print(ui.ok(f"egress allowlist written: {output} ({len(res.get('allowed') or [])} entries, {fmt})"))
+    else:
+        sys.stdout.write(out)
+    if res.get("unresolved"):
+        print(ui.warn("unresolved hosts (add their CIDRs or check DNS): " +
+                      ", ".join(str(x) for x in res["unresolved"])), file=sys.stderr)
+    if res.get("skipped_wildcards"):
+        print(ui.warn("wildcard domains are not expanded (list concrete hosts or CIDRs): " +
+                      ", ".join(str(x) for x in res["skipped_wildcards"])), file=sys.stderr)
+    return 0
+
+
 # --- parser ----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
@@ -3008,9 +3203,14 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--all", action="store_true", dest="all_cats", help="all tool categories")
     d.add_argument("--missing", action="store_true", help="list only missing tools")
     d.add_argument("--json", action="store_true",
-                   help="emit the recon/web toolchain capability snapshot as JSON (probes WSL on Windows)")
+                   help="emit the recon/web toolchain capability snapshot as JSON (probes WSL on Windows); "
+                        "with --security: emit the security audit JSON")
+    d.add_argument("--security", action="store_true",
+                   help="run the P3 security-boundary posture audit (host sandbox, container posture, "
+                        "bind addresses, secret exposure, plus optional engagement pins/provenance/MCP)")
     d.add_argument("--engagement", metavar="ENG",
-                   help="with --json: also write this engagement's runtime/tooling.json")
+                   help="with --json: also write this engagement's runtime/tooling.json; with --security: "
+                        "audit this engagement's pins/provenance/MCP state")
     d.add_argument("categories", nargs="*", help="specific tool categories (e.g. web recon ad)")
 
     bs = sub.add_parser("bootstrap",
@@ -3360,9 +3560,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp_ = sub.add_parser(
         "mcp",
-        help="show governed MCP wiring (the scope.yaml mcp_servers allowlist rendered per engine)")
-    mcp_.add_argument("action", choices=["status"])
+        help="governed MCP wiring + P3 pinning: show status, pin server configs/tool descriptors, "
+             "or explicitly re-approve a changed server")
+    mcp_.add_argument("action", choices=["status", "pin", "approve"])
     mcp_.add_argument("engagement", help="engagement id or path")
+    mcp_.add_argument("--server", default="", help="pin/approve: MCP server name")
+    mcp_.add_argument("--tools-file", default="", dest="tools_file",
+                      help="pin/approve: JSON tool-descriptor snapshot (list or {tools:[...]})")
+    mcp_.add_argument("--actor", default="", help="operator recorded on the approval")
+    mcp_.add_argument("--note", default="", help="approve: optional note")
     mcp_.add_argument("--json", action="store_true", dest="as_json")
 
     dg = sub.add_parser(
@@ -3396,6 +3602,33 @@ def build_parser() -> argparse.ArgumentParser:
     wf.add_argument("engagement", help="engagement id or path")
     wf.add_argument("--force", action="store_true", help="pin: re-pin over an existing baseline")
     wf.add_argument("--json", action="store_true", dest="as_json")
+
+    ctr = sub.add_parser(
+        "container",
+        help="hardened disposable per-engagement container (P3): print the docker argv (dry-run) "
+             "or execute it with --run; pair with `redstrike egress <eng>`")
+    ctr.add_argument("engagement", help="engagement id or path")
+    ctr.add_argument("--image", default="redstrike-ai:latest")
+    ctr.add_argument("--uid", type=int, default=1000)
+    ctr.add_argument("--gid", type=int, default=1000)
+    ctr.add_argument("--env-file", dest="env_file", default="", help="provider auth env file (never inline)")
+    ctr.add_argument("--network", default="bridge")
+    ctr.add_argument("--name", default="")
+    ctr.add_argument("--memory", default="4g")
+    ctr.add_argument("--cpus", default="2")
+    ctr.add_argument("--pids-limit", dest="pids_limit", type=int, default=512)
+    ctr.add_argument("--run", action="store_true", help="execute docker (default: print the argv only)")
+    ctr.add_argument("--json", action="store_true", dest="as_json")
+
+    egr = sub.add_parser(
+        "egress",
+        help="derive the host-firewall egress allowlist from an engagement's scope (P3): list, nftables "
+             "set definition, or JSON")
+    egr.add_argument("engagement", help="engagement id or path")
+    egr.add_argument("--provider-host", action="append", default=[],
+                     help="extra host to allow (repeatable; e.g. api.anthropic.com, claude.ai)")
+    egr.add_argument("--format", choices=("list", "nft", "json"), default="list")
+    egr.add_argument("--output", default="", help="write to a file instead of stdout")
 
     scn = sub.add_parser(
         "scan",
@@ -3565,6 +3798,8 @@ _DISPATCH = {
     "mcp": cmd_mcp,
     "dag": cmd_dag,
     "workflow": cmd_workflow,
+    "container": cmd_container,
+    "egress": cmd_egress,
     "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
@@ -3628,8 +3863,18 @@ def _home_launch(args, repo: Path):
 def main(argv: list[str] | None = None) -> int:
     _force_utf8()
     ap = build_parser()
-    argv = _engagement_shortcut(list(sys.argv[1:] if argv is None else argv))
+    raw = list(sys.argv[1:] if argv is None else argv)
+    container_extra: list[str] = []
+    if "container" in raw:
+        ci = raw.index("container")
+        if "--" in raw[ci + 1:]:
+            sep = raw.index("--", ci + 1)
+            container_extra = raw[sep + 1:]
+            raw = raw[:sep]
+    argv = _engagement_shortcut(raw)
     args = ap.parse_args(argv)
+    if getattr(args, "command", None) == "container":
+        args.extra = list(container_extra)
     if args.no_color:
         ui.set_color(False)
     repo = repo_root(args.repo)
