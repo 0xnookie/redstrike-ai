@@ -188,3 +188,9 @@ for t in cli/tests/test_*.py; do python "$t"; done
 See [`COST-RESILIENCE.md`](COST-RESILIENCE.md) for `--task-budget-usd`, `--reserve-usd`,
 `--coverage-profile ctf`, `--model-pool`, cost/token attribution (`runtime/cost_attribution.json`),
 and provider failover with cooldown/circuit-breaker state (`runtime/llm_pool_state.json`).
+
+## Fresh-context handoff and durable state (P1.3)
+
+See [`CONTEXT-AND-STATE.md`](CONTEXT-AND-STATE.md) for `--context-mode resume|fresh|auto`,
+`--context-token-threshold`, `--context-reset-every`, `runtime/handoff.json` / `handoff.md` file-backed
+handoffs, and the optional shared SQLite target-knowledge store (`--state-db`, `redstrike state sync|lookup`).
