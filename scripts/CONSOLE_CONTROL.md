@@ -78,6 +78,18 @@ header. Then:
 The view reads the token-gated routes over `fetch` (the SSE stream too, so the bearer header can
 be sent — `EventSource` can't). Nothing is persisted beyond the tab's `sessionStorage`.
 
+## Engine + model selection (P1.4)
+
+`GET /api/auth` reports the provider cards (`claude`, `openrouter`, `deepseek`, **`opencode`**,
+**`ollama`**, **`vllm`**, ...). The opencode/ollama/vllm cards are **authless**: `POST /api/auth/opencode`
+with `{}` activates the live-safe opencode engine, `POST /api/auth/opencode` with
+`{"action":"set_model","model":"..."}` chooses the model (`OPENCODE_MODEL`), and
+`{"action":"disconnect"}` returns to native Claude. `GET /api/auth/<provider>/models` serves the
+opencode CLI catalog and loopback Ollama/vLLM catalogs (short-TTL cached, seed fallback). Launched
+CLI children inherit `REDSTRIKE_ENGINE=opencode` + `OPENCODE_MODEL` (and `OPENCODE_PROVIDER` +
+local base URL for Ollama/vLLM) via env -- never argv/logs. Non-loopback local endpoints are refused
+unless `REDSTRIKE_ALLOW_REMOTE_LOCAL_MODELS=1`. See `cli/LOCAL-MODELS.md`.
+
 ## Still out of scope (by design)
 
 - Interactive runs: unsupported over HTTP (no TTY) — autonomous only.

@@ -139,9 +139,11 @@ REDSTRIKE_ENGINE=claude-code redstrike run <eng>
 `redstrike doctor` prints the active engine and the **live-safe** set. An engine is live-safe only if
 it enforces tool gating at parity with the Claude Code scope gate — **fail-closed** — so `get_engine()`
 refuses to hand back one that doesn't, and `run` against such an engine **fails closed** instead of
-launching ungated (`doctor` still *reports* any engine, for triage). Today **`claude-code`** is the only
-live-safe engine; `codex` and `agent-sdk` are declared skeletons that refuse to run until their gating
-reaches parity. The seam and how to add an engine are documented in [`ENGINES.md`](ENGINES.md).
+launching ungated (`doctor` still *reports* any engine, for triage). Today **`claude-code`** and **`opencode`** are the live-safe engines (P1.4: opencode's scope
+gate is proven fail-closed and its headless runner enforces turn/budget/wall caps); `codex` and
+`agent-sdk` are implemented fail-closed adapters that refuse live runs until their gating reaches
+parity. Local loopback Ollama/vLLM models and the console's opencode connect + model dropdown are
+covered in [`LOCAL-MODELS.md`](LOCAL-MODELS.md). The seam and how to add an engine are documented in [`ENGINES.md`](ENGINES.md).
 
 ## How it works
 `redstrike run` materializes a per-engagement `runtime/` and execs:
@@ -194,3 +196,9 @@ and provider failover with cooldown/circuit-breaker state (`runtime/llm_pool_sta
 See [`CONTEXT-AND-STATE.md`](CONTEXT-AND-STATE.md) for `--context-mode resume|fresh|auto`,
 `--context-token-threshold`, `--context-reset-every`, `runtime/handoff.json` / `handoff.md` file-backed
 handoffs, and the optional shared SQLite target-knowledge store (`--state-db`, `redstrike state sync|lookup`).
+
+## Engine generality, local models, and console opencode (P1.4)
+
+See [`LOCAL-MODELS.md`](LOCAL-MODELS.md) for the live-safe opencode engine (launcher-enforced
+turn/budget caps), the fail-closed Codex and Agent SDK adapters, local loopback Ollama/vLLM
+support, and connecting opencode + choosing models in the console.

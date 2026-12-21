@@ -63,7 +63,7 @@ export default function ConnectionsPage() {
               suffix={`of ${total}`}
               color={connected > 0 ? "#22c55e" : undefined}
               icon={<PlugZap size={16} />}
-              note="providers with a credential"
+              note="providers / engines connected"
             />
             <Kpi
               label="Live engines"
@@ -91,11 +91,14 @@ export default function ConnectionsPage() {
 
           <p className="mt-4 text-[12px] leading-relaxed text-muted">
             Click <strong className="text-fg">Log in</strong> to connect through the provider’s own browser flow, or{" "}
-            <strong className="text-fg">Use a key</strong> to paste one. Claude is the live-safe engine. OpenRouter and
-            DeepSeek run the <strong className="text-fg">same engine pointed at a different model</strong> via an API key
-            (Shape A) — they are <strong className="text-fg">lab-only / unproven</strong> by default and require an explicit
-            data-egress consent at connect, since the whole engagement context is sent to that endpoint. Codex, Gemini and
-            Grok can be stored but aren’t live engines yet.
+            <strong className="text-fg">Use a key</strong> to paste one. <strong className="text-fg">Claude</strong> and{" "}
+            <strong className="text-fg">opencode</strong> are live-safe engines. Connect <strong className="text-fg">opencode</strong>{" "}
+            (no key needed for bundled models) and choose its model from the dropdown; local{" "}
+            <strong className="text-fg">Ollama</strong> / <strong className="text-fg">vLLM</strong> loopback endpoints run through the
+            same gated opencode engine. OpenRouter and DeepSeek run the <strong className="text-fg">Claude engine pointed at a
+            different model</strong> via an API key (Shape A) — they are <strong className="text-fg">lab-only / unproven</strong>{" "}
+            by default and require explicit data-egress consent at connect, since the whole engagement context is sent to that
+            endpoint. Codex, Gemini and Grok can be stored but aren’t live engines yet.
           </p>
         </>
       )}

@@ -91,6 +91,12 @@ try:
 except Exception:  # pragma: no cover - the queue endpoints degrade to 503 if the CLI isn't importable
     fleetmod = None  # type: ignore
 
+# P1.4: local Ollama/vLLM + opencode catalog seam (stdlib-only, shared with the CLI opencode engine).
+try:
+    from redstrike_cli import local_models as local_models_mod  # type: ignore  # noqa: E402
+except Exception:  # pragma: no cover - degrade to the inline seed lists below
+    local_models_mod = None  # type: ignore
+
 import http.server  # noqa: E402
 
 # operator-steering kinds the mid-run inbox accepts (mirrors runloop.STEERING_KINDS / the CLI `steer`
@@ -176,6 +182,36 @@ _PROVIDERS = {
                                    "haiku": "deepseek-flash"},
                  "models": ["deepseek-flash", "deepseek-v4-pro"],
                  "catalog_url": None},
+    # P1.4 engine generality: opencode is a SECOND live-safe engine (its own fail-closed plugin
+    # scope gate + launcher-enforced turn/budget caps). It needs no key for bundled models; the
+    # card's "Connect" activates the engine and the model dropdown chooses the `-m` model. Local
+    # Ollama / vLLM are authless loopback providers that also drive opencode (governed local mode).
+    "opencode": {"label": "opencode", "live": True, "engine_group": "opencode",
+                 "engine": "opencode", "third_party": False, "authless": True,
+                 "base_url": None, "base_url_var": None,
+                 "methods": {},
+                 "model_var": "OPENCODE_MODEL",
+                 "default_model": (getattr(local_models_mod, "OPENCODE_DEFAULT_MODEL", None)
+                                   or "opencode/deepseek-v4.1-flash-free"),
+                 "models": list(getattr(local_models_mod, "OPENCODE_SEED_MODELS", None)
+                                or ["opencode/deepseek-v4.1-flash-free"]),
+                 "catalog": "opencode"},
+    "ollama": {"label": "Ollama (local)", "live": True, "engine_group": "local",
+               "engine": "opencode", "third_party": False, "authless": True, "local": True,
+               "base_url": "http://127.0.0.1:11434", "base_url_var": "OLLAMA_BASE_URL",
+               "methods": {},
+               "model_var": "OPENCODE_MODEL",
+               "default_model": "ollama/llama3.2:latest",
+               "models": ["ollama/llama3.2:latest", "ollama/qwen2.5-coder:7b"],
+               "catalog": "ollama"},
+    "vllm": {"label": "vLLM (local)", "live": True, "engine_group": "local",
+             "engine": "opencode", "third_party": False, "authless": True, "local": True,
+             "base_url": "http://127.0.0.1:8000/v1", "base_url_var": "VLLM_BASE_URL",
+             "methods": {},
+             "model_var": "OPENCODE_MODEL",
+             "default_model": "vllm/local-model",
+             "models": ["vllm/local-model"],
+             "catalog": "vllm"},
     "codex":  {"label": "Codex (OpenAI)", "live": False,
                "methods": {"api_key": "OPENAI_API_KEY"},
                "model_var": "OPENAI_MODEL", "default_model": "gpt-5.5",
@@ -193,11 +229,16 @@ _PROVIDERS = {
 }
 _CRED_SOURCE: dict[str, str] = {}   # provider -> "ui" (set here) | "env" (present at startup)
 _LOGIN: dict[str, dict] = {}        # provider -> {proc, out:[lines]} for an in-flight CLI login
+# P1.4: remembered model choice per provider, applied on (re)connect (never a secret).
+_SELECTED_MODEL: dict[str, str] = {}
 
 # Shape-A multi-provider state --------------------------------------------------------------
-# Which anthropic-group provider currently drives the single ClaudeCodeEngine. "claude" is the
-# default / trust anchor; set to "openrouter"/"deepseek" when a gateway is connected.
+# Which provider currently drives the launched engine. "claude" is the default / trust anchor;
+# "openrouter"/"deepseek" point the ClaudeCodeEngine at a gateway; "opencode"/"ollama"/"vllm"
+# activate the opencode engine (and select its model via OPENCODE_MODEL).
 _ENGINE_TARGET = "claude"
+# Env vars owned by the opencode/local engine group (cleared on switch back to the Anthropic group).
+_OPENCODE_ENGINE_VARS = ("OPENCODE_MODEL", "OPENCODE_PROVIDER", "OLLAMA_BASE_URL", "VLLM_BASE_URL")
 # Third-party providers the operator has given explicit data-egress consent to (in-memory, like
 # _CRED_SOURCE). A recorded consent is the console's opt-in that makes a run live-eligible.
 _CONSENT: dict[str, bool] = {}
@@ -261,6 +302,64 @@ def _cross_model_hint(provider: str) -> bool:
     return _vendor_of_slug(executor) != _vendor_of_slug(reviewer)
 
 
+def _resolve_provider_base(provider: str | None = None, spec: dict | None = None) -> str | None:
+    """Resolved base URL for a provider (local providers honor env overrides via local_models)."""
+    if spec is None:
+        spec = _PROVIDERS.get(provider or "", {}) or {}
+    catalog = spec.get("catalog")
+    if catalog in ("ollama", "vllm") and local_models_mod is not None:
+        try:
+            return local_models_mod.resolve_base_url(catalog)
+        except Exception:
+            pass
+    return spec.get("base_url")
+
+
+def _scrub_opencode_engine_env() -> None:
+    for var in _OPENCODE_ENGINE_VARS:
+        os.environ.pop(var, None)
+
+
+def _activate_engine_provider(provider: str, spec: dict, model=None) -> None:
+    """Activate an authless opencode/local provider (mutual exclusion across the opencode group)."""
+    global _ENGINE_TARGET
+    for pid, other in _PROVIDERS.items():
+        if pid == provider or other.get("engine_group") not in ("opencode", "local"):
+            continue
+        var = other.get("base_url_var")
+        if var:
+            os.environ.pop(var, None)
+    os.environ.pop("OPENCODE_PROVIDER", None)
+    if spec.get("engine_group") == "local":
+        os.environ["OPENCODE_PROVIDER"] = provider
+        base = _resolve_provider_base(provider, spec)
+        if base and spec.get("base_url_var"):
+            os.environ[spec["base_url_var"]] = base
+    if model and str(model).strip():
+        _SELECTED_MODEL[provider] = str(model).strip()
+    chosen = (str(model).strip() if model else "") or _SELECTED_MODEL.get(provider) or str(
+        spec.get("default_model") or "")
+    if chosen and spec.get("model_var"):
+        os.environ[spec["model_var"]] = chosen
+    _ENGINE_TARGET = provider
+
+
+def _deactivate_engine_provider(provider: str, spec: dict) -> None:
+    """Tear down an opencode/local provider's env; fall back to native claude if it was active."""
+    global _ENGINE_TARGET
+    was_active = (_ENGINE_TARGET == provider)
+    if was_active and spec.get("model_var"):
+        os.environ.pop(spec["model_var"], None)
+    var = spec.get("base_url_var")
+    if var:
+        os.environ.pop(var, None)
+    if spec.get("engine_group") == "local" and os.environ.get("OPENCODE_PROVIDER") == provider:
+        os.environ.pop("OPENCODE_PROVIDER", None)
+    _CRED_SOURCE.pop(provider, None)
+    if was_active:
+        _ENGINE_TARGET = "claude"
+
+
 def _activate_anthropic_group(provider: str, spec: dict, method: str, value: str, model) -> None:
     """Mutual-exclusion connect within the anthropic engine group (claude / openrouter / deepseek):
     exactly ONE drives the single ClaudeCodeEngine at a time.
@@ -272,6 +371,8 @@ def _activate_anthropic_group(provider: str, spec: dict, method: str, value: str
     never on argv, never in any response."""
     global _ENGINE_TARGET
     prev = _ENGINE_TARGET
+    if (_PROVIDERS.get(prev) or {}).get("engine_group") in ("opencode", "local"):
+        _scrub_opencode_engine_env()
     # Consent is meaningful only for the ACTIVE third-party; a switch invalidates any prior consent
     # (the caller re-records it for a newly-connected gateway). Keeps the snapshot honest.
     _CONSENT.clear()
@@ -369,13 +470,47 @@ def _fetch_catalog(url: str, *, timeout: float = 4.0) -> list:
 
 
 def provider_models(provider: str) -> dict:
-    """Model list for a provider. OpenRouter (catalog_url set) is served from a live catalog fetch
-    (short-TTL cached), degrading to the seed `models` on ANY error/timeout; everyone else returns
-    the seed list. Never blocks long (bounded timeout), never carries user identity."""
+    """Model list for a provider. OpenRouter uses a live catalog fetch; opencode queries its CLI
+    catalog and local Ollama/vLLM probe their loopback catalog -- all short-TTL cached and
+    degrading to the seed `models` on ANY error/timeout. Never blocks long, never carries user
+    identity, and local endpoints are loopback-only (fail-closed on a remote URL)."""
     spec = _PROVIDERS.get(provider)
     if not spec:
         return {"ok": False, "error": f"unknown provider {provider}", "models": []}
     seed = list(spec.get("models", []))
+    catalog = spec.get("catalog")
+    if catalog in ("opencode", "ollama", "vllm"):
+        now = time.time()
+        hit = _MODELS_CACHE.get(provider)
+        if hit and now - hit[0] < _MODELS_TTL:
+            return {"ok": True, "provider": provider, "models": list(hit[1]),
+                    "source": "catalog-cache"}
+        models = None
+        source = "seed-fallback"
+        if local_models_mod is not None:
+            try:
+                if catalog == "opencode":
+                    res = local_models_mod.discover_opencode_models()
+                else:
+                    base = os.environ.get(spec.get("base_url_var") or "") or _resolve_provider_base(
+                        provider, spec)
+                    res = local_models_mod.list_local_models(catalog, base_url=base)
+                if isinstance(res, dict) and res.get("ok", True):
+                    models = [str(m) for m in (res.get("models") or []) if m]
+                    source = str(res.get("source") or source)
+                elif isinstance(res, dict) and res.get("error"):
+                    return {"ok": False, "provider": provider, "models": [],
+                            "source": "refused", "error": str(res.get("error"))[:300]}
+            except Exception:  # noqa: BLE001 -- degrade to seed on any catalog error
+                models = None
+        if models:
+            _MODELS_CACHE[provider] = (now, models)
+            return {"ok": True, "provider": provider, "models": models, "source": source}
+        if catalog in ("ollama", "vllm"):
+            return {"ok": True, "provider": provider,
+                    "models": models if models is not None else seed,
+                    "source": source if models is not None else "seed-fallback"}
+        return {"ok": True, "provider": provider, "models": seed, "source": source}
     catalog_url = spec.get("catalog_url")
     if not catalog_url:
         return {"ok": True, "provider": provider, "models": seed, "source": "seed"}
@@ -385,7 +520,7 @@ def provider_models(provider: str) -> dict:
         return {"ok": True, "provider": provider, "models": list(hit[1]), "source": "catalog-cache"}
     try:
         models = _fetch_catalog(catalog_url)
-    except Exception:  # noqa: BLE001 — ANY failure degrades to the seed list
+    except Exception:  # noqa: BLE001 -- ANY failure degrades to the seed list
         models = None
     if models:
         _MODELS_CACHE[provider] = (now, models)
@@ -570,54 +705,115 @@ def login_status(provider: str) -> dict:
             "connected": _provider_connected(spec) if spec else False}
 
 
+def _active_engine_id() -> str:
+    """Engine id a launched CLI child will resolve (opencode when an opencode/local target is active)."""
+    spec = _PROVIDERS.get(_ENGINE_TARGET) or {}
+    if spec.get("engine"):
+        return str(spec["engine"])
+    if _ENGINE_TARGET in ("openrouter", "deepseek"):
+        return "claude-code"
+    return os.environ.get("REDSTRIKE_ENGINE", "claude-code")
+
+
+def _active_run_env(env: dict | None = None, *, engine_target: str | None = None) -> dict:
+    """Child env for a launched CLI/worker: inherit + pin the active engine/model selection.
+
+    opencode/local targets set REDSTRIKE_ENGINE=opencode and OPENCODE_MODEL (chosen in the console
+    model dropdown) so the spawned `redstrike run` resolves the right adapter; local targets also
+    carry OPENCODE_PROVIDER + their loopback base URL. The default/anthropic path leaves engine env
+    untouched (native `claude` behavior byte-identical); third-party gateways are always Claude Code.
+    """
+    e = dict(os.environ if env is None else env)
+    target = _ENGINE_TARGET if engine_target is None else engine_target
+    spec = _PROVIDERS.get(target) or {}
+    if spec.get("engine"):
+        e["REDSTRIKE_ENGINE"] = str(spec["engine"])
+        if spec.get("engine_group") == "local":
+            e["OPENCODE_PROVIDER"] = target
+            base = e.get(spec.get("base_url_var") or "") or _resolve_provider_base(target, spec)
+            if base and spec.get("base_url_var"):
+                e[spec["base_url_var"]] = str(base)
+        else:
+            e.pop("OPENCODE_PROVIDER", None)
+        if spec.get("model_var"):
+            chosen = (e.get(spec["model_var"]) or _SELECTED_MODEL.get(target)
+                      or spec.get("default_model"))
+            if chosen:
+                e[spec["model_var"]] = str(chosen)
+    elif target in ("openrouter", "deepseek"):
+        e["REDSTRIKE_ENGINE"] = "claude-code"
+    return e
+
+
 def auth_snapshot() -> dict:
     """Per-provider connection state for the console (never returns the secret itself)."""
     providers = {}
     for pid, spec in _PROVIDERS.items():
         connected, via, masked = False, None, None
-        for method, var in spec["methods"].items():
-            v = os.environ.get(var)
-            if v:
-                # Third-party anthropic-group gateways SHARE ANTHROPIC_AUTH_TOKEN, so only the ACTIVE
-                # engine target "owns" the live token — otherwise openrouter+deepseek would BOTH show
-                # connected off one key.
-                if spec.get("third_party") and _ENGINE_TARGET != pid:
-                    continue
-                connected, via, masked = True, method, _mask(v)
-                break
-        if not connected and _login_present(spec):
-            connected, via = True, "login"
+        authless = bool(spec.get("authless"))
+        if authless:
+            # Connect == activate this engine/model runtime (no key stored). Exactly one authless
+            # target is active at a time; the others render as Not connected.
+            connected = (_ENGINE_TARGET == pid)
+            via = "engine" if connected else None
+        else:
+            for method, var in spec["methods"].items():
+                v = os.environ.get(var)
+                if v:
+                    # Third-party anthropic-group gateways SHARE ANTHROPIC_AUTH_TOKEN, so only the
+                    # ACTIVE engine target "owns" the live token -- otherwise openrouter+deepseek
+                    # would BOTH show connected off one key.
+                    if spec.get("third_party") and _ENGINE_TARGET != pid:
+                        continue
+                    connected, via, masked = True, method, _mask(v)
+                    break
+            if not connected and _login_present(spec):
+                connected, via = True, "login"
+        base_for_display = spec.get("base_url")
+        if spec.get("base_url_var") and os.environ.get(spec["base_url_var"]):
+            base_for_display = os.environ.get(spec["base_url_var"])
+        elif spec.get("catalog") in ("ollama", "vllm"):
+            base_for_display = _resolve_provider_base(pid, spec)
         entry = {"label": spec["label"], "live": spec["live"],
                  "methods": list(spec["methods"].keys()),
                  "connected": connected, "via": via, "masked": masked,
                  "source": _CRED_SOURCE.get(pid, "env" if connected else None),
                  "models": spec.get("models", []),
                  "can_login": bool(spec.get("login_cmd")),
-                 # The console can only disconnect a credential IT holds (an env var it set / a key
-                 # you typed). A login the provider CLI persisted on disk (via == "login") is NOT
-                 # ours to delete — clearing env vars leaves it detected, so disconnect would no-op.
-                 # Surface that so the UI shows an honest "log out via the CLI" hint instead.
                  "can_disconnect": bool(connected and via and via != "login"),
                  "login_running": bool((lp := _LOGIN.get(pid)) and lp["proc"].poll() is None),
-                 # Shape-A metadata for the UI (never a secret): engine grouping, gateway host (NOT
-                 # the key), the live catalog endpoint, and the egress-consent state for gateways.
+                 # Shape-A + P1.4 metadata for the UI (never a secret): grouping, engine, local
+                 # endpoint host, live catalog, egress-consent state.
                  "engine_group": spec.get("engine_group"),
+                 "engine": spec.get("engine"),
                  "third_party": bool(spec.get("third_party")),
-                 "base_url": _host_only(spec.get("base_url")),
+                 "authless": authless,
+                 "local": bool(spec.get("local")),
+                 "catalog": spec.get("catalog"),
+                 "base_url": _host_only(base_for_display),
                  "catalog_url": spec.get("catalog_url"),
-                 "is_active_engine": bool(spec.get("engine_group") == "anthropic" and _ENGINE_TARGET == pid)}
+                 "is_active_engine": bool(_ENGINE_TARGET == pid)}
         if spec.get("third_party"):
             entry["consent"] = bool(_CONSENT.get(pid))
         if spec.get("model_var"):
-            entry["model"] = os.environ.get(spec["model_var"]) or spec.get("default_model")
+            entry["model"] = (os.environ.get(spec["model_var"]) or _SELECTED_MODEL.get(pid)
+                              or spec.get("default_model"))
         providers[pid] = entry
     active = _PROVIDERS.get(_ENGINE_TARGET, {})
-    return {"providers": providers, "engine": os.environ.get("REDSTRIKE_ENGINE", "claude-code"),
-            # Active anthropic-group engine target: what actually drives a launched run.
+    active_base = active.get("base_url")
+    if active.get("base_url_var") and os.environ.get(active["base_url_var"]):
+        active_base = os.environ.get(active["base_url_var"])
+    elif active.get("catalog") in ("ollama", "vllm"):
+        active_base = _resolve_provider_base(_ENGINE_TARGET, active)
+    return {"providers": providers, "engine": _active_engine_id(),
+            # Active runtime target: what actually drives a launched run.
             "engine_target": _ENGINE_TARGET,
+            "provider": _ENGINE_TARGET,
             "third_party": bool(active.get("third_party")),
-            "base_url": _host_only(active.get("base_url")),   # HOST only — never the key
-            "model": (os.environ.get(active.get("model_var", "")) or active.get("default_model")),
+            "local": bool(active.get("local")),
+            "base_url": _host_only(active_base),   # HOST only -- never the key
+            "model": (os.environ.get(active.get("model_var", "")) or _SELECTED_MODEL.get(_ENGINE_TARGET)
+                      or active.get("default_model")),
             "cross_model": _cross_model_hint(_ENGINE_TARGET),
             "consent": (bool(_CONSENT.get(_ENGINE_TARGET)) if active.get("third_party") else None)}
 
@@ -637,6 +833,9 @@ def _redstrike_base() -> tuple[list[str], dict | None]:
 def _run_cli(args: list[str], *, capture: bool = True, background: bool = False):
     """Invoke the redstrike CLI. Global flags (e.g. --no-banner) go before the subcommand."""
     base, env = _redstrike_base()
+    # Pin the active engine/model selection into the child env (opencode/local targets) without
+    # touching argv or the console process env. Shape-A consent handling stays unchanged below.
+    env = _active_run_env(env)
     # Shape-A: a consented third-party gateway run gets the CLI's --allow-unproven-model opt-in
     # (native/claude runs are untouched). Operates on a copy; never adds the key to argv.
     args = _augment_run_args(list(args))
@@ -724,6 +923,7 @@ def _make_fleet_spawn(run_opts: dict):
     group with the governor's per-run rps cap in its env, and REGISTER it in _RUNS under its engagement id so
     the existing per-engagement stream/stop/status endpoints track fleet workers too."""
     base, base_env = _redstrike_base()
+    base_env = _active_run_env(base_env)
 
     def _spawn(fleet_target, *, budget, rps_cap, resume):
         argv = fleetmod.build_run_argv(
@@ -1335,7 +1535,9 @@ def make_control_handler(target: Path, token: str):
             if not spec:
                 return self._json(HTTPStatus.NOT_FOUND, {"error": f"unknown provider {provider}"})
             anthropic_group = spec.get("engine_group") == "anthropic"
+            engine_group = spec.get("engine_group") in ("opencode", "local")
             third_party = bool(spec.get("third_party"))
+            authless = bool(spec.get("authless"))
             if body.get("action") == "disconnect":
                 for var in spec["methods"].values():
                     os.environ.pop(var, None)
@@ -1344,13 +1546,30 @@ def make_control_handler(target: Path, token: str):
                     # tearing down a gateway: also drop its base_url / tier pins / consent and hand
                     # the single ClaudeCodeEngine back to native claude.
                     _deactivate_anthropic_group(provider)
+                elif engine_group:
+                    # opencode / local runtime: clear engine/provider/model env and return to claude
+                    _deactivate_engine_provider(provider, spec)
                 return self._json(HTTPStatus.OK, auth_snapshot())
             if body.get("action") == "set_model":
-                # anthropic-group providers SHARE ANTHROPIC_MODEL; only mutate it for the ACTIVE
-                # engine target so picking a model for an inactive gateway can't clobber the live one.
-                if spec.get("model_var") and body.get("model") and (
-                        not anthropic_group or _ENGINE_TARGET == provider):
-                    os.environ[spec["model_var"]] = str(body["model"]).strip()
+                new_model = str(body.get("model") or "").strip()
+                if spec.get("model_var") and new_model:
+                    # Remember the choice so a later reconnect re-applies it (never a secret).
+                    _SELECTED_MODEL[provider] = new_model
+                    if anthropic_group or engine_group:
+                        # Shared model vars (ANTHROPIC_MODEL / OPENCODE_MODEL): only mutate for the
+                        # ACTIVE target so picking a model for an inactive provider can't clobber
+                        # the live engine's model.
+                        if _ENGINE_TARGET == provider:
+                            os.environ[spec["model_var"]] = new_model
+                    else:
+                        os.environ[spec["model_var"]] = new_model
+                return self._json(HTTPStatus.OK, auth_snapshot())
+            if authless:
+                # No credential required (opencode bundled/free models, loopback Ollama/vLLM).
+                # Connect == activate this runtime; the model dropdown can change the chosen model.
+                model = body.get("model")
+                _activate_engine_provider(provider, spec, model)
+                _CRED_SOURCE[provider] = "ui"
                 return self._json(HTTPStatus.OK, auth_snapshot())
             method = body.get("method")
             value = (body.get("value") or "").strip()
@@ -1364,7 +1583,7 @@ def make_control_handler(target: Path, token: str):
             if third_party and body.get("consent") is not True:
                 return self._json(HTTPStatus.BAD_REQUEST, {
                     "error": "data-egress consent required: connecting a third-party provider points "
-                             "the engine at it and sends the engagement context there — resend with "
+                             "the engine at it and sends the engagement context there -- resend with "
                              "consent:true to confirm"})
             model = body.get("model")
             if anthropic_group:
@@ -1373,7 +1592,7 @@ def make_control_handler(target: Path, token: str):
                 if third_party:
                     _CONSENT[provider] = True
             else:
-                # codex / gemini / grok: unchanged per-provider behavior — set the chosen var, clear
+                # codex / gemini / grok: unchanged per-provider behavior -- set the chosen var, clear
                 # this provider's other method so status stays unambiguous.
                 for m, var in spec["methods"].items():
                     if m == method:
@@ -1382,6 +1601,8 @@ def make_control_handler(target: Path, token: str):
                         os.environ.pop(var, None)
                 if spec.get("model_var") and model:
                     os.environ[spec["model_var"]] = str(model).strip()
+            if model and spec.get("model_var"):
+                _SELECTED_MODEL[provider] = str(model).strip()
             _CRED_SOURCE[provider] = "ui"
             return self._json(HTTPStatus.OK, auth_snapshot())
 

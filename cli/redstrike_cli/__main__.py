@@ -807,7 +807,7 @@ def cmd_run(args, repo: Path) -> int:
 
     try:
         prep = engine.prepare(eng_dir, repo, sys.executable)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         print(ui.err(str(e)))
         return 1
 
@@ -879,7 +879,7 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
             eng_dir, repo, sys.executable, mode="autonomous", extra_allow=extra_allow,
             resume=args.resume,
         )
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         print(ui.err(str(e)))
         return 1
 
@@ -2413,14 +2413,59 @@ def _models_key(args, providers) -> int:
     return 0
 
 
+def _models_local(args) -> int:
+    """`redstrike models local [--json]` -- local Ollama/vLLM endpoints + opencode catalog."""
+    try:
+        from . import local_models
+    except Exception as e:  # pragma: no cover
+        print(ui.err(f"local model helpers unavailable: {e}"))
+        return 2
+    rows = []
+    for row in local_models.local_provider_summary():
+        entry = dict(row)
+        if row.get("allowed"):
+            res = local_models.list_local_models(row["provider"], timeout=0.6)
+            entry["models"] = res.get("models", [])
+            entry["source"] = res.get("source", "")
+            if res.get("error"):
+                entry["error"] = res["error"]
+        else:
+            entry["models"] = []
+            entry["source"] = "refused"
+        rows.append(entry)
+    oc = local_models.discover_opencode_models(timeout=2.0)
+    doc = {"local": rows, "opencode": {"models": oc.get("models", []), "source": oc.get("source", ""),
+                                       "default_model": local_models.OPENCODE_DEFAULT_MODEL}}
+    if getattr(args, "as_json", False):
+        print(json.dumps(doc, indent=2))
+        return 0
+    print(ui.rule("local model endpoints (governed loopback mode)"))
+    for row in rows:
+        print(f"  {ui.style(row['provider'], ui.YELLOW)}  {row['label']}  [{row['posture']}]")
+        print(ui.kv("  base_url", row.get("base_url") or "(none)"))
+        print(ui.kv("  models", ", ".join(row.get("models") or []) or "(none discovered)"))
+        print(ui.kv("  source", row.get("source") or "-"))
+        if row.get("error"):
+            print(ui.kv("  note", str(row["error"])[:160]))
+    print(ui.rule("opencode catalog"))
+    print(ui.kv("  default", doc["opencode"]["default_model"]))
+    print(ui.kv("  models", ", ".join(doc["opencode"]["models"]) or "(none)"))
+    print(ui.kv("  source", doc["opencode"]["source"]))
+    print(ui.info("use in the console (Connect opencode -> model dropdown) or CLI: "
+                  "`redstrike --engine opencode run <eng> --autonomous --model <id>`"))
+    return 0
+
+
 def cmd_models(args, repo: Path) -> int:
     """List/select the engine provider + profile (Shape A: same engine, model/base_url via env).
     Default is the native Anthropic trust anchor; third-party selections are lab-only + opt-in."""
+    action = getattr(args, "action", None) or "list"
+    if action == "local":
+        return _models_local(args)
     providers = _providers()
     if providers is None:
         print(ui.err("multi-provider support is unavailable (providers module not importable)"))
         return 2
-    action = getattr(args, "action", None) or "list"
     if action == "key":
         return _models_key(args, providers)
     if action == "use":
@@ -2725,13 +2770,15 @@ def build_parser() -> argparse.ArgumentParser:
         "models",
         help="list/select the engine provider + profile (Shape A: same engine, model/base_url via env). "
              "Native Anthropic is the default trust anchor; third-party is lab-only + opt-in.")
-    mo.add_argument("action", nargs="?", choices=["list", "providers", "profiles", "use", "key"],
+    mo.add_argument("action", nargs="?", choices=["list", "providers", "profiles", "use", "key", "local"],
                     default="list",
-                    help="list (default) · providers · profiles · use <profile|provider> · key <provider>")
+                    help="list (default) / providers / profiles / use <profile|provider> / key <provider> / local")
     mo.add_argument("target", nargs="?",
                     help="for `use`: a profile or provider key · for `key`: a provider key")
     mo.add_argument("--model", metavar="SLUG", help="with `use`: pin the model slug for the selection")
     mo.add_argument("--clear", action="store_true", help="with `key`: remove the stored api key")
+    mo.add_argument("--json", action="store_true", dest="as_json",
+                    help="with `local`: emit local endpoints + discovered models as JSON")
 
     cfg = sub.add_parser(
         "config",
