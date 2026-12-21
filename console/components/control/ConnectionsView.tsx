@@ -45,6 +45,18 @@ const PROVIDER_META: Record<string, ProviderMeta> = {
     vendor: "DeepSeek", mono: "DS", tint: "#4d6bfe",
     blurb: "Points the same engine at DeepSeek's Anthropic-compatible endpoint via an API key. Lab-only · unproven — sends the engagement context to DeepSeek.",
   },
+  opencode: {
+    vendor: "opencode", mono: "OC", tint: "#f59e0b",
+    blurb: "Open-source terminal agent driven by Redstrike's second live-safe engine. Connect to activate opencode, then pick any model from its catalog (bundled free models need no key).",
+  },
+  ollama: {
+    vendor: "Local models", mono: "OL", tint: "#10b981",
+    blurb: "Local Ollama over loopback (http://127.0.0.1:11434). Runs through the gated opencode engine; loopback-only by default, no cloud egress.",
+  },
+  vllm: {
+    vendor: "Local models", mono: "VL", tint: "#22c55e",
+    blurb: "Local vLLM OpenAI-compatible server over loopback (http://127.0.0.1:8000/v1). Runs through the gated opencode engine; loopback-only by default.",
+  },
 };
 function metaFor(id: string, label: string): ProviderMeta {
   return PROVIDER_META[id] ?? {
@@ -103,11 +115,13 @@ const METHOD_LABEL: Record<string, string> = {
   oauth_token: "OAuth token",
   api_key: "API key",
   login: "browser login",
+  engine: "engine",
 };
 const METHOD_ICON: Record<string, typeof KeyRound> = {
   oauth_token: ShieldCheck,
   api_key: KeyRound,
   login: Terminal,
+  engine: PlugZap,
 };
 const CUSTOM = "__custom__";
 
@@ -133,7 +147,7 @@ function ModelSelect({ id, p }: { id: string; p: ProviderAuth }) {
   const [catalog, setCatalog] = useState<string[] | null>(null);
 
   useEffect(() => {
-    const backed = id === "openrouter" || !!p.catalog_url;
+    const backed = id === "openrouter" || !!p.catalog_url || !!p.catalog || !!p.authless;
     if (!backed || !token) return;
     let alive = true;
     void (async () => {
@@ -147,12 +161,12 @@ function ModelSelect({ id, p }: { id: string; p: ProviderAuth }) {
     return () => {
       alive = false;
     };
-  }, [id, p.catalog_url, token]);
+  }, [id, p.catalog_url, p.catalog, p.authless, token]);
 
   const options = catalog ?? p.models;
   const current = p.model ?? "";
   const known = current && options.includes(current);
-  const [sel, setSel] = useState(known ? current : current ? CUSTOM : options[0] ?? "");
+  const [sel, setSel] = useState(known ? current : current ? CUSTOM : (options[0] ?? CUSTOM));
   const [custom, setCustom] = useState(known ? "" : current);
 
   const apply = (v: string) => {
@@ -443,11 +457,12 @@ function KeyForm({ id, p, onDone }: { id: string; p: ProviderAuth; onDone: () =>
 
 /* ---- the dashboard-style runtime card ---- */
 function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
-  const { disconnectProvider } = useControl();
+  const { disconnectProvider, setProviderAuth } = useControl();
   const [mode, setMode] = useState<"none" | "login" | "key">("none");
   const [working, setWorking] = useState(false);
   const meta = metaFor(id, p.label);
   const thirdParty = !!p.third_party;
+  const authless = !!p.authless;
   const baseUrl = p.base_url ?? GATEWAY_BASE_URL[id];
 
   // "needs attention" == connected through a CLI login we don't own (can't disconnect here)
@@ -457,6 +472,13 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
   const disconnect = async () => {
     setWorking(true);
     await disconnectProvider(id);
+    setWorking(false);
+    setMode("none");
+  };
+
+  const connectEngine = async () => {
+    setWorking(true);
+    await setProviderAuth(id, {});
     setWorking(false);
     setMode("none");
   };
@@ -500,11 +522,11 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
       <p className="line-clamp-2 min-h-[40px] text-[13px] leading-relaxed text-muted">{meta.blurb}</p>
 
       {/* third-party gateway endpoint (read-only; ROOT url — Claude Code appends /v1/messages) */}
-      {thirdParty && baseUrl && (
+      {(thirdParty || p.local) && baseUrl && (
         <div className="flex items-center gap-1.5 rounded-lg border border-line bg-card2/50 px-2.5 py-1.5 text-[11px] text-muted">
           <Globe size={12} className="shrink-0" />
           <span className="min-w-0 truncate">
-            gateway <code className="text-fg">{baseUrl}</code>
+            {p.local ? "local endpoint" : "gateway"} <code className="text-fg">{baseUrl}</code>
           </span>
         </div>
       )}
@@ -517,7 +539,7 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
             <span className="text-[11px] text-muted">auth method</span>
           </div>
           <div className="min-w-0 rounded-xl border border-line px-2.5 py-2">
-            <b className="block truncate font-mono text-sm font-semibold text-fg-strong">{p.masked ?? (p.via === "login" ? "CLI" : "—")}</b>
+            <b className="block truncate font-mono text-sm font-semibold text-fg-strong">{p.masked ?? (p.via === "login" ? "CLI" : p.authless ? (p.local ? "loopback" : "no key") : "-")}</b>
             <span className="text-[11px] text-muted">credential</span>
           </div>
           <div className="min-w-0 rounded-xl border border-line px-2.5 py-2">
@@ -539,13 +561,13 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
       )}
 
       {/* connected → model dropdown */}
-      {p.connected && p.models.length > 0 && <ModelSelect id={id} p={p} />}
+      {p.connected && (p.models.length > 0 || authless || !!p.catalog) && <ModelSelect id={id} p={p} />}
 
       {/* footer: method + engine chips · action */}
       <div className="mt-auto flex flex-wrap items-center justify-between gap-2.5 pt-1">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 rounded-md border border-line bg-card2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
-            <MethodIcon size={11} /> {p.connected ? METHOD_LABEL[p.via ?? ""] ?? "connected" : p.methods.map((m) => METHOD_LABEL[m] ?? m).join(" · ")}
+            <MethodIcon size={11} /> {p.connected ? METHOD_LABEL[p.via ?? ""] ?? "connected" : authless ? "no key required" : p.methods.map((m) => METHOD_LABEL[m] ?? m).join(" / ")}
           </span>
           <span
             className={cx(
@@ -554,7 +576,7 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
               p.live && !thirdParty ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400",
             )}
           >
-            {thirdParty ? "lab-only · unproven" : p.live ? "live engine" : "lab only"}
+            {thirdParty ? "lab-only / unproven" : p.live ? (p.local ? "local / live" : "live engine") : "lab only"}
           </span>
         </div>
 
@@ -568,6 +590,14 @@ function ProviderCard({ id, p }: { id: string; p: ProviderAuth }) {
               {working ? <Loader2 size={13} className="animate-spin" /> : <Unplug size={13} />} Disconnect
             </button>
           ) : null
+        ) : authless ? (
+          <button
+            onClick={() => void connectEngine()}
+            disabled={working}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-brand/40 bg-brand/10 px-3 text-xs font-medium text-fg transition hover:brightness-110 disabled:opacity-50"
+          >
+            {working ? <Loader2 size={13} className="animate-spin" /> : <PlugZap size={13} />} Connect
+          </button>
         ) : (
           <div className="flex shrink-0 items-center gap-1.5">
             {p.can_login && (

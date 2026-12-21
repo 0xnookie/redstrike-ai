@@ -29,23 +29,27 @@ class TestRegistry(unittest.TestCase):
         with self.assertRaises(KeyError):
             engines.get_engine("does-not-exist")
 
-    def test_skeleton_explodes_only_on_use(self):
+    def test_codex_adapter_is_fail_closed_not_a_skeleton(self):
         codex = engines.get_engine("codex", allow_ungated=True)  # import/construct is fine
-        with self.assertRaises(NotImplementedError):
-            codex.prepare("x", "y", "py")
+        self.assertEqual(codex.name, "codex")
+        self.assertFalse(codex.supports_tool_gating)
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            eng_dir = pathlib.Path(d)
+            (eng_dir / "runtime").mkdir(parents=True)
+            prep = SimpleNamespace(scope_json=eng_dir / "runtime" / "scope.json",
+                                   scope={}, session_id="s")
+            res = codex.run(prep, eng_dir, engines.Invocation(argv=["x"]), mode="autonomous")
+            self.assertEqual(res.rc, 2)
 
-    def test_opencode_registered_lab_gated(self):
-        # opencode is a REAL adapter now, but deliberately lab-gated (its scope gate is proven
-        # fail-closed; the rest of the adapter isn't live-hardened yet), so it is still refused by
-        # default and absent from available() — only allow_ungated hands it back.
-        with self.assertRaises(RuntimeError):
-            engines.get_engine("opencode")
-        oc = engines.get_engine("opencode", allow_ungated=True)  # lab/offline escape hatch
+    def test_opencode_is_live_safe(self):
+        # P1.4: opencode's scope gate is proven fail-closed at parity and the adapter now enforces
+        # the bounded autonomous contract (turn/cost/wall caps), so it is live-safe / available().
+        oc = engines.get_engine("opencode")
         self.assertEqual(oc.name, "opencode")
-        self.assertFalse(oc.supports_tool_gating)
+        self.assertTrue(oc.supports_tool_gating)
         self.assertTrue(oc.supports_subagents)
-        self.assertNotIn("opencode", engines.available())
-        # the scope-gate bridge ships with the package
+        self.assertIn("opencode", engines.available())
         from redstrike_cli.engines import opencode as ocmod
         self.assertTrue(ocmod._bridge_path().is_file())
 

@@ -8,22 +8,27 @@ via the Python bridge ``hooks/opencode_scope_gate.py``. This is verified end-to-
 v2.5.1: an out-of-scope fetch is denied with Redstrike's own message, an in-scope one passes, and a
 thrown / missing-scope / bridge-error evaluation fails CLOSED (opencode denies the call).
 
-LAB-GATED ON PURPOSE. ``supports_tool_gating`` stays ``False`` so ``get_engine`` still refuses this
-engine for live targets unless the caller opts out (``allow_ungated=True`` / ``--allow-...``). The
-*gate* is proven and MCP is isolated to a deny-all config (no project servers + an ``mcp.use``
-hard-deny, with ``OPENCODE_CONFIG_DIR`` relocated to an empty engagement-local dir so no ambient
-global MCP loads). The remaining gaps to live parity: opencode's headless ``run`` has no turn/budget
-caps (so the bounded autonomous contract has no equivalent — autonomous here is best-effort), and
-there is no OS-sandbox layer-3 on Windows. Flip the flag to ``True`` only once those hold.
+LIVE-SAFE (P1.4). ``supports_tool_gating`` is ``True`` and the engine is in
+``engines.available()``: the scope-gate plugin + bridge is fail-closed at parity with the Claude
+Code PreToolUse gate, MCP is deny-all + isolated, and the adapter's headless runner now enforces
+the bounded autonomous contract itself (turn cap, cost cap from streamed cost events, and a
+wall-clock backstop -- opencode's own ``run`` has no such flags, so the launcher owns them). The OS
+network sandbox remains host-dependent exactly like the Claude Code path (absent on native Windows),
+which the shared run banner/doctor report; on Linux/WSL2 run inside the disposable container or
+other OS confinement when available.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
+from .. import local_models
 from . import Engine, Invocation, RunResult
 
 
@@ -112,6 +117,9 @@ _OPENCODE_JSONC = """{
   // plugin below; these settings are a coarse static backstop plus deny-all MCP isolation.
   "$schema": "https://opencode.ai/config.json",
   "plugins": ["./.opencode/plugins/redstrike-scope-gate"],
+  // Local Ollama / vLLM OpenAI-compatible providers are injected here by prepare() when selected
+  // (loopback-only by default; see cli/LOCAL-MODELS.md). Empty in the default/cloud path.
+  "provider": {},
   // Deny-all MCP (layer 2 of 2): declare no project MCP servers and hard-deny every MCP tool
   // call. Ambient GLOBAL MCP is additionally cut off (layer 1) by relocating OPENCODE_CONFIG_DIR
   // to an empty engagement-local dir in run() -- see _isolated_config_dir / _gate_env.
@@ -157,10 +165,177 @@ def _resolve_python(python_exe: str | None) -> str:
     return cand
 
 
+# --- bounded-run stream parsing + process-tree teardown (pure/testable helpers) --------------
+def _int(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(v) -> float:
+    try:
+        return float(v or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _usage_tokens(u: object) -> tuple[int, int]:
+    if not isinstance(u, dict):
+        return 0, 0
+    ti = _int(u.get("input") if u.get("input") is not None else (
+        u.get("input_tokens") if u.get("input_tokens") is not None else u.get("prompt_tokens")))
+    to = _int(u.get("output") if u.get("output") is not None else (
+        u.get("output_tokens") if u.get("output_tokens") is not None else u.get("completion_tokens")))
+    cache = u.get("cache")
+    if isinstance(cache, dict):
+        ti += _int(cache.get("read")) + _int(cache.get("write"))
+    ti += _int(u.get("cache_read_input_tokens")) + _int(u.get("cache_creation_input_tokens"))
+    return ti, to
+
+
+def apply_opencode_event(obj: dict, summary, state: dict) -> None:
+    """Fold one opencode json event into an autorun.RunSummary + bounded-run state."""
+    if not isinstance(obj, dict):
+        return
+    state.setdefault("tool_ids", set())
+    state.setdefault("step_ids", set())
+    state.setdefault("steps", 0)
+    state.setdefault("cost", 0.0)
+    state.setdefault("tokens_in", 0)
+    state.setdefault("tokens_out", 0)
+    state.setdefault("text", [])
+    part = obj.get("part") if isinstance(obj.get("part"), dict) else {}
+    etype = str(obj.get("type") or "").strip().lower()
+    ptype = str(part.get("type") or "").strip().lower()
+
+    def _count_tool(tid) -> None:
+        key = str(tid) if tid else ""
+        if key and key in state["tool_ids"]:
+            return
+        if key:
+            state["tool_ids"].add(key)
+        summary.tool_calls += 1
+
+    if etype in ("tool", "tool_use", "tool_call", "tool_start", "tool.call",
+                 "tool-invocation") or ptype in ("tool", "tool_use", "tool_call",
+                                                  "tool-invocation"):
+        _count_tool(part.get("callID") or part.get("callId") or part.get("id")
+                    or obj.get("callID") or obj.get("callId") or obj.get("id"))
+    for b in ((obj.get("message") or {}).get("content")
+              if isinstance(obj.get("message"), dict) else None) or []:
+        if isinstance(b, dict) and b.get("type") == "tool_use":
+            _count_tool(b.get("id"))
+
+    step_like = (ptype in ("step_finish", "step-finish")
+                 or etype in ("step_finish", "step-finish", "step_final", "turn"))
+    step_id = part.get("id") or obj.get("id") or obj.get("step_id")
+    step_new = False
+    if step_like:
+        key = str(step_id) if step_id else ""
+        if not key or key not in state["step_ids"]:
+            if key:
+                state["step_ids"].add(key)
+            state["steps"] = int(state.get("steps", 0)) + 1
+            step_new = True
+
+    if etype == "result":
+        total = None
+        for k in ("total_cost_usd", "cost_usd", "total_cost"):
+            if obj.get(k) is not None:
+                total = _float(obj.get(k))
+                break
+        if total is not None:
+            state["cost"] = max(_float(state.get("cost")), total)
+    else:
+        c = part.get("cost")
+        if c is None and not ptype and "cost" in obj:
+            c = obj.get("cost")
+        if c is not None and ((step_like and step_new) or not step_like):
+            state["cost"] = _float(state.get("cost")) + _float(c)
+    summary.cost_usd = round(_float(state.get("cost")), 8)
+
+    usage = None
+    if isinstance(part.get("tokens"), dict):
+        usage = part["tokens"]
+    elif isinstance(obj.get("usage"), dict):
+        usage = obj["usage"]
+    elif isinstance(obj.get("message"), dict) and isinstance(obj["message"].get("usage"), dict):
+        usage = obj["message"]["usage"]
+    if usage is not None and (step_new or etype in ("assistant", "result") or not step_like):
+        ti, to = _usage_tokens(usage)
+        state["tokens_in"] = int(state.get("tokens_in", 0)) + ti
+        state["tokens_out"] = int(state.get("tokens_out", 0)) + to
+    summary.tokens_in = int(state.get("tokens_in", 0))
+    summary.tokens_out = int(state.get("tokens_out", 0))
+
+    if isinstance(part.get("text"), str) and part.get("text"):
+        state["text"].append(part["text"])
+    if etype == "text" and isinstance(obj.get("text"), str) and obj.get("text"):
+        state["text"].append(obj["text"])
+    if etype == "result":
+        if obj.get("result") is not None:
+            summary.result_text = str(obj.get("result") or "")
+        nt = _int(obj.get("num_turns"))
+        if nt:
+            summary.num_turns = max(summary.num_turns, nt)
+        if obj.get("subtype"):
+            summary.subtype = str(obj.get("subtype"))
+        if obj.get("stop_reason"):
+            summary.stop_reason = str(obj.get("stop_reason"))
+    elif etype in ("error", "step_error"):
+        summary.subtype = "error"
+        msg = obj.get("error") or part.get("error") or obj.get("message")
+        if msg:
+            summary.result_text = str(msg)[:500]
+    summary.num_turns = max(summary.num_turns, int(state.get("steps", 0)))
+    if summary.result_text == "" and state["text"]:
+        summary.result_text = "".join(state["text"])[-2000:]
+
+
+def _kill_process_tree(proc) -> int:
+    """Terminate an opencode leg AND its child process group; returns wait code (-1 on failure)."""
+    if proc is None:
+        return -1
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        try:
+            return proc.wait(timeout=5)
+        except Exception:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                pass
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    try:
+        return proc.wait(timeout=5)
+    except Exception:
+        return proc.returncode if proc.returncode is not None else -1
+
+
 class OpencodeEngine(Engine):
     name = "opencode"
-    supports_tool_gating = False  # LAB-GATED (see module docstring) — gate proven, adapter not yet live-hardened
-    supports_subagents = True     # native: per-agent model pins + the `subagent` tool
+    supports_tool_gating = True   # proven fail-closed plugin gate + launcher-enforced bounded runner (P1.4)
+    supports_subagents = True     # native: per-agent model pins + the `subagent` tool     # native: per-agent model pins + the `subagent` tool
 
     # -- discovery / health -------------------------------------------------
     def _bin(self) -> str | None:
@@ -179,8 +354,14 @@ class OpencodeEngine(Engine):
         except Exception:
             pass
         checks.append(pf.Check("ok", "opencode CLI", f"{cb}{(' (' + ver + ')') if ver else ''}"))
-        checks.append(pf.Check("warn", "opencode engine",
-                               "lab-gated: scope gate proven fail-closed; run live only with the explicit opt-in"))
+        checks.append(pf.Check("ok", "opencode engine",
+                               "live-safe: fail-closed scope-gate plugin + launcher-enforced turn/budget caps"))
+        try:
+            ok_sb, detail_sb = pf.sandbox_status()
+            if not ok_sb:
+                checks.append(pf.Check("warn", "OS sandbox", detail_sb))
+        except Exception:
+            pass
         return checks
 
     def is_available(self) -> bool:
@@ -212,7 +393,14 @@ class OpencodeEngine(Engine):
         plug.mkdir(parents=True, exist_ok=True)
         (plug / "index.mjs").write_text(_PLUGIN_INDEX_MJS, encoding="utf-8")
         (plug / "package.json").write_text(_PLUGIN_PACKAGE_JSON, encoding="utf-8")
-        (eng_dir / "opencode.jsonc").write_text(_OPENCODE_JSONC, encoding="utf-8")
+        # Inject local Ollama/vLLM provider config when selected. This validates the endpoint
+        # loopback-only and raises ValueError on a refused remote URL (fail-closed prepare).
+        blocks = local_models.opencode_provider_blocks(
+            env=os.environ, model=os.environ.get("OPENCODE_MODEL"))
+        cfg = _OPENCODE_JSONC
+        if blocks:
+            cfg = cfg.replace('"provider": {}', '"provider": ' + json.dumps(blocks, indent=2), 1)
+        (eng_dir / "opencode.jsonc").write_text(cfg, encoding="utf-8")
         # Deny-all MCP isolation (layer 1): an empty engagement-local config dir so opencode loads
         # no ambient global config (incl. global MCP servers). OPENCODE_CONFIG_DIR points here in run().
         _isolated_config_dir(eng_dir).mkdir(parents=True, exist_ok=True)
@@ -242,7 +430,7 @@ class OpencodeEngine(Engine):
                 return str(p)
 
         eng_dir = getattr(prep, "_oc_eng_dir", Path(repo))
-        return [
+        rows = [
             ("scope.json", rel(prep.scope_json)),
             ("opencode config", rel(eng_dir / "opencode.jsonc")),
             ("scope-gate plugin", rel(eng_dir / ".opencode" / "plugins" / "redstrike-scope-gate")),
@@ -251,6 +439,14 @@ class OpencodeEngine(Engine):
             ("mcp", "deny-all: no servers + mcp.use hard-deny + OPENCODE_CONFIG_DIR isolated"),
             ("session", prep.session_id),
         ]
+        try:
+            blocks = local_models.opencode_provider_blocks(
+                env=os.environ, model=os.environ.get("OPENCODE_MODEL"))
+            if blocks:
+                rows.append(("models", "local provider(s): " + ", ".join(sorted(blocks))))
+        except Exception:
+            pass
+        return rows
 
     # -- invocation + run ---------------------------------------------------
     def build_invocation(self, prep, repo, prompt, *, mode="interactive", permission_mode="default",
@@ -258,19 +454,25 @@ class OpencodeEngine(Engine):
                          model=None, shard_models=None) -> Invocation:
         cb = self._bin() or "opencode"
         eng_dir = getattr(prep, "_oc_eng_dir", Path(repo))
+        # Model selection: explicit --model > OPENCODE_MODEL env (console model dropdown / local
+        # provider) > opencode's own default when neither is set.
+        chosen = (str(model).strip() if model else "") or str(
+            os.environ.get("OPENCODE_MODEL") or "").strip()
         if mode == "autonomous":
-            # Headless one-shot. NOTE: opencode `run` has no --max-turns/--max-budget; the bounded
-            # autonomous contract has no equivalent, so this is best-effort (lab-gated).
+            # Headless. opencode `run` has no --max-turns/--max-budget flags, so the adapter's run()
+            # enforces the bounded contract from the streamed JSON events (turn/cost/wall caps).
             argv = [cb, "run", "--archived", "--auto", "--format", "json"]
-            if model:
-                argv += ["-m", model]
+            if chosen:
+                argv += ["-m", chosen]
             argv.append(prompt)
             return Invocation(argv=argv, allowed=(allow or None),
-                              meta={"model": model, "note": "no turn/budget caps on opencode run"})
+                              meta={"model": chosen or None, "max_turns": int(max_turns),
+                                    "max_budget": float(max_budget), "resume": bool(resume),
+                                    "note": "launcher-enforced turn/budget caps on opencode run"})
         # Interactive: launch the opencode TUI in the engagement dir with the initial prompt. The
         # scope gate runs via the plugin; a `defer` surfaces as an opencode `ask` (human approves).
         argv = [cb, str(eng_dir), "--prompt", prompt]
-        return Invocation(argv=argv, allowed=None, meta={"model": model})
+        return Invocation(argv=argv, allowed=None, meta={"model": chosen or None})
 
     def _gate_env(self, prep, eng_dir: Path, mode: str) -> dict:
         env = dict(os.environ)
@@ -297,7 +499,7 @@ class OpencodeEngine(Engine):
 
     def run(self, prep, eng_dir, inv, *, mode="interactive", audit=None) -> RunResult:
         import datetime as _dt
-        from .. import audit as auditmod
+        from .. import audit as auditmod, autorun
         eng_dir = Path(eng_dir)
         if audit is None:
             audit = eng_dir / "runtime" / "autorun.jsonl"
@@ -310,13 +512,113 @@ class OpencodeEngine(Engine):
         env = self._gate_env(prep, eng_dir, mode)
         started = _dt.datetime.now(_dt.timezone.utc).isoformat()
         auditmod.append_line(audit, head)
+        if mode != "autonomous":
+            try:
+                rc = subprocess.run(inv.argv, cwd=str(eng_dir), env=env, check=False).returncode
+            except KeyboardInterrupt:
+                rc = 130
+            except FileNotFoundError:
+                print("error: `opencode` not found on PATH.", file=sys.stderr)
+                rc = 127
+            ended = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            auditmod.append_line(audit, auditmod.run_footer(mode, rc))
+            return RunResult(rc=rc, started=started, ended=ended)
+
+        # --- BOUNDED AUTONOMOUS RUN (P1.4) ------------------------------------------------
+        # opencode's headless `run` has no --max-turns / --max-budget. Enforce the same contract
+        # here by streaming its JSON events, counting tool calls/steps/cost, and terminating the
+        # process group on a cap. A cap stop is returned as rc=0 with a diagnostic subtype so the
+        # resume loop treats it as a completed bounded leg, not as an engine crash to retry.
+        summary = autorun.RunSummary()
+        state: dict = {}
+        max_turns = int(inv.meta.get("max_turns", 200) or 0)
         try:
-            rc = subprocess.run(inv.argv, cwd=str(eng_dir), env=env, check=False).returncode
-        except KeyboardInterrupt:
-            rc = 130
+            max_budget = float(inv.meta.get("max_budget", 20.0) or 0.0)
+        except (TypeError, ValueError):
+            max_budget = 0.0
+        try:
+            wall_seconds = float(os.environ.get("REDSTRIKE_OPENCODE_WALL_SECONDS", "3600") or 0)
+        except (TypeError, ValueError):
+            wall_seconds = 3600.0
+        group_kwargs: dict = {}
+        if os.name == "nt":
+            group_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            group_kwargs["start_new_session"] = True
+        try:
+            proc = subprocess.Popen(
+                inv.argv, cwd=str(eng_dir), env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, bufsize=1, encoding="utf-8",
+                errors="replace", **group_kwargs,
+            )
         except FileNotFoundError:
             print("error: `opencode` not found on PATH.", file=sys.stderr)
-            rc = 127
+            ended = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            auditmod.append_line(audit, auditmod.run_footer(mode, 127))
+            return RunResult(rc=127, summary=summary, started=started, ended=ended)
+        timed_out = {"v": False}
+
+        def _on_timeout():
+            timed_out["v"] = True
+            _kill_process_tree(proc)
+
+        timer = None
+        if wall_seconds and wall_seconds > 0:
+            timer = threading.Timer(wall_seconds, _on_timeout)
+            timer.daemon = True
+            timer.start()
+        cap_reason: str | None = None
+        try:
+            if proc.stdout is not None:
+                for raw in proc.stdout:
+                    auditmod.append_line(audit, auditmod.redact_text(raw.rstrip("\n")))
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        summary.non_json_lines += 1
+                        if not summary.non_json_sample:
+                            summary.non_json_sample = line[:200]
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    apply_opencode_event(obj, summary, state)
+                    if max_turns and (summary.tool_calls >= max_turns
+                                      or int(state.get("steps", 0) or 0) >= max_turns):
+                        cap_reason = "max_turns"
+                        _kill_process_tree(proc)
+                        break
+                    if max_budget > 0 and summary.cost_usd >= max_budget:
+                        cap_reason = "max_budget"
+                        _kill_process_tree(proc)
+                        break
+            rc = proc.wait()
+        except KeyboardInterrupt:
+            rc = _kill_process_tree(proc)
+        finally:
+            if timer is not None:
+                timer.cancel()
+        if timed_out["v"] and not cap_reason and proc.poll() is not None and rc != 0:
+            cap_reason = "wall_clock"
+        if cap_reason:
+            rc = 0
+            summary.subtype = {
+                "max_turns": "error_max_turns",
+                "max_budget": "error_max_budget",
+                "wall_clock": "error_timeout",
+            }.get(cap_reason, "error_" + cap_reason)
+            summary.stop_reason = cap_reason
+            if not summary.result_text:
+                summary.result_text = f"opencode leg stopped by launcher cap ({cap_reason})"
+        else:
+            if not summary.subtype:
+                summary.subtype = "success" if rc == 0 else "error"
+            if not summary.stop_reason and rc == 0:
+                summary.stop_reason = "end_turn"
+        if not summary.num_turns:
+            summary.num_turns = int(state.get("steps", 0) or 0)
         ended = _dt.datetime.now(_dt.timezone.utc).isoformat()
         auditmod.append_line(audit, auditmod.run_footer(mode, rc))
-        return RunResult(rc=rc, started=started, ended=ended)
+        return RunResult(rc=rc, summary=summary, started=started, ended=ended)

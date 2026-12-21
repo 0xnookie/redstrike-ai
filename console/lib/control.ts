@@ -110,10 +110,15 @@ export interface ProviderAuth {
   // ---- Shape-A multi-provider (OpenRouter / DeepSeek: the SAME Claude Code engine pointed at a
   // different model via ANTHROPIC_BASE_URL). All optional, so the existing providers
   // (claude/codex/gemini/grok) render byte-identically without them. ----
-  third_party?: boolean;      // non-native (OpenRouter/DeepSeek): unproven ⇒ lab-only, egress consent required
-  base_url?: string | null;   // gateway ROOT url (host only, never a key) — shown read-only
+  third_party?: boolean;      // non-native (OpenRouter/DeepSeek): unproven -> lab-only, egress consent required
+  base_url?: string | null;   // gateway ROOT url (host only, never a key) -- shown read-only
   cross_model?: boolean;      // whether cross-model verification is preserved (drives the honesty note)
-  catalog_url?: string | null;// present ⇒ the model list is catalog-backed (fetch /models for live options)
+  catalog_url?: string | null;// present -> the model list is catalog-backed (fetch /models for live options)
+  // ---- P1.4 engine generality (opencode + local Ollama/vLLM) ----
+  authless?: boolean;         // no key required: connect activates the engine/local runtime
+  local?: boolean;            // loopback local model endpoint (Ollama/vLLM)
+  engine?: string | null;     // engine backend id driven by this provider (e.g. "opencode")
+  catalog?: string | null;    // dynamic model catalog kind: "opencode" | "ollama" | "vllm"
 }
 export interface LoginStatus {
   ok: boolean;

@@ -30,7 +30,10 @@ live targets. ``Engine.supports_tool_gating`` advertises this; ``get_engine`` re
 an engine that reports ``False`` unless the caller explicitly opts out (``allow_ungated=True``,
 lab/offline only).
 
-Only ``ClaudeCodeEngine`` is implemented; the others raise ``NotImplementedError`` when used.
+P1.4 engine generality: ``ClaudeCodeEngine`` and ``OpencodeEngine`` are live-safe
+(``supports_tool_gating=True``); ``CodexEngine`` and ``AgentSDKEngine`` are fully implemented
+adapters that stay fail-closed (``supports_tool_gating=False``) until their in-session scope-gate
+parity is proven -- ``get_engine`` refuses them for live targets unless a lab caller opts out.
 """
 from __future__ import annotations
 
@@ -317,65 +320,12 @@ class ClaudeCodeEngine(Engine):
         return RunResult(rc=rc, started=started, ended=ended)
 
 
-# --- skeletons: what a second engine must implement -------------------------
-class _UnimplementedEngine(Engine):
-    """Shared base for not-yet-built adapters: safe to import, explodes only when used."""
-
-    def _nope(self, what: str):
-        raise NotImplementedError(
-            f"{self.name}: {what} is not implemented yet. See cli/ENGINES.md — and note the safety "
-            f"invariant: do not enable this engine for live targets until its tool-gating equivalent "
-            f"is fail-closed at parity with the Claude Code scope gate."
-        )
-
-    def preflight(self, repo):               return self._nope("preflight")
-    def is_available(self) -> bool:          return False
-    def auth_status(self) -> tuple:          return (None, f"{self.name} not implemented")
-    def prepare(self, *a, **k):              return self._nope("prepare")
-    def gate(self, prep):                    return self._nope("gate")
-    def runtime_artifacts(self, prep, repo): return self._nope("runtime_artifacts")
-    def build_invocation(self, *a, **k):     return self._nope("build_invocation")
-    def run(self, *a, **k):                  return self._nope("run")
-
-
-class CodexEngine(_UnimplementedEngine):
-    """OpenAI Codex CLI adapter (skeleton).
-
-    Plausible because Codex reads an ``AGENTS.md`` guide file and has approval modes, so the RoE and
-    skills can be projected into its world. What differs and must be built:
-      * prepare(): write ``AGENTS.md`` from the RoE + a Codex-shaped tool-permission policy instead
-        of Claude Code's ``settings.json`` hook; isolate it from any ambient config.
-      * gating parity: Codex's approval/sandbox policy must deny out-of-scope assets and
-        governance-file writes and FAIL CLOSED — otherwise ``supports_tool_gating`` stays False.
-      * subagents: map the independent-reviewer pattern onto Codex sub-invocations.
-    Flip the capability flags to True only once those hold.
-    """
-    name = "codex"
-    supports_tool_gating = False   # until the sandbox/approval policy reaches fail-closed parity
-    supports_subagents = False
-
-
-class AgentSDKEngine(_UnimplementedEngine):
-    """Claude Agent SDK / own-loop adapter (skeleton), for API-key-billed or in-process runs.
-
-    Here Redstrike owns the agent loop, so the scope gate becomes an in-process tool-call
-    interceptor (reuse ``hooks/scope_gate`` logic directly) rather than a PreToolUse hook — which
-    can be the STRONGEST gating of the three. The work is the loop, tool wiring, the sub-agent
-    spawner for reviewers, and turn/budget accounting. PLAN.md already names the Agent SDK the
-    escape hatch for autonomous / in-process approval UI.
-    """
-    name = "agent-sdk"
-    supports_tool_gating = False   # True once the in-process interceptor is wired + fail-closed
-    supports_subagents = False
-
-
 # --- registry ---------------------------------------------------------------
-# ``OpencodeEngine`` is a real adapter (``engines/opencode.py``), registered at the bottom of this
-# module to avoid a circular import (it imports Engine/Invocation/RunResult from here).
+# ``OpencodeEngine`` / ``CodexEngine`` / ``AgentSDKEngine`` live in their own modules and are
+# registered at the bottom of this file (after Engine/Invocation/RunResult are defined) to avoid
+# circular imports.
 _REGISTRY: dict[str, type[Engine]] = {
     ClaudeCodeEngine.name: ClaudeCodeEngine,
-    CodexEngine.name: CodexEngine,
-    AgentSDKEngine.name: AgentSDKEngine,
 }
 
 DEFAULT_ENGINE = ClaudeCodeEngine.name
@@ -403,7 +353,7 @@ def get_engine(name: str | None = None, *, allow_ungated: bool = False) -> Engin
     """Resolve an engine by id (default: ``$REDSTRIKE_ENGINE`` or ``claude-code``).
 
     Refuses an engine whose in-session tool gating isn't fail-closed unless ``allow_ungated`` is
-    set — guarding the safety invariant in the module docstring.
+    set -- guarding the safety invariant in the module docstring.
     """
     import os
     key = name or os.environ.get("REDSTRIKE_ENGINE") or DEFAULT_ENGINE
@@ -413,7 +363,7 @@ def get_engine(name: str | None = None, *, allow_ungated: bool = False) -> Engin
     eng = cls()
     if not eng.supports_tool_gating and not allow_ungated:
         raise RuntimeError(
-            f"engine '{key}' cannot gate tool calls fail-closed yet — refusing to run it against a "
+            f"engine '{key}' cannot gate tool calls fail-closed yet -- refusing to run it against a "
             f"live target. Set REDSTRIKE_ENGINE / --engine only to an available engine "
             f"({', '.join(available()) or 'none'}); lab/offline callers may pass allow_ungated=True. "
             f"See cli/ENGINES.md."
@@ -421,11 +371,16 @@ def get_engine(name: str | None = None, *, allow_ungated: bool = False) -> Engin
     return eng
 
 
-# Imported last so opencode.py can import Engine/Invocation/RunResult from this module without a
-# circular import, then registered. It is lab-gated (supports_tool_gating=False), so get_engine
-# still refuses it for live targets unless allow_ungated=True.
+# Imported last so the adapter modules can import Engine/Invocation/RunResult from this module
+# without a circular import, then registered. opencode is live-safe (P1.4); codex / agent-sdk are
+# implemented fail-closed adapters (supports_tool_gating=False -> still refused for live targets
+# unless allow_ungated=True).
 from .opencode import OpencodeEngine  # noqa: E402
-_REGISTRY[OpencodeEngine.name] = OpencodeEngine
+from .codex import CodexEngine  # noqa: E402
+from .agent_sdk import AgentSDKEngine  # noqa: E402
+
+for _cls in (OpencodeEngine, CodexEngine, AgentSDKEngine):
+    _REGISTRY[_cls.name] = _cls
 
 
 __all__ = [
