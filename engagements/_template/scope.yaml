@@ -95,6 +95,12 @@ enablements:                           # OPTIONAL, opt-in. The operator-declared
 #     command: "npx"
 #     args: ["-y", "chrome-devtools-mcp@latest"]
 
+# coverage_profile: full                # OPTIONAL, opt-in. Default 'full' routes every in-scope class.
+#                                       # 'ctf' disables the breadth coverage gate for a single-objective
+#                                       # CTF run (pending classes become skipped-with-reason with explicit
+#                                       # operator-scope provenance; the ctf-solver mission drives capture).
+#                                       # --coverage-profile on `redstrike run` overrides this.
+
 notes: >
   Keep written authorization on file before the window opens. Any finding whose
   asset is not matched by in_scope (and not excluded by out_of_scope) must be

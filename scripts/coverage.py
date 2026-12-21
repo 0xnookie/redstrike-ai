@@ -674,8 +674,52 @@ def resolve_enablements(raw, signals) -> set:
     return out
 
 
+# --- COVERAGE PROFILES (P1.2 cost control: adaptive breadth by engagement intent) -------------------- #
+# `full` (default) is byte-identical to the historical routing. An explicit operator/mission profile can
+# narrow the breadth gate for a single-objective run such as a CTF challenge: the ledger still accounts
+# for EVERY category (nothing omitted), pending classes become `skipped` with an explicit reason, and
+# `explicit_operator_scope` + `scope_provenance` record that the narrowing was an operator choice (so the
+# recall audit downgrades skipped-but-signalled gaps to advisory info instead of a blocking recall gap).
+COVERAGE_PROFILES = ("full", "ctf")
+
+
+def apply_coverage_profile(led: dict, profile) -> dict:
+    """Apply a coverage profile to a planned ledger. Pure-ish (mutates + returns `led`).
+
+    * full (default / None / ""): no-op, byte-identical to historical behavior.
+    * ctf: single-objective CTF mode -- breadth coverage gate disabled (pending -> skipped with a
+      concrete reason naming the ctf-solver mission); `explicit_operator_scope` + `scope_provenance`
+      are stamped so the completion/recall gates treat the narrowing as a recorded operator scope.
+    Raises ValueError on an unknown profile (fail closed at the CLI)."""
+    prof = str(profile or "full").strip().lower()
+    if prof in ("", "full"):
+        return led
+    if prof not in COVERAGE_PROFILES:
+        raise ValueError(f"unknown coverage profile {profile!r} (known: {', '.join(COVERAGE_PROFILES)})")
+    if prof == "ctf":
+        reason = ("coverage profile 'ctf': single-objective CTF mode -- breadth coverage gate disabled; the "
+                  "ctf-solver mission drives the capture objective (no per-class depth demanded; re-run with "
+                  "the default 'full' profile for complete pentest coverage)")
+        for c in led.get("categories") or []:
+            if not isinstance(c, dict):
+                continue
+            if str(c.get("status", "")).lower() == "pending":
+                c["status"] = "skipped"
+                c["reason"] = reason
+        led["coverage_profile"] = "ctf"
+        led["explicit_operator_scope"] = True
+        led["scope_provenance"] = {
+            "source": "coverage-profile",
+            "profile": "ctf",
+            "note": ("the operator selected the explicit 'ctf' coverage profile: breadth classes are recorded "
+                     "skipped-with-reason, NOT a silent recall cut; the full default profile remains available"),
+        }
+    return led
+
+
 def plan(m: dict, signals: set, requested_phases: set, engagement: str = "",
-         provided_enablements: set = None, waived_enablements: set = None) -> dict:
+         provided_enablements: set = None, waived_enablements: set = None,
+         profile: str = "full") -> dict:
     """Deterministically route every category. signals=None means 'no recon signal data' -> attempt
     every in-scope category (recall-safe default); an empty set means 'signals gathered, none present'.
 
@@ -733,7 +777,7 @@ def plan(m: dict, signals: set, requested_phases: set, engagement: str = "",
         if c.get("risk"):
             entry["reason"] += f" [{c['risk']}-risk]"
         cats.append(entry)
-    return {
+    led = {
         "engagement": engagement,
         "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "map_version": m.get("version", 0),
@@ -741,6 +785,7 @@ def plan(m: dict, signals: set, requested_phases: set, engagement: str = "",
         "signals_used": sorted(signals) if signals else [],
         "categories": cats,
     }
+    return apply_coverage_profile(led, profile)
 
 
 # --- EXPLICIT OPERATOR SCOPE provenance (recall-safe diff-scope narrowing) ----------------------------- #
@@ -2150,6 +2195,12 @@ def main() -> int:
                          "writes NO ledger and never skips a host; every host still owes full class coverage")
     ap.add_argument("--list", action="store_true", help="print the routing map categories")
     ap.add_argument("--selftest", action="store_true", help="internal consistency check (CI)")
+    ap.add_argument("--profile", default="full", choices=list(COVERAGE_PROFILES),
+                    help="--plan: coverage profile (default full; 'ctf' disables the breadth gate with an "
+                         "explicit recorded operator-scope provenance for single-objective CTF runs)")
+    ap.add_argument("--set-profile", dest="set_profile", default=None, choices=list(COVERAGE_PROFILES),
+                    help="apply a coverage profile to an EXISTING ledger (pending -> skipped-with-reason for "
+                         "'ctf'; needs --engagement). Used by the launcher for --coverage-profile")
     ap.add_argument("--signals", help="signals JSON file, or '-' for stdin (omit = none => attempt all)")
     ap.add_argument("--enablements", default=None,
                     help="--plan: comma-separated operator enablements that are PROVIDED (identity-B,oob,"
@@ -2188,7 +2239,7 @@ def main() -> int:
         waived = ({t.strip() for t in str(args.waive_enablements).split(",") if t.strip()}
                   if args.waive_enablements else None)
         led = plan(m, signals, phases, eng_name, provided_enablements=enablements,
-                   waived_enablements=waived)
+                   waived_enablements=waived, profile=args.profile)
         # EXPLICIT OPERATOR SCOPE (recall-safety): when planning from a CI diff-scope, stamp the ledger so the
         # recall/exhaustion gates know the UNCHANGED-surface skips were operator-narrowed, not a silent cut.
         if args.scope_provenance:
@@ -2212,6 +2263,30 @@ def main() -> int:
             print(json.dumps(led, indent=2) if args.as_json else None)
             if not args.as_json:
                 _print_plan_human(led)
+        return 0
+
+    if args.set_profile:
+        if not args.engagement:
+            ap.error("--set-profile needs --engagement")
+        eng_p = Path(args.engagement)
+        lp = eng_p / LEDGER_NAME
+        if not lp.is_file():
+            print(f"[!] no {LEDGER_NAME} at {eng_p} (run: scripts/coverage.py --plan --engagement {eng_p})")
+            return 2
+        with _FileLock(lp):
+            try:
+                led = json.loads(lp.read_text(encoding="utf-8"))
+            except Exception as e:  # noqa: BLE001
+                print(f"[!] {LEDGER_NAME} unreadable: {e}")
+                return 2
+            apply_coverage_profile(led, args.set_profile)
+            led["generated_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            atomic_write(lp, json.dumps(led, indent=2) + "\n")
+        if args.as_json:
+            print(json.dumps({"engagement": str(eng_p), "coverage_profile": args.set_profile}, indent=2))
+        else:
+            print(f"coverage profile '{args.set_profile}' applied to {lp} (pending classes skipped-with-reason; "
+                  f"explicit operator scope recorded)")
         return 0
 
     if args.ingest_marks:

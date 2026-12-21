@@ -115,6 +115,12 @@ def build_projection(scope_yaml: dict) -> dict:
     mission = scope_yaml.get("mission")
     if mission:
         proj["mission"] = str(mission)
+    # Coverage profile (optional, opt-in): `coverage_profile: ctf` in scope.yaml disables the breadth
+    # coverage gate for single-objective CTF runs (pending classes are skipped-with-reason with explicit
+    # operator-scope provenance). ABSENT => not projected => the default 'full' profile, byte-identical.
+    cov_profile = str(scope_yaml.get("coverage_profile") or "").strip().lower()
+    if cov_profile:
+        proj["coverage_profile"] = cov_profile
     # Fail-closed containment preflight (opt-in): `rules.require_confinement` makes an AUTONOMOUS run
     # REFUSE to launch where OS network confinement is not live, unless the operator records an explicit
     # `--allow-no-sandbox` override. Surfaced as a top-level projection bool (mirrors `mission`) so the

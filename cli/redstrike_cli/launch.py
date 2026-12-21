@@ -453,7 +453,40 @@ def build_argv(
     return argv
 
 
-def autonomous_prompt(engagement_id: str) -> str:
+def apply_coverage_profile(engagement_dir: Path, repo_root: Path, python_exe: str,
+                           profile: str = "full") -> None:
+    """Best-effort apply a coverage profile to the engagement's already-seeded ledger (the launcher
+    seeds the ledger in prepare_runtime; this delegates the pending->skipped transform to coverage.py,
+    the sole ledger owner). No-op for the default 'full' profile or an absent script; never raises."""
+    prof = str(profile or "full").strip().lower()
+    if prof in ("", "full"):
+        return
+    script = Path(repo_root) / "scripts" / "coverage.py"
+    ledger = Path(engagement_dir) / "coverage_ledger.json"
+    if not script.is_file() or not ledger.is_file():
+        return
+    try:
+        subprocess.run(
+            [python_exe, str(script), "--set-profile", prof, "--engagement", str(engagement_dir)],
+            cwd=str(repo_root), check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except Exception:
+        pass
+
+
+def autonomous_prompt(engagement_id: str, coverage_profile: str = "full") -> str:
+    if str(coverage_profile or "").strip().lower() == "ctf":
+        return (
+            f"Run Redstrike engagement '{engagement_id}' as a single-objective CTF challenge within scope "
+            f"(authorization + scope are already recorded; sect 0 is SATISFIED, do not re-ask). Invoke the "
+            f"redstrike ctf-solver mission and drive it end-to-end: enumerate the target, identify and exploit "
+            f"the intended vulnerability to capture the challenge flag/objective, persist the proof/evidence, "
+            f"and report. This engagement uses the 'ctf' coverage profile -- do NOT burn budget on the full "
+            f"48-category breadth pipeline; focus depth-first on the objective. Stay inside the scope gate/RoE "
+            f"(exploitation/destructive commands still defer for operator approval; anything out of scope is a "
+            f"HARD STOP)."
+        )
     return (
         f"Autonomously run Redstrike engagement '{engagement_id}' END TO END within scope. Authorization "
         f"and scope are recorded (RoE appended) — §0 is SATISFIED, do not re-ask. Invoke the redstrike "

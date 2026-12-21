@@ -52,9 +52,13 @@
         "redrivable": {
           "type": "integer",
           "minimum": 0,
-          "description": "OPTIONAL (autonomous looped runs only): the count of coverage categories still pending/blocked (re-drivable) when the loop stopped — the enabler for auto-resuming a resumable partial. Absent for an interactive / close-path record."
-        }
-      }
+          "description": "OPTIONAL (autonomous looped runs only): the count of coverage categories still pending/blocked (re-drivable) when the loop stopped - the enabler for auto-resuming a resumable partial. Absent for an interactive / close-path record."
+        },
+        "cost_attribution": {
+          "type": "object",
+          "description": "OPTIONAL (P1.2 autonomous looped runs): measured cost + token attribution by model/shard/role/leg-kind plus mean cost-per-finding (cli/redstrike_cli/costguard.py::attribute_costs). Forward-compatible object.",
+          "additionalProperties": true
+        }      }
     },
     "tool_failure": {
       "type": "object",

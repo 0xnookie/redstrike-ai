@@ -815,6 +815,11 @@ def cmd_run(args, repo: Path) -> int:
         print(f"  {line}")
     _warn_scope_integrity(prep)
     _warn_enablement_ask(prep)
+    try:
+        launch.apply_coverage_profile(eng_dir, repo, sys.executable,
+                                      _resolve_coverage_profile(args, prep))
+    except Exception:
+        pass
 
     problems = engine.gate(prep)
     if problems:
@@ -878,6 +883,20 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
         print(ui.err(str(e)))
         return 1
 
+    coverage_profile = _resolve_coverage_profile(args, prep)
+    try:
+        launch.apply_coverage_profile(eng_dir, repo, sys.executable, coverage_profile)
+    except Exception:
+        pass
+    model_pool_entries, pool_rc = _parse_model_pool(getattr(args, "model_pool", None), args)
+    if pool_rc != 0:
+        return pool_rc
+    shards_early = runloop.shard_model_list(getattr(args, "shard_models", None))
+    if model_pool_entries and len(shards_early) > 1:
+        print(ui.err("--model-pool is for the single-session loop; --shard-models >1 already runs the "
+                     "parallel per-model pool -- pick one"))
+        return 2
+
     # T1.5 fail-closed containment preflight: when the engagement opts into require_confinement and the
     # OS network boundary is NOT live, REFUSE this autonomous launch unless an explicit --allow-no-sandbox
     # override is recorded. No-ops for a default (warn-only) run, so behavior is unchanged there.
@@ -914,7 +933,7 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
         else:
             prompt = "Continue the engagement from where it was paused."
     if not prompt:
-        prompt = launch.autonomous_prompt(prep.engagement_id)
+        prompt = launch.autonomous_prompt(prep.engagement_id, coverage_profile=coverage_profile)
 
     inv = engine.build_invocation(
         prep, repo, prompt, mode="autonomous", allow=extra_allow,
@@ -974,6 +993,8 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
             engagement_id=prep.engagement_id,
             shard_models=shards,
             emit=loop_emit,
+            task_budget_usd=getattr(args, "task_budget_usd", None),
+            reserve_usd=getattr(args, "reserve_usd", None),
         )
     else:
         loop = runloop.drive(
@@ -987,6 +1008,10 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
             engagement_id=prep.engagement_id,
             emit=loop_emit,
             model=getattr(args, "model", None),
+            task_budget_usd=getattr(args, "task_budget_usd", None),
+            reserve_usd=getattr(args, "reserve_usd", None),
+            model_pool=model_pool_entries,
+            prefer_cheap=bool(getattr(args, "prefer_cheap_model", False)),
         )
     rc = _post_run_gate(repo, eng_dir, loop.result, prep=prep, mode="autonomous", loop=loop,
                         run_log=collector.lines)
@@ -2142,6 +2167,73 @@ def _apply_provider_env(args) -> int | None:
     return None
 
 
+def _resolve_coverage_profile(args, prep) -> str:
+    """CLI --coverage-profile overrides scope.yaml coverage_profile; default 'full'. Validates the
+    name (a bad scope value degrades to 'full' with a warning instead of crashing the run)."""
+    from_scope = ""
+    scope = getattr(prep, "scope", None)
+    if isinstance(scope, dict):
+        from_scope = str(scope.get("coverage_profile") or "").strip().lower()
+    prof = str(getattr(args, "coverage_profile", None) or from_scope or "full").strip().lower()
+    if prof not in ("full", "ctf"):
+        print(ui.warn(f"unknown coverage_profile {prof!r} (known: full, ctf) -- using full"))
+        prof = "full"
+    return prof
+
+
+def _parse_model_pool(spec, args):
+    """Parse + gate a --model-pool spec. Returns (entries, rc): entries=list[dict] on success, rc=0;
+    on an invalid/unknown provider or a non-live-eligible third-party entry returns (None, 2).
+    Reuses the same live-eligibility / --allow-unproven-model rule as a single provider selection."""
+    if not spec:
+        return None, 0
+    try:
+        from . import llmpool as _llmpool
+    except Exception:
+        print(ui.warn("model pool unavailable (llmpool module not importable) -- ignoring --model-pool"))
+        return None, 0
+    providers = _providers()
+    if providers is None:
+        print(ui.err("model pool needs the multi-provider module (providers not importable)"))
+        return None, 2
+    try:
+        entries = _llmpool.parse_pool_spec(spec)
+    except ValueError as e:
+        print(ui.err(f"invalid --model-pool: {e}"))
+        return None, 2
+    if not entries:
+        print(ui.err("--model-pool parsed no entries; expected a comma-separated list of provider=model"))
+        return None, 2
+    warned_egress = False
+    for entry in entries:
+        prov = entry["provider"]
+        if prov not in providers.PROVIDERS:
+            print(ui.err(f"model pool entry {entry['key']}: unknown provider {prov!r} "
+                         f"(known: {', '.join(sorted(providers.PROVIDERS))})"))
+            return None, 2
+        try:
+            res = providers.resolve_env(profile=None, provider=prov, model=entry["model"],
+                                        config={}, process_env={})
+            ok, why = providers.live_eligible(
+                res, allow_unproven=bool(getattr(args, "allow_unproven_model", False)), is_lab=False)
+        except Exception as e:
+            print(ui.err(f"model pool entry {entry['key']}: provider resolution failed ({type(e).__name__})"))
+            return None, 2
+        if not ok:
+            if getattr(args, "dry_run", False):
+                print(ui.warn(f"model pool entry {entry['key']} not live-eligible: {why}"))
+            else:
+                print(ui.err(f"model pool entry {entry['key']} not live-eligible: {why}"))
+                print(ui.info("opt in with --allow-unproven-model (authorized lab / non-production only), "
+                              "or use a native/attested provider in the pool"))
+                return None, 2
+        if not getattr(res, "native", True) and not warned_egress:
+            warned_egress = True
+            print(ui.warn("model pool includes a third-party provider -- the engagement context will egress to "
+                          "that endpoint on failover (authorized lab / non-production only)"))
+    return entries, 0
+
+
 def _print_providers(providers) -> None:
     print(ui.rule("providers"))
     for p in providers.describe_providers():
@@ -2580,6 +2672,24 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--shard-models", dest="shard_models", metavar="A,B,...",
                    help="comma-separated per-shard models; >1 runs the CONCURRENT multi-process hunt pool "
                         "(one shard per model at once = a cheap diversity pass that raises recall)")
+    r.add_argument("--coverage-profile", dest="coverage_profile", choices=["full", "ctf"], default=None,
+                   help="adaptive coverage profile for this run (overrides scope.yaml coverage_profile): "
+                        "full (default, complete breadth) or ctf (single-objective CTF mode: breadth gate "
+                        "disabled + ctf-solver mission prompt)")
+    r.add_argument("--task-budget-usd", dest="task_budget_usd", type=float, default=None, metavar="USD",
+                   help="per-leg/per-shard budget cap (opt-in). The loop keeps the reserve protected and "
+                        "caps each task; default: legacy remaining-global-budget behavior")
+    r.add_argument("--reserve-usd", dest="reserve_usd", type=float, default=None, metavar="USD",
+                   help="USD reserve protected for the final FORCED WRAP-UP leg (opt-in; enables "
+                        "reserve-aware task caps). Default: legacy reserve band for the BUDGET-WALL clause")
+    r.add_argument("--model-pool", dest="model_pool", metavar="P=M,P=M,...", default=None,
+                   help="ordered provider/model failover pool, e.g. "
+                        "'anthropic=claude-opus-5-5,openrouter=deepseek/deepseek-v4.1-flash'. A crashed "
+                        "entry gets an exponential cooldown (runtime/llm_pool_state.json); the next healthy "
+                        "entry takes over")
+    r.add_argument("--prefer-cheap-model", dest="prefer_cheap_model", action="store_true",
+                   help="with --model-pool: prefer entries with a lower #cost_rank suffix, e.g. "
+                        "provider=model#3 (cost-aware routing)")
     r.add_argument("--console", action="store_true",
                    help="when the run finishes, bring up the web console over engagements/ (or set REDSTRIKE_CONSOLE=1)")
     r.add_argument("--console-port", type=int, default=8787, help="port for --console (default 8787)")
