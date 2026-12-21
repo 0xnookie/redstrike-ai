@@ -309,6 +309,11 @@ class AgentSDKEngine(Engine):
         env = dict(os.environ)
         env.setdefault("REDSTRIKE_ENGINE", self.name)
         env["RS_SCOPE"] = str(prep.scope_json)
+        # Make `python -m redstrike_cli.engines.agent_sdk_runner` resolvable from the
+        # engagement cwd even when the CLI is run from a repo checkout (not pip-installed).
+        cli_dir = str(Path(__file__).resolve().parents[2])
+        prev_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = cli_dir + (os.pathsep + prev_pp if prev_pp else "")
         return env
 
     def run(self, prep, eng_dir, inv, *, mode="interactive", audit=None) -> RunResult:

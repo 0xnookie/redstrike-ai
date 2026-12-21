@@ -600,6 +600,11 @@ class OpencodeEngine(Engine):
         finally:
             if timer is not None:
                 timer.cancel()
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
         if timed_out["v"] and not cap_reason and proc.poll() is not None and rc != 0:
             cap_reason = "wall_clock"
         if cap_reason:
