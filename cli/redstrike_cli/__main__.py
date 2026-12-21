@@ -142,6 +142,31 @@ def cmd_version(args, repo: Path) -> int:
     return 0
 
 
+def _doctor_workflow_pin_block(repo: Path, eng_arg: str) -> None:
+    """Print the engagement's workflow-pin status (P2) in `doctor --engagement`."""
+    eng = resolve_engagement(repo, eng_arg)
+    if not eng:
+        print(ui.warn(f"workflow pin: engagement '{eng_arg}' not found"))
+        return
+    wp = _load_repo_script(repo, "scripts/workflow_pin.py", "rs_cli_workflow_pin")
+    if wp is None:
+        print(ui.info("workflow pin: scripts/workflow_pin.py not present (skipped)"))
+        return
+    try:
+        res = wp.verify_pin(eng, repo)
+    except Exception as e:  # noqa: BLE001
+        print(ui.warn(f"workflow pin: check error ({type(e).__name__})"))
+        return
+    print()
+    print(ui.rule("workflow pin (P2)"))
+    if res.get("present") and res.get("ok"):
+        print(ui.ok(wp.format_drift(res)))
+    else:
+        print(ui.warn(wp.format_drift(res)))
+        for row in (res.get("drift") or [])[:8]:
+            print(ui.kv("  drift", str(row.get("path"))))
+
+
 def cmd_doctor(args, repo: Path) -> int:
     # Machine-readable toolchain capability snapshot. Probes the REAL execution environment (WSL on
     # Windows) for each recon/web capability's primary + fallbacks and reports ok|degraded. With
@@ -155,6 +180,12 @@ def cmd_doctor(args, repo: Path) -> int:
                 print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
                 return 1
             preflight.write_tooling(eng, snap)
+            wp = _load_repo_script(repo, "scripts/workflow_pin.py", "rs_cli_workflow_pin")
+            if wp is not None:
+                try:
+                    snap["workflow_pin"] = wp.verify_pin(eng, repo)
+                except Exception:  # noqa: BLE001 - doctor JSON must still emit
+                    pass
         print(json.dumps(snap, indent=2))
         return 0 if snap.get("overall", {}).get("status") == "ok" else 1
 
@@ -183,6 +214,8 @@ def cmd_doctor(args, repo: Path) -> int:
     # key presence, and the safety posture (native live-safe vs third-party lab-only/unproven). Native
     # default resolves to the trust anchor with no env mutation.
     _doctor_provider_block()
+    if getattr(args, "engagement", None):
+        _doctor_workflow_pin_block(repo, args.engagement)
 
     forward: list[str] = []
     if args.env:
@@ -524,6 +557,13 @@ def _warn_enablement_ask(prep) -> None:
         print(ui.warn(w))
 
 
+def _warn_workflow_pin(prep) -> None:
+    """(P2) Surface skills/agents/policy drift vs the engagement-start workflow pin before launch."""
+    w = getattr(prep, "workflow_pin_warning", "")
+    if w:
+        print(ui.warn(w))
+
+
 def _read_runtime_scope(eng_dir: Path) -> dict:
     """Best-effort read of the derived runtime/scope.json projection (D2 browser-backend resolution reads
     `enablements.browser_backend` from it). Returns {} on any error — never raises."""
@@ -815,6 +855,7 @@ def cmd_run(args, repo: Path) -> int:
         print(f"  {line}")
     _warn_scope_integrity(prep)
     _warn_enablement_ask(prep)
+    _warn_workflow_pin(prep)
     try:
         launch.apply_coverage_profile(eng_dir, repo, sys.executable,
                                       _resolve_coverage_profile(args, prep))
@@ -908,6 +949,7 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
         print(f"  {line}")
     _warn_scope_integrity(prep)
     _warn_enablement_ask(prep)
+    _warn_workflow_pin(prep)
     # Flag --allow globs broad enough to run active-exploit commands with no per-command deferral,
     # i.e. that would bypass the autonomous approval gate for the highest-impact classes.
     for w in settingsmod.broad_allow_warnings(extra_allow):
@@ -2788,6 +2830,167 @@ def cmd_mcp(args, repo: Path) -> int:
     return 0
 
 
+# --- P2: objective DAG + workflow pin commands -------------------------------------------------
+def _load_repo_script(repo: Path, rel: str, name: str):
+    """Load a stdlib repo script by path (installed CLI does not ship scripts/ as a package)."""
+    import importlib.util
+    p = repo / rel
+    if not p.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(name, p)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_dag(args, repo: Path) -> int:
+    """`dag show|check|add|update|revoke|link <eng>` -- the versioned objective/evidence DAG (P2)."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    od = _load_repo_script(repo, "scripts/objective_dag.py", "rs_cli_objective_dag")
+    if od is None:
+        print(ui.err(f"objective_dag.py not found at {repo / 'scripts' / 'objective_dag.py'}"))
+        return 2
+    action = args.action
+    try:
+        if action == "show":
+            doc = od.load_graph(eng_dir, strict=False)
+            out = {"summary": od.summary(doc), "graph": doc}
+            if getattr(args, "as_json", False):
+                print(json.dumps(out, indent=2))
+            else:
+                sm = out["summary"]
+                print(ui.rule(f"objective DAG -- {eng_dir.name}"))
+                print(ui.kv("revision", str(sm.get("revision"))))
+                print(ui.kv("nodes", str(sm.get("nodes"))))
+                print(ui.kv("by kind", ", ".join(f"{k}={v}" for k, v in (sm.get("by_kind") or {}).items()) or "none"))
+                print(ui.kv("by status", ", ".join(f"{k}={v}" for k, v in (sm.get("by_status") or {}).items()) or "none"))
+                if sm.get("blocked_objectives"):
+                    print(ui.warn("blocked objectives: " + ", ".join(sm["blocked_objectives"])))
+            return 0
+        if action == "check":
+            errs, warns, sm = od.engagement_dag_check(eng_dir)
+            out = {"ok": not errs, "errors": errs, "warnings": warns, "summary": sm}
+            if getattr(args, "as_json", False):
+                print(json.dumps(out, indent=2))
+            else:
+                if errs:
+                    for e in errs:
+                        print(ui.err(e))
+                else:
+                    print(ui.ok("objective DAG check: OK"))
+            return 0 if not errs else 2
+        if action == "add":
+            if not args.node_id or not args.kind or not args.claim:
+                print(ui.err("usage: redstrike dag add <eng> --id ID --kind KIND --claim TEXT"))
+                return 2
+            outcome = json.loads(args.outcome) if getattr(args, "outcome", None) else None
+            node = od.add_node(
+                eng_dir, args.node_id, args.kind, args.claim,
+                requires=getattr(args, "requires", None),
+                requires_any=getattr(args, "requires_any", None),
+                evidence_refs=getattr(args, "evidence_refs", None),
+                outcome=outcome, status=getattr(args, "status", None) or "open",
+                expected_revision=(args.expected_revision if args.expected_revision is not None else 0),
+                actor=getattr(args, "actor", None),
+            )
+            print(json.dumps(node, indent=2))
+            return 0
+        if action == "update":
+            if not args.node_id:
+                print(ui.err("--id is required for `dag update`"))
+                return 2
+            cur = od.get_node(eng_dir, args.node_id)
+            if cur is None:
+                print(ui.err(f"node {args.node_id!r} not found"))
+                return 1
+            rev = args.expected_revision if getattr(args, "expected_revision", None) is not None \
+                else cur.get("revision")
+            outcome = json.loads(args.outcome) if getattr(args, "outcome", None) else "__unset__"
+            node = od.update_node(
+                eng_dir, args.node_id, expected_revision=rev,
+                status=getattr(args, "status", None), claim=getattr(args, "claim", None),
+                outcome=outcome, evidence_refs=getattr(args, "evidence_refs", None),
+                requires=getattr(args, "requires", None),
+                requires_any=getattr(args, "requires_any", None),
+                actor=getattr(args, "actor", None),
+            )
+            print(json.dumps(node, indent=2))
+            return 0
+        if action == "revoke":
+            if not args.node_id:
+                print(ui.err("--id is required for `dag revoke`"))
+                return 2
+            res = od.revoke_node(
+                eng_dir, args.node_id,
+                expected_revision=getattr(args, "expected_revision", None),
+                reason=getattr(args, "reason", "") or "",
+                actor=getattr(args, "actor", None),
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+        if action == "link":
+            refs = getattr(args, "evidence_refs", None) or []
+            if not args.node_id or not refs:
+                print(ui.err("usage: redstrike dag link <eng> --id ID --evidence-ref PATH"))
+                return 2
+            node = od.link_evidence(eng_dir, args.node_id, refs[0],
+                                    expected_revision=getattr(args, "expected_revision", None),
+                                    actor=getattr(args, "actor", None))
+            print(json.dumps(node, indent=2))
+            return 0
+    except (od.DagError, KeyError, ValueError, json.JSONDecodeError) as e:
+        print(ui.err(f"dag {action} failed: {e}"))
+        return 2
+    return 2
+
+
+def cmd_workflow(args, repo: Path) -> int:
+    """`workflow pin|verify <eng>` -- engagement-start skills/agents/policy SHA pin (P2)."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    wp = _load_repo_script(repo, "scripts/workflow_pin.py", "rs_cli_workflow_pin")
+    if wp is None:
+        print(ui.err(f"workflow_pin.py not found at {repo / 'scripts' / 'workflow_pin.py'}"))
+        return 2
+    action = args.action
+    if action == "pin":
+        doc, created = wp.write_pin(eng_dir, repo, force=bool(getattr(args, "force", False)))
+        out = {"created": created, "pin_path": str(wp.pin_path(eng_dir)),
+               "file_count": int(doc.get("file_count") or 0),
+               "pinned_at": doc.get("created_at")}
+        if getattr(args, "as_json", False):
+            print(json.dumps(out, indent=2))
+        else:
+            if created:
+                print(ui.ok(f"workflow pin written: {out['file_count']} file(s) -> {out['pin_path']}"))
+            else:
+                print(ui.warn("workflow pin already exists (use --force to re-pin after reviewing drift)"))
+                print(ui.kv("pin", out["pin_path"]))
+                print(ui.kv("pinned", str(out.get("pinned_at") or "?")))
+        return 0
+    if action == "verify":
+        res = wp.record_verification(eng_dir, repo)
+        if getattr(args, "as_json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            if not res.get("present"):
+                print(ui.warn(str(res.get("reason") or "no workflow pin")))
+            elif res.get("ok"):
+                print(ui.ok(wp.format_drift(res)))
+            else:
+                print(ui.warn(wp.format_drift(res)))
+                for row in (res.get("drift") or [])[:12]:
+                    print(ui.kv("  drift", str(row.get("path"))))
+        return 0 if res.get("ok") else 3
+    return 2
+
+
 # --- parser ----------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
@@ -3162,6 +3365,38 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_.add_argument("engagement", help="engagement id or path")
     mcp_.add_argument("--json", action="store_true", dest="as_json")
 
+    dg = sub.add_parser(
+        "dag",
+        help="versioned objective/evidence DAG (P2): show/check/add/update/revoke/link nodes with "
+             "revision CAS, AND/OR prerequisites, evidence refs and transitive blocking on revocation")
+    dg.add_argument("action", choices=["show", "check", "add", "update", "revoke", "link"])
+    dg.add_argument("engagement", help="engagement id or path")
+    dg.add_argument("--id", dest="node_id", help="node id (e.g. OBJ-1 / FACT-1)")
+    dg.add_argument("--kind", choices=["objective", "fact", "hypothesis", "evidence", "finding",
+                                       "conclusion", "task"])
+    dg.add_argument("--claim", help="the node's claim/question")
+    dg.add_argument("--status", choices=["open", "supported", "refuted", "blocked", "achieved", "revoked"])
+    dg.add_argument("--requires", help="comma-separated prerequisite ids (AND)")
+    dg.add_argument("--requires-any", dest="requires_any",
+                    help="comma-separated prerequisite ids (OR: at least one must stay available)")
+    dg.add_argument("--evidence-ref", action="append", dest="evidence_refs", metavar="REF",
+                    help="engagement-relative evidence path (repeatable)")
+    dg.add_argument("--outcome", help="JSON object, e.g. '{\"result\":\"confirmed\",\"observed\":\"...\"}'")
+    dg.add_argument("--expected-revision", type=int,
+                    help="compare-and-swap expected revision (defaults to current for update / 0 for add)")
+    dg.add_argument("--reason", default="", help="revoke: why the fact is no longer available")
+    dg.add_argument("--actor", help="optional actor recorded on the node")
+    dg.add_argument("--json", action="store_true", dest="as_json")
+
+    wf = sub.add_parser(
+        "workflow",
+        help="engagement-start SHA pin over skills/agents/policy (P2): pin shows the baseline; "
+             "verify reports drift against it")
+    wf.add_argument("action", choices=["pin", "verify"])
+    wf.add_argument("engagement", help="engagement id or path")
+    wf.add_argument("--force", action="store_true", help="pin: re-pin over an existing baseline")
+    wf.add_argument("--json", action="store_true", dest="as_json")
+
     scn = sub.add_parser(
         "scan",
         help="import a STATIC offline scanner run (nmap -oX / nuclei -jsonl / httpx -json / ffuf JSON) into "
@@ -3328,6 +3563,8 @@ _DISPATCH = {
     "browser": cmd_browser,
     "shell": cmd_shell,
     "mcp": cmd_mcp,
+    "dag": cmd_dag,
+    "workflow": cmd_workflow,
     "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,

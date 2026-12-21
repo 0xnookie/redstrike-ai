@@ -539,6 +539,84 @@ def reviewer_cross_model(engagement) -> dict:
             "executors_models": executors_models, "reviewers_models": reviewers_models, "reason": reason}
 
 
+# --- P2: per-finding same-vendor reviewer audit for High/Critical findings ---------------------------- #
+def _entry_vendor(e: dict) -> str:
+    if not isinstance(e, dict):
+        return ""
+    return str(e.get("vendor") or vendor_of(e.get("model")) or "")
+
+
+def finding_reviewer_vendor_audit(engagement, *, reviewer="", secondary_reviewer="", category=None,
+                                  finding_id=None) -> dict:
+    """Per-FINDING strengthening of the cross-vendor High/Critical check (P2).
+
+    ``vendor_diversity_assessment`` is engagement-level: one cross-vendor reviewer recorded anywhere clears
+    it. That misses a High/Critical finding whose OWN reviewer(s) ran on the same non-anchor vendor as its
+    executor (a different finding's anchor reviewer hid it), or whose reviewer model was never recorded.
+    This resolves the ledger entries for THIS finding's reviewer name(s) and its executor category and
+    answers: did this finding get a reviewer on a vendor different from its non-anchor executor?
+
+    The default all-anchor (all-Claude) engagement is a NO-OP: when the finding's executor vendors are
+    empty or only ``ANCHOR_VENDOR``, ``applicable`` is False. Pure read; never raises.
+
+    Returns {applicable, same_vendor, unmeasured, executor_vendors, reviewer_vendors, reviewer_models,
+             reason}.
+    """
+    out = {
+        "applicable": False, "same_vendor": False, "unmeasured": False,
+        "executor_vendors": [], "reviewer_vendors": [], "reviewer_models": [],
+        "reason": "no non-anchor executor vendor for this finding",
+    }
+    try:
+        led = read(engagement)
+        entries = [e for e in (led.get("entries") or []) if isinstance(e, dict)]
+        exec_all = [e for e in entries if str(e.get("role") or "") == "executor"]
+        exec_scope = exec_all
+        cat = str(category or "").strip()
+        if cat:
+            by_cat = [e for e in exec_all if str(e.get("category") or "") == cat]
+            if by_cat:
+                exec_scope = by_cat
+        exec_v = {v for v in (_entry_vendor(e) for e in exec_scope) if v}
+        if not exec_v:
+            return out
+        non_anchor = sorted(v for v in exec_v if v != ANCHOR_VENDOR)
+        if not non_anchor:
+            return out
+        out["applicable"] = True
+        out["executor_vendors"] = sorted(exec_v)
+        names = {str(x).strip() for x in (reviewer, secondary_reviewer) if str(x or "").strip()}
+        verif_entries = [e for e in entries if str(e.get("role") or "") in
+                         ("reviewer", "secondary-review", "exhaustion-adversary")]
+        selected = []
+        if names:
+            selected = [e for e in verif_entries if str(e.get("agent_id") or "") in names]
+        if not selected and cat:
+            selected = [e for e in verif_entries
+                        if str(e.get("role") or "") in ("reviewer", "secondary-review")
+                        and str(e.get("category") or "") == cat]
+        if not selected and not names:
+            selected = [e for e in verif_entries if str(e.get("role") or "") in ("reviewer", "secondary-review")]
+        rev_v = {v for v in (_entry_vendor(e) for e in selected) if v}
+        out["reviewer_vendors"] = sorted(rev_v)
+        out["reviewer_models"] = sorted({str(e.get("model") or "") for e in selected if e.get("model")})
+        if not rev_v:
+            out["unmeasured"] = True
+            out["reason"] = ("no reviewer model vendor recorded for this finding's reviewer "
+                             f"{sorted(names) or '(unnamed)'} while its executor ran on non-anchor vendor(s) "
+                             f"{non_anchor} - cross-vendor review cannot be confirmed")
+        elif not (rev_v - exec_v):
+            out["same_vendor"] = True
+            out["reason"] = (f"this finding's reviewer(s) ran on the SAME vendor {sorted(rev_v)} as its "
+                             f"non-anchor executor {sorted(exec_v)}")
+        else:
+            out["reason"] = (f"this finding's reviewer ran on vendor {sorted(rev_v - exec_v)}, different "
+                             f"from its executor {sorted(exec_v)}")
+    except Exception:  # noqa: BLE001 - an audit read must never raise
+        return out
+    return out
+
+
 # --- routing-$ observability (Wave-2 measurement activation) ----------------------------------------- #
 # The `reviewers -> sonnet` tiering (reviewer-model-tiering.md) is the findings-per-$ lever: reviewers are the
 # largest agent population and were retiered to the cheaper model. But that cost saving only MATERIALIZES if

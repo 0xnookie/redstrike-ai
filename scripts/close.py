@@ -410,6 +410,21 @@ def _load_provenance():
         return None
 
 
+def _load_workflow_pin():
+    """Path-load scripts/workflow_pin.py (P2 engagement-start workflow SHA pin). None on any failure."""
+    import importlib.util as _ilu
+    p = Path(__file__).resolve().parent / "workflow_pin.py"
+    if not p.is_file():
+        return None
+    try:
+        spec = _ilu.spec_from_file_location("rs_close_workflow_pin", str(p))
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
 def _load_attest():
     """Path-load scripts/attest.py (the attestation instrument; mirrors _load_benchmark/_load_model_ledger).
     Returns the module, or None when it is absent (the instrument is not built yet) or fails to import --
@@ -712,6 +727,22 @@ def main(argv=None) -> int:
             if isinstance(_pres, dict) and not _pres.get("error"):
                 print(f"[close] provenance: attested {_pres.get('receipts', 0)} receipt(s), "
                       f"{_pres.get('verdicts_attested', 0)} verdict(s) -> {_pres.get('manifest')}")
+    except Exception:
+        pass
+
+    # P2 workflow pin: verify the skills/agents/policy tree still matches the engagement-start SHA snapshot
+    # and record runtime/workflow_pin_check.json. Best-effort; the completion gate enforces drift at close.
+    try:
+        _wp = _load_workflow_pin()
+        if _wp is not None:
+            _wres = _wp.record_verification(eng, ROOT)
+            if not _wres.get("present"):
+                print("[close] workflow pin: no runtime/workflow_pin.json (legacy engagement; not pinned)")
+            elif _wres.get("ok"):
+                print(f"[close] workflow pin: verified ({_wres.get('file_count', 0)} file(s) match baseline)")
+            else:
+                print(f"[close] workflow pin DRIFT: {_wres.get('reason')} -- review with "
+                      f"`redstrike workflow verify <eng>`; re-pin explicitly if intentional")
     except Exception:
         pass
 

@@ -210,3 +210,11 @@ See [`LIVE-TOOLING.md`](LIVE-TOOLING.md) for the built-in loopback recording pro
 scope-gated shell sessions (`shell open|run|list|close`), and the per-engine governed MCP wiring
 (`mcp status`, `mcp_servers` allowlist with opencode allowlisted bridge).
 
+## Engagement state and provenance hardening (P2)
+
+See [`STATE-AND-PROVENANCE.md`](STATE-AND-PROVENANCE.md) for the versioned objective/evidence DAG
+(`redstrike dag show|check|add|update|revoke|link`, transitive blocking on revocation), the finding
+contract (positive PoC + equivalent negative control + expected-vs-observed + complete CVSS 3.1 base
+vector), engagement-start workflow/skill/agent SHA pinning (`redstrike workflow pin|verify`), and
+tightened provenance bindings including per-finding same-vendor verification for High/Critical findings.
+
