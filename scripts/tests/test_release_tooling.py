@@ -209,6 +209,8 @@ class TestChecksums(unittest.TestCase):
 
     def test_selftest(self):
         self.assertEqual(R.selftest(), 0)
+        self.assertEqual(R.main(["selftest"]), 0)
+        self.assertEqual(R.main(["--selftest"]), 0)
 
 
 if __name__ == "__main__":

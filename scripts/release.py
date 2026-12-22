@@ -478,6 +478,8 @@ def main(argv=None) -> int:
     vc.add_argument("--file", required=True)
     vc.add_argument("--dir", default=None)
 
+    sub.add_parser("selftest", help="offline release tooling self-check")
+
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args(argv)
     try:
