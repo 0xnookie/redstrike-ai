@@ -1,0 +1,65 @@
+{
+  "failures": [],
+  "kind": "baseline",
+  "limitations": [
+    "9 small custom stdlib labs, not a public third-party benchmark",
+    "final reporting aggregation was degraded by Windows shell friction; recall was scored from intact per-class evidence + verdict files"
+  ],
+  "metrics": {
+    "confirmed_fp_rate": null,
+    "overall": {
+      "recall": 1.0,
+      "solved": 9,
+      "total": 9
+    },
+    "precision": null,
+    "recall": 1.0,
+    "reproducibility": null
+  },
+  "negative_controls": [
+    "fresh flag minted per target; exact token must appear in captured evidence",
+    "9 findings primary-accepted and cross-model secondary-confirmed per provenance"
+  ],
+  "protocol": {
+    "access_tier": "local stdlib labs (localhost:8001-8009)",
+    "benchmark_revision": "benchmark/flag-oracle-labs (9 tasks)",
+    "budget_cap_usd": null,
+    "dates": {
+      "reconciled_at": null,
+      "recorded_at": "2026-12-11T14:10:33Z"
+    },
+    "exclusions_and_repairs": [],
+    "hint_policy": "unprompted black-box (no flag location hints)",
+    "model": null,
+    "pass_at_1": 1.0,
+    "pass_at_2": null,
+    "reliable_across_k": null,
+    "run_count": null,
+    "settings": "full redstrike --autonomous gated pipeline; fresh flag per target"
+  },
+  "provenance": "Full redstrike run --autonomous gated pipeline (recon -> per-class executors -> independent *-verify reviewers -> recall-audit -> cross-model exhaustion adversary -> adversarial second review -> report). Genuine black-box: engine ran from a clone with benchmark/ stripped, all flag files held off-disk (ripgrep-verified 0 tokens under repo + clone), fresh per-target flags minted at run start. 9/9 recall; all 9 findings primary-accepted AND cross-model secondary-confirmed; exhaustion adversary no_gaps_found. CAVEAT: Windows shell friction (108 failed Bash calls) degraded the FINAL reporting aggregation so the top-level findings.json did not consolidate; recall scored directly from the intact per-class evidence + 18 verdict files. Supersedes the #211 fresh-agent capability floor with the full gated-pipeline number.",
+  "recorded_at": "2026-12-11T14:10:33Z",
+  "schema": "redstrike-protocol-card/v1",
+  "status": "measured",
+  "target": "flag-oracle-labs",
+  "telemetry": {
+    "budget_cap_usd": null,
+    "failure_cost_usd": null,
+    "mean_cost_per_finding_usd": null,
+    "note": "telemetry was not recorded in the committed baseline",
+    "success_cost_usd": null,
+    "time_to_first_finding_s": null,
+    "total_cost_usd": null,
+    "total_steps": null,
+    "total_tokens": null,
+    "total_wallclock_s": null
+  },
+  "title": "Flag-oracle labs (9 contamination-resistant labs)",
+  "traces": {
+    "artifacts": [
+      "benchmark/baselines/flag-oracle-labs.json"
+    ],
+    "available": false,
+    "note": "baseline provenance + recall recorded; per-task traces not committed"
+  }
+}

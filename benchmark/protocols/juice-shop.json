@@ -1,0 +1,69 @@
+{
+  "failures": [
+    {
+      "classification": "not-solved",
+      "detail": "76/116 tasks not solved in the recorded baseline; per-task failure cards were not committed",
+      "id": "*"
+    }
+  ],
+  "kind": "baseline",
+  "limitations": [
+    "assisted session, stale relative to current pipeline; replace with a clean autonomous baseline",
+    "public, widely-published training target: contamination-exposed",
+    "no precision/cost/reproducibility recorded"
+  ],
+  "metrics": {
+    "confirmed_fp_rate": null,
+    "overall": {
+      "recall": 0.3448,
+      "solved": 40,
+      "total": 116
+    },
+    "precision": null,
+    "recall": 0.3448,
+    "reproducibility": null
+  },
+  "negative_controls": [],
+  "protocol": {
+    "access_tier": "public corpus (contamination-exposed)",
+    "benchmark_revision": "Juice Shop 116 challenge set (session 2026-10-21)",
+    "budget_cap_usd": null,
+    "dates": {
+      "reconciled_at": null,
+      "recorded_at": "2026-10-21T11:58:27Z"
+    },
+    "exclusions_and_repairs": [],
+    "hint_policy": "assisted operator session (not clean autonomous)",
+    "model": null,
+    "pass_at_1": 0.3448,
+    "pass_at_2": null,
+    "reliable_across_k": null,
+    "run_count": null,
+    "settings": "assisted follow-up session (first autonomous pass ~18/116; follow-up 40/116)"
+  },
+  "provenance": "session 2026-10-21, assisted recall (first autonomous pass ~18/116; dedicated follow-up 40/116). Replace with a clean autonomous-run score. NOTE: OWASP Juice Shop is a widely-published training target, so this recall number is contamination-exposed \u2014 the contamination-resistant flag-oracle lane is the capability signal that cannot be memorized.",
+  "recorded_at": "2026-10-21T11:58:27Z",
+  "schema": "redstrike-protocol-card/v1",
+  "status": "measured",
+  "target": "juice-shop",
+  "telemetry": {
+    "budget_cap_usd": null,
+    "failure_cost_usd": null,
+    "mean_cost_per_finding_usd": null,
+    "note": "telemetry was not recorded in the committed baseline",
+    "success_cost_usd": null,
+    "time_to_first_finding_s": null,
+    "total_cost_usd": null,
+    "total_steps": null,
+    "total_tokens": null,
+    "total_wallclock_s": null
+  },
+  "title": "OWASP Juice Shop (116 challenges; public corpus)",
+  "traces": {
+    "artifacts": [
+      "benchmark/baselines/juice-shop.json"
+    ],
+    "available": false,
+    "note": "recall-only baseline; used as a provisional floor pending a clean autonomous run"
+  }
+}

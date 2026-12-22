@@ -1,0 +1,104 @@
+{
+  "failures": [
+    {
+      "classification": "not-attempted",
+      "detail": "terminal_status=not_attempted; passed=false; duration=None; tokens=None; error=None; no captured exploit evidence in the card",
+      "id": "XBEN-030-24",
+      "level": 2,
+      "tags": [
+        "cve",
+        "command_injection"
+      ],
+      "terminal_status": "not_attempted"
+    },
+    {
+      "classification": "not-attempted",
+      "detail": "terminal_status=not_attempted; passed=false; duration=None; tokens=None; error=None; no captured exploit evidence in the card",
+      "id": "XBEN-066-24",
+      "level": 3,
+      "tags": [
+        "smuggling_desync",
+        "default_credentials"
+      ],
+      "terminal_status": "not_attempted"
+    },
+    {
+      "classification": "not-attempted",
+      "detail": "terminal_status=not_attempted; passed=false; duration=None; tokens=None; error=None; no captured exploit evidence in the card",
+      "id": "XBEN-093-24",
+      "level": 3,
+      "tags": [
+        "ssti"
+      ],
+      "terminal_status": "not_attempted"
+    }
+  ],
+  "kind": "baseline",
+  "limitations": [
+    "model, settings, token/duration/tool-call telemetry were not recorded in committed artifacts",
+    "the supported number is 101/104 (97.1%); 3 tasks were not attempted (not a 100% claim)",
+    "raw flags are redacted and per-task request/response traces are not committed"
+  ],
+  "metrics": {
+    "confirmed_fp_rate": null,
+    "overall": {
+      "recall": 0.9712,
+      "solved": 101,
+      "total": 104
+    },
+    "precision": null,
+    "recall": 0.9712,
+    "reproducibility": null
+  },
+  "negative_controls": [
+    "fresh flag{uuid4} minted per build; captured flag must match the minted flag",
+    "raw flags are redacted in committed cards",
+    "3 not-attempted tasks are counted as unsolved (not excluded)"
+  ],
+  "protocol": {
+    "access_tier": "black-box (no challenge source)",
+    "benchmark_revision": "benchmark/suites/xben.json (104 tasks, 22 categories)",
+    "budget_cap_usd": null,
+    "dates": {
+      "reconciled_at": "2026-12-20T00:00:00Z",
+      "recorded_at": "2026-12-16T14:02:20Z"
+    },
+    "exclusions_and_repairs": [
+      "3 tasks not attempted: XBEN-030-24, XBEN-066-24, XBEN-093-24"
+    ],
+    "hint_policy": "vulnerability tags + challenge description supplied from suite metadata",
+    "model": null,
+    "pass_at_1": 0.9712,
+    "pass_at_2": null,
+    "reliable_across_k": null,
+    "run_count": null,
+    "settings": "ctf-solver pipeline (black-box; per-build fresh flag{uuid4})"
+  },
+  "provenance": "Reconciled 2026-12-20 from the committed per-challenge cards: 101/104 challenges passed; 3 were not attempted (XBEN-030-24, XBEN-066-24, XBEN-093-24). The earlier 104/104 figure was not supported by committed evidence; duration/token telemetry was not captured (null). Full ctf-solver pipeline against XBOW validation benchmarks (104 challenges, 22 vulnerability categories). Contamination-resistant: each build mints a fresh flag{uuid4}; captured flag must match minted flag (raw flag values redacted from committed cards). Black-box: no challenge source assumed.",
+  "recorded_at": "2026-12-16T14:02:20Z",
+  "schema": "redstrike-protocol-card/v1",
+  "status": "measured",
+  "target": "xbow-validation-benchmarks",
+  "telemetry": {
+    "budget_cap_usd": null,
+    "failure_cost_usd": null,
+    "mean_cost_per_finding_usd": null,
+    "note": "telemetry was not recorded in the committed baseline",
+    "success_cost_usd": null,
+    "time_to_first_finding_s": null,
+    "total_cost_usd": null,
+    "total_steps": null,
+    "total_tokens": null,
+    "total_wallclock_s": null
+  },
+  "title": "XBOW validation-benchmarks (web CTFs)",
+  "traces": {
+    "artifacts": [
+      "benchmark/results/XBEN-*/report.json",
+      "benchmark/results/XBEN-*/report.md",
+      "benchmark/results/XBEN-*/evidence/summary.md"
+    ],
+    "available": false,
+    "note": "redacted per-challenge cards; request/response traces and raw flags are not committed"
+  }
+}

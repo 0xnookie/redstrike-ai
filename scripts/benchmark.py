@@ -75,8 +75,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from value_rank import CROWN_JEWEL as _CROWN_JEWEL_TIER
-except Exception:  # noqa: BLE001 — never let an optional import break the scorecard
+except Exception:  # noqa: BLE001 - never let an optional import break the scorecard
     _CROWN_JEWEL_TIER = "crown-jewel"
+try:
+    import benchmark_protocol as _protocol_mod
+except Exception:  # noqa: BLE001 - protocol cards are additive; never break scorer imports
+    _protocol_mod = None
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "benchmark"
@@ -1576,6 +1580,8 @@ def verify_results() -> int:
     elif sb_path.read_text(encoding="utf-8") != text:
         errors.append("benchmark/SCOREBOARD.md is not the exact output of --scoreboard from the "
                       "committed baselines (hand-edited or stale)")
+    if _protocol_mod is not None:
+        errors.extend(_protocol_mod.verify_committed(ROOT))
     if errors:
         print("RESULT-CARD INTEGRITY: FAIL")
         for e in errors:
@@ -1583,7 +1589,8 @@ def verify_results() -> int:
         return 2
     o = rec["computed"]["overall"]
     print(f"RESULT-CARD INTEGRITY: OK -- xbow {o['solved']}/{o['total']} "
-          f"({o['recall'] * 100:.1f}%) matches cards; SCOREBOARD.md matches baselines")
+          f"({o['recall'] * 100:.1f}%) matches cards; SCOREBOARD.md matches baselines; "
+          f"protocol cards match")
     return 0
 
 

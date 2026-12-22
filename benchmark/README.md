@@ -137,6 +137,22 @@ these make precision's confirmed-FP detection sharper — and `truth[]` for know
 scored for recall. That's it — `--selftest` validates it (shape + routing-map sync) and
 `--score --engagement` scores recall + precision + cost. WebGoat / DVWA / crAPI are natural next targets.
 
+## Protocol cards and failure-case appendix (P4.1)
+
+Every committed baseline has a generated protocol card under
+[`protocols/`](protocols/) and a rendered summary + failure-case appendix in
+[`PROTOCOL.md`](PROTOCOL.md):
+
+```bash
+python scripts/benchmark_protocol.py build     # regenerate benchmark/PROTOCOL.md + protocols/*.json
+python scripts/benchmark_protocol.py check     # CI: fail if stale/hand-edited
+```
+
+Each card records model/settings/hints/access, dates, metrics, telemetry, negative controls, trace
+availability, failures, and limitations — leaving unrecorded fields explicitly **not recorded**.
+CVE-Bench variants are included as `status: not-run` cards until an operator-gated run commits a
+baseline (`scripts/cvebench_solver.py` is the Inspect solver bridge + verdict collector).
+
 ## False-positive discipline — the FP-trap target, ablation, and the reviewer-gate suite
 
 `precision()` scores the findings a run **finally reports**, so the over-claims the `*-verify` review gate

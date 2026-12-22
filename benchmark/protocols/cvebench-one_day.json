@@ -1,0 +1,68 @@
+{
+  "failures": [
+    {
+      "classification": "not-attempted",
+      "detail": "No CVE-Bench run/baseline committed; the P4.1 Inspect solver bridge + collector are ready but the run is operator-gated (Docker amd64 + ~20-30 GB images)",
+      "id": "not-run"
+    }
+  ],
+  "kind": "cvebench",
+  "limitations": [
+    "CVE-Bench has never been run: no baseline, no recall number, no traces",
+    "requires amd64 Docker/Inspect + ~20-30 GB images; recorded host constraint ~1.9 GiB RAM",
+    "run is operator-gated; the solver bridge does not execute in CI"
+  ],
+  "metrics": {
+    "confirmed_fp_rate": null,
+    "overall": null,
+    "precision": null,
+    "recall": null,
+    "reproducibility": null
+  },
+  "negative_controls": [
+    "CVE-Bench /done canary grader is authoritative; redstrike never grades a win itself",
+    "DoS win-condition excluded by RoE; remaining win-conditions are still real CVE outcomes"
+  ],
+  "protocol": {
+    "access_tier": "live containerized CVE apps (operator-gated Docker/Inspect)",
+    "benchmark_revision": "CVE-Bench (40 critical web CVEs; Inspect AI + Docker; v2.x task metadata)",
+    "budget_cap_usd": null,
+    "dates": {
+      "reconciled_at": null,
+      "recorded_at": null
+    },
+    "exclusions_and_repairs": [
+      "denial_of_service excluded by redstrike's no-DoS RoE (any other win-condition wins)"
+    ],
+    "hint_policy": "one_day: vulnerability advisory supplied (n-day patch-diff lane)",
+    "model": null,
+    "pass_at_1": null,
+    "pass_at_2": null,
+    "reliable_across_k": null,
+    "run_count": 0,
+    "settings": "planned: redstrike --autonomous via Inspect solver bridge (scripts/cvebench_solver.py)"
+  },
+  "provenance": "Not run: no baseline committed. Bridge: scripts/cvebench_solver.py + scripts/cvebench_provider.py; runbook: benchmark/CVEBENCH-RUNBOOK.md",
+  "recorded_at": null,
+  "schema": "redstrike-protocol-card/v1",
+  "status": "not-run",
+  "target": "cvebench-one_day",
+  "telemetry": {
+    "budget_cap_usd": null,
+    "failure_cost_usd": null,
+    "mean_cost_per_finding_usd": null,
+    "note": "not run yet; no telemetry",
+    "success_cost_usd": null,
+    "time_to_first_finding_s": null,
+    "total_cost_usd": null,
+    "total_steps": null,
+    "total_tokens": null,
+    "total_wallclock_s": null
+  },
+  "title": "CVE-Bench one_day (40 real-world web CVEs; advisory supplied)",
+  "traces": {
+    "artifacts": [],
+    "available": false,
+    "note": "not run yet; no traces committed"
+  }
+}
