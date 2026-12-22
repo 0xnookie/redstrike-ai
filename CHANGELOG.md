@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to Redstrike AI are documented here. Releases follow [Semantic Versioning](https://semver.org/)
+and tags are `vMAJOR.MINOR.PATCH`; the release workflow verifies the tag against `cli/redstrike_cli/__init__.py`
+and extracts the matching section below for GitHub Release notes.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-22
+
+### Added
+
+- **Scoped, gated engagement launcher** (`redstrike`): interactive and autonomous Claude Code runs with an
+  authorization record, scope projection, PreToolUse scope gate, OS network-confinement preflight, approval
+  defer/approve/resume loop, fleet supervision, and diagnostics.
+- **Trust and provenance spine**: deterministic completion and coverage gates, per-class independent reviewers,
+  finding contract (positive PoC + equivalent negative control + expected-vs-observed + CVSS 3.1), objective DAG,
+  engagement-start workflow/skill/agent pinning, and MCP server config/tool-descriptor pinning.
+- **Engagement intelligence**: multi-provider model selection and failover pool, cost/token attribution, adaptive
+  coverage profiles, fresh-context handoff, durable state store, local loopback models, and the read-only web
+  console with an opt-in localhost control plane.
+- **Vulnerability coverage**: skills and reviewer agents across web, API, cloud, Active Directory, container,
+  mobile, wireless, IoT, AI-agent, and smart-contract classes, with context feeders and a deterministic routing map.
+- **Benchmark proof**: contamination-resistant flag-oracle labs, FP-trap false-positive discipline fixture,
+  XBEN scorecard and protocol cards, CVE-Bench solver bridge and runbook, and a stdlib flag-oracle harness.
+- **Security boundary**: `doctor --security`, loopback bind guards, first-class `container`/`egress` wrappers,
+  and the lure-resistance suite.
+- **Turnkey demo + agent surfaces**: `redstrike demo` offline fixture engagement, `redstrike mcp serve` scoped
+  stdio MCP server with audit logging, and `redstrike skill list|lint|test|add` Agent Skill packaging.
+- **CI/CD**: reusable `redstrike-scan` GitHub Action wrapping diff-scoped CI mode with SARIF/JUnit exports and
+  severity/new-finding/wall-clock budgets, SemVer release workflow with changelog notes, SHA256SUMS, and a
+  CycloneDX 1.5 SBOM, plus console unit tests in CI.

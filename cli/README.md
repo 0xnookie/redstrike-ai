@@ -226,3 +226,16 @@ config + tool-descriptor pinning with explicit re-approval (`redstrike mcp pin|a
 loopback-only control-plane bind guard (`--allow-non-loopback`), first-class `redstrike container` /
 `redstrike egress` wrappers, and the expanded 27-scenario lure + secret-exfil guard.
 
+## Turnkey demo, scoped MCP server, and Agent Skills
+
+See [`DEMO-AND-AGENT.md`](DEMO-AND-AGENT.md) for `redstrike demo` (offline fixture engagement + sample
+report + console link), `redstrike mcp serve <engagement>` (scoped stdio MCP server with read-only
+defaults, fail-closed scope, and an audit log), and `redstrike skill list|lint|test|add` (contract
+linting plus Agent Skill packaging).
+
+## CI action and releases
+
+See [`CI-RELEASE.md`](CI-RELEASE.md) for the reusable `redstrike-scan` GitHub Action (diff-scoped CI gate
+with SARIF/JUnit exports, severity threshold, new-finding budget, and wall-clock budget), the SemVer tag
+release workflow with changelog notes, SHA256SUMS, CycloneDX 1.5 SBOM and optional multi-arch Docker
+publish, and the console unit-test step in CI.

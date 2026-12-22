@@ -1,0 +1,173 @@
+name: release
+
+# Release pipeline: tag a SemVer commit (vX.Y.Z) to verify the tag against the package version, build
+# the Python distributions + Agent-Skills bundle, generate a CycloneDX 1.5 SBOM + SHA256SUMS, and publish
+# a GitHub Release. Multi-arch Docker publish is opt-in via repository variable PUBLISH_DOCKER=true.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing SemVer tag to (re)release, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Resolve release tag
+        id: tag
+        env:
+          EVENT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [ -n "${EVENT_TAG:-}" ]; then tag="$EVENT_TAG"; else tag="${GITHUB_REF_NAME}"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Validate SemVer tag matches package version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python scripts/release.py check --tag "$TAG"
+      - name: Validate framework + skill contracts
+        run: python scripts/validate.py
+      - name: Release tooling selftest
+        run: python scripts/release.py selftest
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Resolve tag + package version
+        id: meta
+        env:
+          EVENT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [ -n "${EVENT_TAG:-}" ]; then tag="$EVENT_TAG"; else tag="${GITHUB_REF_NAME}"; fi
+          version="${tag#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install build backend
+        run: python -m pip install --upgrade pip build
+      - name: Build Python distributions (wheel + sdist)
+        run: python -m build --outdir dist
+      - name: Bundle Agent Skills payload
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: tar -czf "dist/redstrike-skills-${VERSION}.tar.gz" skills .claude/agents .claude/skills
+      - name: Generate CycloneDX 1.5 SBOM
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: python scripts/release.py sbom --tag "$TAG" --out dist/sbom.cdx.json
+      - name: Generate release notes from CHANGELOG / git log
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: python scripts/release.py notes --tag "$TAG" --out release-notes.md
+      - name: Generate SHA256SUMS
+        run: python scripts/release.py checksums --dir dist
+      - name: Verify SHA256SUMS
+        run: python scripts/release.py verify-checksums --file dist/SHA256SUMS --dir dist
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: |
+            dist/*
+            release-notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/*)
+          if [ "${#assets[@]}" -eq 0 ]; then echo "no release assets found" >&2; exit 1; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" "${assets[@]}" --title "Redstrike $TAG" --notes-file release-notes.md --verify-tag
+          fi
+
+  docker:
+    needs: verify
+    if: ${{ vars.PUBLISH_DOCKER == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Resolve tag
+        id: tag
+        env:
+          EVENT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [ -n "${EVENT_TAG:-}" ]; then tag="$EVENT_TAG"; else tag="${GITHUB_REF_NAME}"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify tag before publishing images
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: python scripts/release.py check --tag "$TAG"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Derive image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(steps.tag.outputs.tag, '-') }}
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
