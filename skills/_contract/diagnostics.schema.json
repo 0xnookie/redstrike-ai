@@ -56,7 +56,7 @@
         },
         "cost_attribution": {
           "type": "object",
-          "description": "OPTIONAL (P1.2 autonomous looped runs): measured cost + token attribution by model/shard/role/leg-kind plus mean cost-per-finding (cli/redstrike_cli/costguard.py::attribute_costs). Forward-compatible object.",
+          "description": "OPTIONAL (budget autonomous looped runs): measured cost + token attribution by model/shard/role/leg-kind plus mean cost-per-finding (cli/redstrike_cli/costguard.py::attribute_costs). Forward-compatible object.",
           "additionalProperties": true
         }      }
     },

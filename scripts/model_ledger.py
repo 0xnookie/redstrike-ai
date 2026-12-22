@@ -539,7 +539,7 @@ def reviewer_cross_model(engagement) -> dict:
             "executors_models": executors_models, "reviewers_models": reviewers_models, "reason": reason}
 
 
-# --- P2: per-finding same-vendor reviewer audit for High/Critical findings ---------------------------- #
+# --- per-finding same-vendor reviewer audit for High/Critical findings ---------------------------- #
 def _entry_vendor(e: dict) -> str:
     if not isinstance(e, dict):
         return ""
@@ -548,7 +548,7 @@ def _entry_vendor(e: dict) -> str:
 
 def finding_reviewer_vendor_audit(engagement, *, reviewer="", secondary_reviewer="", category=None,
                                   finding_id=None) -> dict:
-    """Per-FINDING strengthening of the cross-vendor High/Critical check (P2).
+    """Per-FINDING strengthening of the cross-vendor High/Critical check.
 
     ``vendor_diversity_assessment`` is engagement-level: one cross-vendor reviewer recorded anywhere clears
     it. That misses a High/Critical finding whose OWN reviewer(s) ran on the same non-anchor vendor as its

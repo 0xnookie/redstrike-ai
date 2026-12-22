@@ -406,7 +406,7 @@ def _try_import_model_ledger():
 
 
 def _try_import_provenance():
-    """Path-import scripts/provenance.py (P0 launcher-signed receipts). None on any failure."""
+    """Path-import scripts/provenance.py (launcher-signed receipts). None on any failure."""
     try:
         import importlib.util
         p = _repo_root() / "scripts" / "provenance.py"
@@ -421,7 +421,7 @@ def _try_import_provenance():
 
 
 def _try_import_workflow_pin():
-    """Path-import scripts/workflow_pin.py (P2 engagement-start workflow SHA pin). None on failure."""
+    """Path-import scripts/workflow_pin.py (engagement-start workflow SHA pin). None on failure."""
     try:
         import importlib.util
         p = _repo_root() / "scripts" / "workflow_pin.py"
@@ -436,7 +436,7 @@ def _try_import_workflow_pin():
 
 
 def _try_import_mcp_pin():
-    """Path-import scripts/mcp_pin.py (P3 MCP config + tool-descriptor pin). None on failure."""
+    """Path-import scripts/mcp_pin.py (MCP config + tool-descriptor pin). None on failure."""
     try:
         import importlib.util
         p = _repo_root() / "scripts" / "mcp_pin.py"
@@ -451,7 +451,7 @@ def _try_import_mcp_pin():
 
 
 def _try_import_objective_dag():
-    """Path-import scripts/objective_dag.py (P2 versioned objective DAG). None on failure."""
+    """Path-import scripts/objective_dag.py (versioned objective DAG). None on failure."""
     try:
         import importlib.util
         p = _repo_root() / "scripts" / "objective_dag.py"
@@ -466,7 +466,7 @@ def _try_import_objective_dag():
 
 
 def _workflow_pin_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings, summary) for the P2 engagement-start workflow SHA pin.
+    """(hard_errors, warnings, summary) for the engagement-start workflow SHA pin.
 
     A pin is written by ``launch.prepare_runtime`` at engagement start. When it is present, the current
     skills / agents / policy scripts must still match it. Drift is a warning while hunting and HARD once
@@ -497,7 +497,7 @@ def _workflow_pin_check(eng: Path, findings: list) -> tuple:
 
 
 def _mcp_pin_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings, summary) for the P3 MCP config + tool-descriptor pin.
+    """(hard_errors, warnings, summary) for the MCP config + tool-descriptor pin.
 
     When an engagement declares governed MCP servers, ``launch.prepare_runtime`` pins their config
     hashes and approves their tool descriptors into ``runtime/mcp_pin.json``. A later config change,
@@ -534,7 +534,7 @@ def _mcp_pin_check(eng: Path, findings: list) -> tuple:
 
 
 def _objective_dag_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings, summary) for the P2 versioned objective/evidence DAG.
+    """(hard_errors, warnings, summary) for the versioned objective/evidence DAG.
 
     Opt-in artifact (``runtime/objective_dag.json``): no file -> no-op. When present its integrity
     (ids/revisions/prerequisites/cycle-free/evidence refs) and blocked objectives (transitive blocking
@@ -561,7 +561,7 @@ def _objective_dag_check(eng: Path, findings: list) -> tuple:
 
 
 def _provenance_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings, summary) for launcher-signed provenance (P0).
+    """(hard_errors, warnings, summary) for launcher-signed provenance ().
 
     When receipts exist (every new launcher-run engagement), the Ed25519 receipts, signed manifest,
     verdict-file coverage/immutability, and model-ledger attestations MUST verify; once the gates arm
@@ -2154,7 +2154,7 @@ def _cvss_drift_check(eng: Path, findings: list, cvss_mod) -> tuple:
     return hard, warns
 
 
-# --- P2 FINDING CONTRACT gate: positive PoC + equivalent negative control + expected-vs-observed + CVSS --- #
+# --- FINDING CONTRACT gate: positive PoC + equivalent negative control + expected-vs-observed + CVSS --- #
 # A finding that reaches reporting must be a CONTROLLED proof, not a one-armed assertion:
 #   * `positive_poc` - the proof that the claimed effect occurred (description + evidence refs that resolve);
 #   * `negative_control` - an EQUIVALENT control (benign variant differing only in the tested factor) that
@@ -2230,7 +2230,7 @@ def _safe_contract_ref(eng: Path, ref) -> str | None:
 
 
 def _finding_contract_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings) for the P2 finding contract (positive PoC + equivalent negative control +
+    """(hard_errors, warnings) for the finding contract (positive PoC + equivalent negative control +
     expected-vs-observed + complete CVSS 3.1 base vector). Scope: every reportable (accepted/blocked)
     finding. Warn mid-hunt, HARD once the gates arm. Never touches recall: it routes to needs-evidence /
     open-proof-gap, never reject-FP."""
@@ -2996,7 +2996,7 @@ def _reviewer_cross_model_check(eng: Path, findings: list) -> tuple:
     return hard, warns
 
 
-# --- B1v: NON-ANCHOR vendor cross-VENDOR verification block (multi-provider P3) --------------------- #
+# --- B1v: NON-ANCHOR vendor cross-VENDOR verification block (multi-provider) --------------------- #
 # ADDITIVE sibling to _reviewer_cross_model_check above. That block enforces the DEFAULT family-based
 # guarantee (sonnet-primary vs opus-executor — a different FAMILY, SAME vendor "anthropic"). This block adds
 # an ORTHOGONAL axis, the VENDOR axis, which fires ONLY when a NON-ANCHOR vendor is in play. Family-diversity
@@ -3026,7 +3026,7 @@ def _reviewer_cross_model_check(eng: Path, findings: list) -> tuple:
 # exactly like its sibling: path-import model_ledger, tolerate absence / a missing vendor_diversity_assessment
 # (-> no-op), never crash.
 def _vendor_cross_check(eng: Path, findings: list) -> tuple:
-    """(hard_errors, warnings) for the non-anchor-vendor cross-vendor verification block (multi-provider P3).
+    """(hard_errors, warnings) for the non-anchor-vendor cross-vendor verification block (multi-provider).
 
     NO-OP ([],[]) — byte-identical to pre-existing behaviour — in every anthropic-executor (DEFAULT) case: an
     anthropic executor, an absent/unreadable ledger, a ledger with no non-anchor executor, or a model_ledger
@@ -3071,7 +3071,7 @@ def _vendor_cross_check(eng: Path, findings: list) -> tuple:
         verif_vendors.add(adv)
     if verif_vendors - exec_vendors:
         # A reviewer/adversary ran on a DIFFERENT vendor than the non-anchor executor (ideally the anchor) ->
-        # cross-vendor verification is satisfied at engagement altitude -> GREEN, EXCEPT (P2) a per-finding
+        # cross-vendor verification is satisfied at engagement altitude -> GREEN, EXCEPT () a per-finding
         # audit can still show THIS High/Critical finding's own reviewer ran on the same non-anchor vendor
         # (another finding's cross-vendor reviewer must not launder it). A model_ledger without the new helper
         # keeps the legacy engagement-level behaviour unchanged.
@@ -3612,7 +3612,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # potential_severity) is drift — a warning while hunting, HARD once a report exists.
     cvss_errors, cvss_warns = _cvss_drift_check(eng, findings, cvss_mod)
     top_warnings.extend(cvss_warns)
-    # Finding-contract gate (P2): every accepted/reportable finding must carry a positive_poc, an
+    # Finding-contract gate (): every accepted/reportable finding must carry a positive_poc, an
     # equivalent negative_control, expected_vs_observed and a complete CVSS 3.1 base vector. Warn while
     # hunting, HARD once the gates arm. Schema keeps the fields optional for backward compatibility.
     contract_errors, contract_warns = _finding_contract_check(eng, findings)
@@ -3667,7 +3667,7 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # stay warn-only (the diversity visibility warning above). Green in the normal cross-model reviewer state.
     reviewer_xmodel_errors, reviewer_xmodel_warns = _reviewer_cross_model_check(eng, findings)
     top_warnings.extend(reviewer_xmodel_warns)
-    # Cross-VENDOR verification BLOCK (multi-provider P3, ADDITIVE sibling of the reviewer-diversity block):
+    # Cross-VENDOR verification BLOCK (multi-provider, ADDITIVE sibling of the reviewer-diversity block):
     # the family block above enforces the DEFAULT sonnet-vs-opus guarantee (same vendor "anthropic"). This block
     # adds the VENDOR axis and fires ONLY when a NON-ANCHOR executor vendor (e.g. a third-party deepseek/
     # openrouter leg) produced a High/Critical/composite finding — then the second reviewer/adversary must be a
@@ -3677,20 +3677,20 @@ def validate_engagement(eng: Path, as_json: bool) -> bool:
     # to before this block existed — so the whole default path + test suite stays green.
     vendor_xvendor_errors, vendor_xvendor_warns = _vendor_cross_check(eng, findings)
     top_warnings.extend(vendor_xvendor_warns)
-    # P0 PROVENANCE gate: when launcher-signed Ed25519 receipts exist, they must verify (receipts,
+    # PROVENANCE gate: when launcher-signed Ed25519 receipts exist, they must verify (receipts,
     # signed manifest, verdict-file coverage/immutability, dispatcher-attested model ledger). Warn
     # before close, HARD once armed; a legacy engagement with no receipts gets a visible warning only.
     provenance_errors, provenance_warns, provenance_summary = _provenance_check(eng, findings)
     top_warnings.extend(provenance_warns)
-    # P2 WORKFLOW-PIN gate: when the engagement-start runtime/workflow_pin.json exists, the current
+    # WORKFLOW-PIN gate: when the engagement-start runtime/workflow_pin.json exists, the current
     # skills / agents / policy scripts must still match its SHA snapshot. Warn mid-hunt, HARD once armed;
     # a legacy engagement with no pin gets a visible warning only.
     workflow_pin_errors, workflow_pin_warns, workflow_pin_summary = _workflow_pin_check(eng, findings)
     top_warnings.extend(workflow_pin_warns)
-    # P3 MCP-PIN gate: governed MCP server configs + tool descriptors must match the approved pin.
+    # MCP-PIN gate: governed MCP server configs + tool descriptors must match the approved pin.
     mcp_pin_errors, mcp_pin_warns, mcp_pin_summary = _mcp_pin_check(eng, findings)
     top_warnings.extend(mcp_pin_warns)
-    # P2 OBJECTIVE-DAG gate: opt-in runtime/objective_dag.json integrity + transitive blocking after a
+    # OBJECTIVE-DAG gate: opt-in runtime/objective_dag.json integrity + transitive blocking after a
     # revoked fact. No file -> no-op. Warn mid-hunt, HARD once armed.
     objective_dag_errors, objective_dag_warns, objective_dag_summary = _objective_dag_check(eng, findings)
     top_warnings.extend(objective_dag_warns)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.4 console provider tests: connect opencode + model chooser + local Ollama/vLLM."""
+"""Console provider tests: connect opencode + model chooser + local Ollama/vLLM."""
 import json
 import pathlib
 import sys

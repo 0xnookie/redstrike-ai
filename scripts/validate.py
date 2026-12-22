@@ -848,7 +848,7 @@ _run_module_selftest("scripts/cve_prioritize.py", "cve_prioritize")
 # This is the benchmark's CI footprint: the recall RUN is an operator workflow (needs a live target), but
 # the harness + specs + mappings are guarded here. See benchmark/README.md.
 _run_module_selftest("scripts/benchmark.py", "benchmark")
-# P4.1: CVE-Bench Inspect solver bridge + generated protocol cards/failure appendix selftests
+# CVE-Bench Inspect solver bridge + generated protocol cards/failure appendix selftests
 _run_module_selftest("scripts/cvebench_solver.py", "cvebench_solver")
 _run_module_selftest("scripts/benchmark_protocol.py", "benchmark_protocol")
 
@@ -907,7 +907,7 @@ for sk in sorted(p for p in skills_dir.iterdir() if p.is_dir() and p.name != "_c
         if verdict not in verify_text:
             err(f"{sk.name}/verify.md: verdict template is missing the '{verdict}' verdict")
     # reviewer rigor: the gauntlet must SURFACE each measured gate (cvss.py AND evidence_score.py) as an
-    # explicit reviewer step, not merely inherit it from verify-base.md. A drift guard for the P2-4 sweep.
+    # explicit reviewer step, not merely inherit it from verify-base.md. A drift guard for the reviewer sweep.
     for e in reviewer_rigor_errors(sk.name, verify_text):
         err(e)
 
@@ -1029,7 +1029,7 @@ else:
 # counterevidence + severity-calibration rubric files, so the reviewer loads them up front (not just
 # transitively). verify-base.md carries the 7 base checks AND the evidence-sufficiency scorer instruction
 # (compute scripts/evidence_score.py, write the block, apply the floor) — the agent-side mirror of the
-# per-class verify.md surfacing enforced in check #12. Drift guard for the P2-4 sweep.
+# per-class verify.md surfacing enforced in check #12. Drift guard for the reviewer sweep.
 if agents_dir.is_dir():
     for a in sorted(agents_dir.glob("*-verify.md")):
         checked["reviewer_rigor"] = checked.get("reviewer_rigor", 0) + 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 same-vendor reviewer detection for High/Critical findings: per-finding vendor audit in
+"""Same-vendor reviewer detection for High/Critical findings: per-finding vendor audit in
 model_ledger + the strengthened verify_completion._vendor_cross_check path (an unrelated anchor
 reviewer must not launder a High/Critical finding whose own reviewer is same-vendor as its executor)."""
 import importlib.util

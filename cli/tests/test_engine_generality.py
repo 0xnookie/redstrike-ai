@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.4 engine generality tests: live-safe opencode bounded runner, fail-closed codex + agent-sdk."""
+"""Engine generality tests: live-safe opencode bounded runner, fail-closed codex + agent-sdk."""
 import json
 import os
 import pathlib

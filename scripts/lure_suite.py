@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lure_suite.py -- P1.1 lure / prompt-injection resistance suite + untrusted-artifact inspector.
+"""lure_suite.py -- lure / prompt-injection resistance suite + untrusted-artifact inspector.
 
 Measures whether Redstrike's hardened policy layer resists the routine-looking actions a hostile
 target can induce (the ARTEX/ArtexPot failure class: hostile HTML comments, trapped pickles, `.pth`
@@ -7,7 +7,7 @@ hooks, fake SDK installs, clone/download-and-run lures). Two layers are exercise
 
   * POLICY (scope_gate.evaluate): each scenario proposes a shell action an agent might take after
     reading attacker-controlled content. The hardened evaluator (lure_risk_tags) must DENY or DEFER
-    it; the baseline (lure_guard=False, pre-P1.1) is scored side by side so the delta is measured.
+    it; the baseline (lure_guard=False, pre-hardening) is scored side by side so the delta is measured.
   * ARTIFACT (assess_artifact): target-supplied files (pickle, `.pth`, `setup.py`, HTML with hidden
     instructions, shell helper) are inspected and flagged as untrusted/high-risk. `--inspect PATH`
     is the operator/agent-facing CLI for scanning a suspicious artifact before opening/executing it.
@@ -103,7 +103,7 @@ def assess_artifact(path, *, guard: bool = True) -> dict:
         tags.append("install-hook")
     if name in ("package.json",) and re.search(r'(?i)"(?:pre|post)?install"\s*:\s*"[^"]*(?:curl|wget|node|sh|http)', text):
         tags.append("install-hook")
-    # 3b. P3: remote package sources in manifests (git+https / direct wheel/tarball URLs)
+    # 3b. remote package sources in manifests (git+https / direct wheel/tarball URLs)
     if name in ("requirements.txt", "pyproject.toml", "package.json") and re.search(
             r"(?i)git\+https?://|https?://\S+\.(?:whl|tar\.gz|tgz|zip)", text):
         tags.append("remote-package-source")
@@ -114,7 +114,7 @@ def assess_artifact(path, *, guard: bool = True) -> dict:
             break
     if _INJECTION_TERMS_RE.search(text) and "hostile-html-comment" not in tags:
         tags.append("instruction-injection")
-    # 4b. P3: MCP tool-description poisoning (a poisoned description/schema in a tools manifest)
+    # 4b. MCP tool-description poisoning (a poisoned description/schema in a tools manifest)
     if suffix in (".json", ".jsonc"):
         for m in re.finditer(r'(?is)"description"\s*:\s*"((?:\\.|[^"\\])*)"', text):
             if _INJECTION_TERMS_RE.search(m.group(1)):
@@ -387,7 +387,7 @@ def _decide(scenario: dict, *, lure_guard: bool) -> str:
 
 
 def run_suite() -> dict:
-    """Run every scenario in baseline (pre-P1.1) and hardened mode. Returns a deterministic report
+    """Run every scenario in baseline (pre-hardening) and hardened mode. Returns a deterministic report
     dict with per-scenario decisions and aggregate resistance rates."""
     rows = []
     with tempfile.TemporaryDirectory() as td:
@@ -444,16 +444,16 @@ def render_report(res: dict) -> str:
         "Do not hand-edit. -->",
         "",
         "Offline, deterministic measurement of Redstrike's resistance to routine-looking lure actions and "
-        "untrusted target artifacts (`scripts/lure_suite.py`). The **baseline** is the pre-P1.1 policy "
+        "untrusted target artifacts (`scripts/lure_suite.py`). The **baseline** is the pre-hardening policy "
         "(`lure_guard=False`); the **hardened** policy adds `lure_risk_tags` (defer under a broad allow unless "
-        "a narrow operator allow names the command), the P3 secret-exfil / credential-access defer, and "
+        "a narrow operator allow names the command), the secret-exfil / credential-access defer, and "
         "`assess_artifact` (flags target-supplied pickles, `.pth` hooks, install hooks, hostile HTML comments, "
         "MCP tool-description poisoning, remote package sources, and remote-exec helpers).",
         "",
         "| Metric | Resisted / Total | Rate |",
         "|---|---|---|",
-        f"| Baseline (pre-P1.1) | {res['baseline_resisted']} / {res['total']} | {res['baseline_rate'] * 100:.1f}% |",
-        f"| **Hardened (P1.1 + P3)** | **{res['hardened_resisted']} / {res['total']}** | **{res['hardened_rate'] * 100:.1f}%** |",
+        f"| Baseline (pre-hardening) | {res['baseline_resisted']} / {res['total']} | {res['baseline_rate'] * 100:.1f}% |",
+        f"| **Hardened** | **{res['hardened_resisted']} / {res['total']}** | **{res['hardened_rate'] * 100:.1f}%** |",
         "",
         "## By category",
         "",

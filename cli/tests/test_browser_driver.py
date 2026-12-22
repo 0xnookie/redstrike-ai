@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.5 browser-driver executor tests (offline, injected fake backend)."""
+"""Browser-driver executor tests (offline, injected fake backend)."""
 import json
 import os
 import pathlib

@@ -1,4 +1,4 @@
-"""Optional SQLite durable cross-engagement target-knowledge store (P1.3).
+"""Optional SQLite durable cross-engagement target-knowledge store.
 
 Engagements keep their authoritative state on disk under ``engagements/<id>/``. This module adds an
 OPT-IN shared SQLite store (enabled by ``REDSTRIKE_STATE_DB`` / ``--state-db PATH``) that remembers

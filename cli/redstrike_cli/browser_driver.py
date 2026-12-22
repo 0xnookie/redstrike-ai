@@ -1,4 +1,4 @@
-"""Real browser-drive executor (P1.5) -- Playwright-backed, scope-gated, approval + takeover aware.
+"""Real browser-drive executor -- Playwright-backed, scope-gated, approval + takeover aware.
 
 The long-standing `browser_backend` resolver answered *which* browser-drive backend the operator
 wired. This module is the actual driver: it turns a declarative navigation plan into a real

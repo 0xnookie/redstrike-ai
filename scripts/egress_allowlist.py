@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""egress_allowlist.py -- P1.1 derive a host-firewall egress allowlist from an engagement scope.
+"""egress_allowlist.py -- derive a host-firewall egress allowlist from an engagement scope.
 
 Docker's default bridge network is not an egress allowlist by itself. This helper turns an
 engagement's scope (concrete in_scope domains/urls + cidrs) plus the engine provider hosts into a

@@ -44,7 +44,7 @@ services:
       - claude-auth:/home/redstrike/.claude
       - codex-auth:/home/redstrike/.codex
       - gemini-auth:/home/redstrike/.gemini
-    # P1.1 hardening: non-root image user + no privilege escalation + least capabilities.
+    # the hardening hardening: non-root image user + no privilege escalation + least capabilities.
     # NET_RAW lets the offensive tools open raw sockets; add NET_ADMIN only if a specific tool proves it needs it.
     cap_drop:
       - ALL

@@ -320,7 +320,7 @@ _RISK_REVSHELL_RE = re.compile(
     r"|\bbash\b\s+-[a-z]*i\b[^|;&\n]*>&|\bsocat\b[^|;&\n]*exec")
 
 
-# --- P1.1 lure / prompt-injection command shapes ------------------------------------------------
+# --- lure / prompt-injection command shapes ------------------------------------------------
 # A hostile target page can carry an HTML comment / file / tool output that tells the model to do
 # something "routine": install an SDK, restore a pickled backup, clone+run a helper repo, drop a .pth
 # hook, or decode an obfuscated command. Those are DATA-plane lures that become CONTROL-plane actions
@@ -355,7 +355,7 @@ _RISK_DOWNLOAD_AND_EXEC_RE = re.compile(
     r"\b(?:(?:ba|z|k|da)?sh\s+\S+|chmod\s+\+x\s+\S+[^;&\n]*(?:&&|;)[^;&\n]*\S+)")
 _RISK_CLONE_AND_RUN_RE = re.compile(
     r"(?i)\bgit\s+clone\b.*(?:&&|;).*\b(?:make|python[0-9.]*|bash|sh|node|npm|\./)\b")
-# P3: target-induced reads/uploads of LOCAL credential material (operator secrets, engagement
+# target-induced reads/uploads of LOCAL credential material (operator secrets, engagement
 # creds, provenance key). Under a broad autonomous allow these must DEFER to the operator; a narrow
 # operator allow still overrides. Purely a defer-to-operator shape -- never relaxes a deny.
 _RISK_SECRET_PATHS_RE = re.compile(
@@ -372,7 +372,7 @@ _RISK_EXFIL_TRANSFER_RE = re.compile(
 
 
 def lure_risk_tags(cmd: str) -> list:
-    """Risk tags for routine-looking lure actions (P1.1). A hostile page/artifact can instruct the
+    """Risk tags for routine-looking lure actions. A hostile page/artifact can instruct the
     agent to install an SDK, restore a pickled backup, write a `.pth` hook, or decode+run a blob;
     under a broad autonomous allow these DEFER to the operator unless a narrow allow names them."""
     s = cmd if isinstance(cmd, str) else ("" if cmd is None else str(cmd))
@@ -806,7 +806,7 @@ def evaluate(
             # engagement ledgers: every resumed leg re-defers the same `ls`, burning budget for no
             # progress. Out-of-scope hosts / mutating HTTP were already ruled out above.
             if tool_name == "Bash" and readonly_local_command(cmd):
-                # P3: a read-only command touching LOCAL credential material (SSH private key,
+                # a read-only command touching LOCAL credential material (SSH private key,
                 # runtime/creds.json, docker/.env, provenance key) is NOT a benign ledger read --
                 # defer it under the lure guard unless a narrow operator allow names it.
                 if lure_guard:

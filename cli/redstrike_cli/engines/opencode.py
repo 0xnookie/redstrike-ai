@@ -8,7 +8,7 @@ via the Python bridge ``hooks/opencode_scope_gate.py``. This is verified end-to-
 v2.5.1: an out-of-scope fetch is denied with Redstrike's own message, an in-scope one passes, and a
 thrown / missing-scope / bridge-error evaluation fails CLOSED (opencode denies the call).
 
-LIVE-SAFE (P1.4). ``supports_tool_gating`` is ``True`` and the engine is in
+LIVE-SAFE. ``supports_tool_gating`` is ``True`` and the engine is in
 ``engines.available()``: the scope-gate plugin + bridge is fail-closed at parity with the Claude
 Code PreToolUse gate, MCP is deny-all + isolated, and the adapter's headless runner now enforces
 the bounded autonomous contract itself (turn cap, cost cap from streamed cost events, and a
@@ -330,7 +330,7 @@ def _kill_process_tree(proc) -> int:
 
 class OpencodeEngine(Engine):
     name = "opencode"
-    supports_tool_gating = True   # proven fail-closed plugin gate + launcher-enforced bounded runner (P1.4)
+    supports_tool_gating = True   # proven fail-closed plugin gate + launcher-enforced bounded runner
     supports_subagents = True     # native: per-agent model pins + the `subagent` tool     # native: per-agent model pins + the `subagent` tool
 
     # -- discovery / health -------------------------------------------------
@@ -528,7 +528,7 @@ class OpencodeEngine(Engine):
             auditmod.append_line(audit, auditmod.run_footer(mode, rc))
             return RunResult(rc=rc, started=started, ended=ended)
 
-        # --- BOUNDED AUTONOMOUS RUN (P1.4) ------------------------------------------------
+        # --- BOUNDED AUTONOMOUS RUN ------------------------------------------------
         # opencode's headless `run` has no --max-turns / --max-budget. Enforce the same contract
         # here by streaming its JSON events, counting tool calls/steps/cost, and terminating the
         # process group on a cap. A cap stop is returned as rc=0 with a diagnostic subtype so the

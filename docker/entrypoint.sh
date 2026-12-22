@@ -43,7 +43,7 @@ echo ":: Redstrike control plane starting — open  http://localhost:${PORT}/"
 echo ":: paste the bearer token below into the console's 'Control plane' view."
 
 HOST="${REDSTRIKE_CONSOLE_HOST:-0.0.0.0}"
-# P3: the control plane refuses a non-loopback bind unless --allow-non-loopback is explicit. In the
+# the control plane refuses a non-loopback bind unless --allow-non-loopback is explicit. In the
 # container we bind 0.0.0.0 (so Docker's port mapping can reach it) while docker-compose publishes the
 # port to host LOOPBACK only (127.0.0.1:8788:8788). Pass the flag only for that non-loopback bind.
 EXTRA_HOST_ARGS=()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent SDK adapter runner -- FAIL-CLOSED stub (P1.4).
+"""Agent SDK adapter runner -- FAIL-CLOSED stub.
 
 The Agent SDK engine adapter's safety model requires every tool call to pass through the
 in-process ``ScopeInterceptor`` (``redstrike_cli.engines.agent_sdk.gate_tool_call``). This build

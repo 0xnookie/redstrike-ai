@@ -124,7 +124,7 @@ class RoutingFromNestedDoc(unittest.TestCase):
 
 
 class FindingsCrossCheck(unittest.TestCase):
-    """P2-5: the soft cross-check must fire on the REAL per-skill layout (<eng>/*/findings.json), not only
+    """the soft cross-check must fire on the REAL per-skill layout (<eng>/*/findings.json), not only
     a root findings.json (which almost never exists), so 'findings but no attempted category' is caught."""
 
     def _ledger_no_attempted(self, eng):

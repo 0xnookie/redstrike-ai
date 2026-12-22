@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.4 local model discovery / opencode provider config tests (stdlib only)."""
+"""Local model discovery / opencode provider config tests (stdlib only)."""
 import json
 import pathlib
 import sys

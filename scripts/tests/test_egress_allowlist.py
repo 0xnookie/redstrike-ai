@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.1 egress-allowlist helper tests (resolver injected, no network)."""
+"""Egress-allowlist helper tests (resolver injected, no network)."""
 import pathlib
 import sys
 import unittest

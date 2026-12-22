@@ -139,7 +139,7 @@ REDSTRIKE_ENGINE=claude-code redstrike run <eng>
 `redstrike doctor` prints the active engine and the **live-safe** set. An engine is live-safe only if
 it enforces tool gating at parity with the Claude Code scope gate — **fail-closed** — so `get_engine()`
 refuses to hand back one that doesn't, and `run` against such an engine **fails closed** instead of
-launching ungated (`doctor` still *reports* any engine, for triage). Today **`claude-code`** and **`opencode`** are the live-safe engines (P1.4: opencode's scope
+launching ungated (`doctor` still *reports* any engine, for triage). Today **`claude-code`** and **`opencode`** are the live-safe engines (opencode's scope
 gate is proven fail-closed and its headless runner enforces turn/budget/wall caps); `codex` and
 `agent-sdk` are implemented fail-closed adapters that refuse live runs until their gating reaches
 parity. Local loopback Ollama/vLLM models and the console's opencode connect + model dropdown are
@@ -185,32 +185,32 @@ claude "<begin prompt>" --add-dir <repo> --append-system-prompt-file runtime/roe
 for t in cli/tests/test_*.py; do python "$t"; done
 ```
 
-## Cost controls, adaptive coverage, and model failover (P1.2)
+## Cost controls, adaptive coverage, and model failover
 
 See [`COST-RESILIENCE.md`](COST-RESILIENCE.md) for `--task-budget-usd`, `--reserve-usd`,
 `--coverage-profile ctf`, `--model-pool`, cost/token attribution (`runtime/cost_attribution.json`),
 and provider failover with cooldown/circuit-breaker state (`runtime/llm_pool_state.json`).
 
-## Fresh-context handoff and durable state (P1.3)
+## Fresh-context handoff and durable state
 
 See [`CONTEXT-AND-STATE.md`](CONTEXT-AND-STATE.md) for `--context-mode resume|fresh|auto`,
 `--context-token-threshold`, `--context-reset-every`, `runtime/handoff.json` / `handoff.md` file-backed
 handoffs, and the optional shared SQLite target-knowledge store (`--state-db`, `redstrike state sync|lookup`).
 
-## Engine generality, local models, and console opencode (P1.4)
+## Engine generality, local models, and console opencode
 
 See [`LOCAL-MODELS.md`](LOCAL-MODELS.md) for the live-safe opencode engine (launcher-enforced
 turn/budget caps), the fail-closed Codex and Agent SDK adapters, local loopback Ollama/vLLM
 support, and connecting opencode + choosing models in the console.
 
-## Live tooling, evidence capture, and governed MCP (P1.5)
+## Live tooling, evidence capture, and governed MCP
 
 See [`LIVE-TOOLING.md`](LIVE-TOOLING.md) for the built-in loopback recording proxy (`proxy serve`,
 `proxy backfill`), the scope-gated Playwright browser driver (`browser drive`), persistent
 scope-gated shell sessions (`shell open|run|list|close`), and the per-engine governed MCP wiring
 (`mcp status`, `mcp_servers` allowlist with opencode allowlisted bridge).
 
-## Engagement state and provenance hardening (P2)
+## Engagement state and provenance hardening
 
 See [`STATE-AND-PROVENANCE.md`](STATE-AND-PROVENANCE.md) for the versioned objective/evidence DAG
 (`redstrike dag show|check|add|update|revoke|link`, transitive blocking on revocation), the finding
@@ -218,7 +218,7 @@ contract (positive PoC + equivalent negative control + expected-vs-observed + co
 vector), engagement-start workflow/skill/agent SHA pinning (`redstrike workflow pin|verify`), and
 tightened provenance bindings including per-finding same-vendor verification for High/Critical findings.
 
-## Security-boundary hardening (P3)
+## Security-boundary hardening
 
 See [`SECURITY-BOUNDARY.md`](SECURITY-BOUNDARY.md) for `redstrike doctor --security` (sandbox,
 container posture, loopback binds, secret exposure, engagement pins/provenance/MCP), MCP server

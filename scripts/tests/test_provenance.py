@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P0 provenance tests: stdlib Ed25519 receipts, dispatcher-attested model ledger, verdict binding,
+"""Provenance tests: stdlib Ed25519 receipts, dispatcher-attested model ledger, verdict binding,
 manifest tamper-evidence, and the completion-gate integration (legacy warning vs armed hard fail).
 Stdlib only; runnable as `python test_provenance.py` (the CI convention).
 """
@@ -225,7 +225,7 @@ class TestGateIntegration(unittest.TestCase):
 
 
 class TestP2ProvenanceBindings(unittest.TestCase):
-    """P2 provenance tightening: verdict receipts bind the P2 contract (negative control / positive PoC /
+    """provenance tightening: verdict receipts bind the contract (negative control / positive PoC /
     expected-vs-observed / CVSS), the evidence-vault seal, and the reviewer's attested model identity."""
 
     def setUp(self):

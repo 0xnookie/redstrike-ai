@@ -1,4 +1,4 @@
-"""Cost / budget guardrails + per-leg cost attribution (P1.2).
+"""Cost / budget guardrails + per-leg cost attribution.
 
 Pure, stdlib-only helpers the autonomous loop uses to turn a single global ``--max-budget-usd``
 into a bounded spending plan and a measured cost breakdown:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P3 loopback-only bind guard tests for the launch-capable console control plane."""
+"""Loopback-only bind guard tests for the launch-capable console control plane."""
 import io
 import pathlib
 import sys

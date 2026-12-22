@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.5 built-in recording proxy tests (offline local fixture server; no external network)."""
+"""Built-in recording proxy tests (offline local fixture server; no external network)."""
 import http.client
 import json
 import pathlib

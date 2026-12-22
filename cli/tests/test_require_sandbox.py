@@ -242,7 +242,7 @@ class TestRequireSandboxE2E(_E2EBase):
             self.assertFalse(self._override_path(repo, eid).exists())
 
 
-# --- P1.1 native-Windows default fail-closed (no OS sandbox) --------------------------------------
+# --- Native-Windows default fail-closed (no OS sandbox) --------------------------------------
 class TestNativeWindowsDefault(unittest.TestCase):
     """Native Windows has no OS sandbox; a real (non-dry-run) autonomous launch fails closed unless the
     operator records an explicit --allow-no-sandbox override. Dry-run and sandboxed hosts are unchanged."""

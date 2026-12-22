@@ -43,7 +43,7 @@ class TestRegistry(unittest.TestCase):
             self.assertEqual(res.rc, 2)
 
     def test_opencode_is_live_safe(self):
-        # P1.4: opencode's scope gate is proven fail-closed at parity and the adapter now enforces
+        # engine: opencode's scope gate is proven fail-closed at parity and the adapter now enforces
         # the bounded autonomous contract (turn/cost/wall caps), so it is live-safe / available().
         oc = engines.get_engine("opencode")
         self.assertEqual(oc.name, "opencode")

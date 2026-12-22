@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.1 static hardening checks: non-root Docker image, hardened compose, threat-model/deployment docs."""
+"""Static hardening checks: non-root Docker image, hardened compose, threat-model/deployment docs."""
 import pathlib
 import unittest
 

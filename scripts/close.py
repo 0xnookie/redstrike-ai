@@ -411,7 +411,7 @@ def _load_provenance():
 
 
 def _load_workflow_pin():
-    """Path-load scripts/workflow_pin.py (P2 engagement-start workflow SHA pin). None on any failure."""
+    """Path-load scripts/workflow_pin.py (engagement-start workflow SHA pin). None on any failure."""
     import importlib.util as _ilu
     p = Path(__file__).resolve().parent / "workflow_pin.py"
     if not p.is_file():
@@ -511,7 +511,7 @@ def score_time_series(eng: Path, target: str, *, tolerance: float = 0.0) -> dict
     return out
 
 
-# --- close-time CONTINUOUS RE-ATTESTATION hook (P4): refresh drifted model attestations + auto-demote --- #
+# --- close-time CONTINUOUS RE-ATTESTATION hook: refresh drifted model attestations + auto-demote --- #
 # A model attestation (benchmark/model_profiles.json) is pinned to the redstrike_sha it was MEASURED at:
 # providers.live_eligible grants "live" ONLY for a status=="pass" record whose redstrike_sha == the CURRENT
 # sha (a stale-sha attestation is already treated as not-live). So when the framework moves on (a new
@@ -527,9 +527,9 @@ def score_time_series(eng: Path, target: str, *, tolerance: float = 0.0) -> dict
 # so the default close path never reaches it and its behavior is byte-unchanged.
 
 def reattest_on_drift(eng: Path, target: str, *, attest=None) -> dict | None:
-    """Re-attest drifted model attestations at close and auto-demote regressions (P4). `attest` is the
+    """Re-attest drifted model attestations at close and auto-demote regressions. `attest` is the
     attestation module; default None path-loads scripts/attest.py (tests inject a fake to stay independent
-    of P2's module). Returns a summary dict {current_sha, drifted[], reattested[], demoted[], stale[]} or
+    of the module). Returns a summary dict {current_sha, drifted[], reattested[], demoted[], stale[]} or
     None when the step is skipped (no target / no instrument / no attestations). Never raises."""
     if not target:
         print("[close] re-attestation skipped: no benchmark target (not a benchmarked run) -- no-op")
@@ -718,7 +718,7 @@ def main(argv=None) -> int:
         print(f"[close] model ledger: recorded {len(_rm)} reviewer/adversary dispatch(es) "
               f"({', '.join(_roles)}) from agent `model:` pins (provenance: agent-frontmatter-pin).")
 
-    # P0 provenance: sign a receipt for every reviewer verdict file (verdict + reviewer model + prompt
+    # provenance: sign a receipt for every reviewer verdict file (verdict + reviewer model + prompt
     # hash + evidence hash + engine invocation + timestamp) + the signed manifest. Idempotent, best-effort.
     try:
         _prov = _load_provenance()
@@ -730,7 +730,7 @@ def main(argv=None) -> int:
     except Exception:
         pass
 
-    # P2 workflow pin: verify the skills/agents/policy tree still matches the engagement-start SHA snapshot
+    # workflow pin: verify the skills/agents/policy tree still matches the engagement-start SHA snapshot
     # and record runtime/workflow_pin_check.json. Best-effort; the completion gate enforces drift at close.
     try:
         _wp = _load_workflow_pin()
@@ -753,7 +753,7 @@ def main(argv=None) -> int:
     if bench_target:
         score_time_series(eng, bench_target, tolerance=getattr(args, "benchmark_tolerance", 0.0) or 0.0)
 
-    # Close-time CONTINUOUS RE-ATTESTATION hook (P4): OPT-IN behind --reattest (default OFF). Refresh model
+    # Close-time CONTINUOUS RE-ATTESTATION hook: OPT-IN behind --reattest (default OFF). Refresh model
     # attestations whose redstrike_sha has drifted from the current sha by re-scoring this benchmarked
     # engagement, and auto-demote a regression so providers.live_eligible drops the model from live.
     # Best-effort (never fatal) and guarded by the flag, so the DEFAULT close path never reaches it and its

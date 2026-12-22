@@ -1,6 +1,6 @@
-# Engagement state and provenance hardening (P2)
+# Engagement state and provenance hardening
 
-P2 tightens what an engagement records as its objective state, what a finding must prove, what
+This tightens what an engagement records as its objective state, what a finding must prove, what
 methodology it ran on, and what the close-time provenance binds. Everything is stdlib-only and
 offline-testable.
 
@@ -77,7 +77,7 @@ reject-FP.
 
 Verdict receipts now additionally bind:
 
-- the P2 contract blocks: `contract.negative_control_sha256`, `positive_poc_sha256`,
+- the finding-contract blocks: `contract.negative_control_sha256`, `positive_poc_sha256`,
   `expected_vs_observed_sha256`, `cvss_vector_sha256`;
 - the evidence seal: `evidence_seal_sha256` (the vault manifest digest) and an expanded evidence digest
   that includes `positive_poc.evidence_refs` / `negative_control.evidence_refs`;
@@ -100,6 +100,6 @@ another finding had an anchor reviewer. The default all-Anthropic engagement sta
   transitive blocking, gate escalation.
 - `scripts/tests/test_finding_contract.py` — schema backward compatibility + contract gate enforcement.
 - `scripts/tests/test_workflow_pin.py` — snapshot/drift/re-pin, gate escalation, `prepare_runtime` pinning.
-- `scripts/tests/test_p2_same_vendor.py` — per-finding vendor audit and gate behavior.
-- `scripts/tests/test_provenance.py` — P2 receipt bindings and post-attestation tamper detection.
-- `cli/tests/test_p2_cli.py` — `redstrike dag` / `workflow` commands + doctor visibility.
+- `scripts/tests/test_same_vendor_reviewer.py` — per-finding vendor audit and gate behavior.
+- `scripts/tests/test_provenance.py` — receipt bindings and post-attestation tamper detection.
+- `cli/tests/test_state_provenance_cli.py` — `redstrike dag` / `workflow` commands + doctor visibility.

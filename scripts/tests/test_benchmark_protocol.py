@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P4.1 protocol cards + failure-case appendix tests."""
+""" protocol cards + failure-case appendix tests."""
 import json
 import pathlib
 import sys

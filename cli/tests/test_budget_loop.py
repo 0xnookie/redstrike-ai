@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.2 loop integration: budget policy (task cap + reserve forced wrap-up), provider/model pool
+"""Budget loop integration: budget policy (task cap + reserve forced wrap-up), provider/model pool
 failover with cooldown, and cost/token attribution in LoopResult + diagnostics annotation."""
 import json
 import os

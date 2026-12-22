@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.3 fresh-context policy + file-backed handoff tests."""
+"""Fresh-context policy + file-backed handoff tests."""
 import json
 import pathlib
 import sys

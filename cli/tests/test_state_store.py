@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.3 optional SQLite cross-engagement state store tests."""
+"""Optional SQLite cross-engagement state store tests."""
 import json
 import pathlib
 import sys

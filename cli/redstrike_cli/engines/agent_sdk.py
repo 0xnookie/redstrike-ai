@@ -1,4 +1,4 @@
-"""Claude Agent SDK / own-loop engine adapter (P1.4) -- implemented, FAIL-CLOSED.
+"""Claude Agent SDK / own-loop engine adapter -- implemented, FAIL-CLOSED.
 
 The Agent SDK path is where Redstrike can eventually own the loop and therefore get the
 *strongest* gating: every tool call is intercepted in-process and evaluated by the SAME

@@ -1,4 +1,4 @@
-"""Provider/model failover pool with health, circuit breaker and cooldown (P1.2).
+"""Provider/model failover pool with health, circuit breaker and cooldown.
 
 The launcher normally runs one provider/model selection for the whole engagement. A quota
 exhaustion, expired key, rate-limit or provider outage then ends the run. ``ModelPool`` keeps an

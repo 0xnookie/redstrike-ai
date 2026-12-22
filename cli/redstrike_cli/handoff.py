@@ -1,6 +1,6 @@
-"""Fresh-context handoff + explicit context-compaction policy (P1.3).
+"""Fresh-context handoff + explicit context-compaction policy.
 
-Long autonomous runs keep accumulating conversation context in one resumed engine session. P1.3 adds an
+Long autonomous runs keep accumulating conversation context in one resumed engine session. context adds an
 explicit, file-backed context policy:
 
   * ``ContextPolicy`` / ``build_context_policy`` -- mode ``resume`` (default, legacy), ``fresh`` (every

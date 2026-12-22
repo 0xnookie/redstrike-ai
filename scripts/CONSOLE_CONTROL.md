@@ -78,7 +78,7 @@ header. Then:
 The view reads the token-gated routes over `fetch` (the SSE stream too, so the bearer header can
 be sent — `EventSource` can't). Nothing is persisted beyond the tab's `sessionStorage`.
 
-## Engine + model selection (P1.4)
+## Engine + model selection
 
 `GET /api/auth` reports the provider cards (`claude`, `openrouter`, `deepseek`, **`opencode`**,
 **`ollama`**, **`vllm`**, ...). The opencode/ollama/vllm cards are **authless**: `POST /api/auth/opencode`

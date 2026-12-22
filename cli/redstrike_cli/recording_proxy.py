@@ -1,4 +1,4 @@
-"""Built-in recording HTTP proxy for an engagement (P1.5).
+"""Built-in recording HTTP proxy for an engagement.
 
 The framework already imports static captures (Burp XML / HAR / cURL) into
 ``proxy-context/http_history.json``. This module closes the live half: a stdlib-only, loopback

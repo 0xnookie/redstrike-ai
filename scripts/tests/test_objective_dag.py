@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 objective DAG tests: versioned nodes, revision CAS, AND/OR prerequisites, evidence refs, typed
+"""Objective DAG tests: versioned nodes, revision CAS, AND/OR prerequisites, evidence refs, typed
 outcomes, transitive blocking on revocation, and completion-gate integration. Stdlib only."""
 import importlib.util
 import json

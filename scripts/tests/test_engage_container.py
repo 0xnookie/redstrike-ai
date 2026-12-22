@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.1 hardened per-engagement container runner tests (pure argv + CLI dry-run)."""
+"""Hardened per-engagement container runner tests (pure argv + CLI dry-run)."""
 import json
 import pathlib
 import sys

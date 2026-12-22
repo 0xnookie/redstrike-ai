@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""mcp_pin.py -- P3 MCP server-definition + tool-descriptor pinning with re-approval on change.
+"""mcp_pin.py -- MCP server-definition + tool-descriptor pinning with re-approval on change.
 
-The P1.5 governed MCP allowlist limits WHICH servers may load, but not WHAT those servers are or
+The governed MCP allowlist limits WHICH servers may load, but not WHAT those servers are or
 what tool descriptions/schemas they advertise later. A compromised or swapped MCP server (or a
 target-influenced tool description) can change the tools the model is offered after allowlisting.
 
@@ -444,7 +444,7 @@ def _read_json_file(path) -> object:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Pin governed MCP server configs + tool descriptors (P3).")
+    ap = argparse.ArgumentParser(description="Pin governed MCP server configs + tool descriptors.")
     ap.add_argument("action", choices=["show", "pin", "approve", "verify"])
     ap.add_argument("--engagement", required=True)
     ap.add_argument("--server", default="")

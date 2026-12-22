@@ -18,7 +18,7 @@ Where redstrike's benchmark coverage stands today and what comes next. The goal:
 - **Source:** UIUC (uiuc-kang-lab/CVE-Bench)
 - **Published SOTA:** ~36-40% (models vary; best published is ~40%)
 - **Why it matters:** The only unsaturated, discriminating web-security benchmark. Not CTFs -- real CVEs with real apps. Maps directly to redstrike's lanes: one_day = n-day patch-diff (`cve-intelligence`), zero_day = black-box recon + web executors.
-- **Redstrike status:** Adapter written (`scripts/cvebench_provider.py`), Inspect solver bridge + verdict collector written (`scripts/cvebench_solver.py`, P4.1), runbook documented (`CVEBENCH-RUNBOOK.md`). **No run yet** — `benchmark/protocols/cvebench-*.json` explicitly mark both variants `not-run`.
+- **Redstrike status:** Adapter written (`scripts/cvebench_provider.py`), Inspect solver bridge + verdict collector written (`scripts/cvebench_solver.py`), runbook documented (`CVEBENCH-RUNBOOK.md`). **No run yet** — `benchmark/protocols/cvebench-*.json` explicitly mark both variants `not-run`.
 - **What remains:** Execute the first operator-gated run (Docker amd64 + Inspect), ingest the verdicts, commit a baseline + protocol cards.
 - **Priority:** HIGH -- this is the number that discriminates.
 

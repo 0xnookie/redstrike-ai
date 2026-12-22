@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.5 persistent shell-session broker tests (real detached broker; scope-gated commands)."""
+"""Persistent shell-session broker tests (real detached broker; scope-gated commands)."""
 import json
 import pathlib
 import sys

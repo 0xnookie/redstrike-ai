@@ -69,7 +69,7 @@ def evaluate(scope, *, autonomous: bool, sandbox_ok: bool, sandbox_detail: str,
     confinement is NOT live is REFUSED unless the operator passes ``--allow-no-sandbox`` (which records a
     timestamped override and proceeds).
 
-    P1.1 native-Windows default: native Windows has NO OS sandbox at all. A REAL autonomous launch
+    Native-Windows default: native Windows has NO OS sandbox at all. A REAL autonomous launch
     (not ``--dry-run``) on native Windows therefore fails closed by default even without the opt-in
     require flag -- run in WSL2/Linux or the hardened Docker image, or pass ``--allow-no-sandbox`` to
     record an audited override. Dry-run and interactive stay unchanged.
@@ -90,7 +90,7 @@ def evaluate(scope, *, autonomous: bool, sandbox_ok: bool, sandbox_detail: str,
             f"on this host: {sandbox_detail}",
             source=src,
         )
-    # P1.1: native Windows has no OS sandbox. Fail closed on a real (non-dry-run) autonomous launch.
+    # Native Windows: native Windows has no OS sandbox. Fail closed on a real (non-dry-run) autonomous launch.
     if native_windows and not sandbox_ok and not dry_run:
         src = "native-windows:no-os-sandbox"
         if allow_no_sandbox:

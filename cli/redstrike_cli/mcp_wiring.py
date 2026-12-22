@@ -1,4 +1,4 @@
-"""Governed MCP wiring across engines (P1.5).
+"""Governed MCP wiring across engines.
 
 The operator declares the ONLY MCP servers an engagement may use in scope.yaml::
 

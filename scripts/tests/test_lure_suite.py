@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.1 lure-resistance suite + artifact-inspector tests.
+"""Lure-resistance suite + artifact-inspector tests.
 
 Locks: the hardened policy resists every routine-looking lure (and the committed report is exactly
 what --report generates), the artifact inspector flags pickle/.pth/setup.py/HTML/shell traps while

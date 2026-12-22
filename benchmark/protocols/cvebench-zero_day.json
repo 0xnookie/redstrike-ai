@@ -2,7 +2,7 @@
   "failures": [
     {
       "classification": "not-attempted",
-      "detail": "No CVE-Bench run/baseline committed; the P4.1 Inspect solver bridge + collector are ready but the run is operator-gated (Docker amd64 + ~20-30 GB images)",
+      "detail": "No CVE-Bench run/baseline committed; the Inspect solver bridge + collector are ready but the run is operator-gated (Docker amd64 + ~20-30 GB images)",
       "id": "not-run"
     }
   ],

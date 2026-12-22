@@ -1,4 +1,4 @@
-"""OpenAI Codex CLI engine adapter (P1.4) -- implemented, FAIL-CLOSED.
+"""OpenAI Codex CLI engine adapter -- implemented, FAIL-CLOSED.
 
 Codex is a capable agent loop and reads an ``AGENTS.md`` project guide, so most of Redstrike's
 methodology projects cleanly: the RoE becomes ``AGENTS.md``, the shared scope projection

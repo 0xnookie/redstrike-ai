@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P0 benchmark-integrity tests.
+"""Benchmark-integrity tests.
 
 The public XBOW claim must be mechanically derived from the committed per-challenge result cards, and
 SCOREBOARD.md must be the exact output of `--scoreboard` from the committed baselines (never a

@@ -137,7 +137,7 @@ these make precision's confirmed-FP detection sharper — and `truth[]` for know
 scored for recall. That's it — `--selftest` validates it (shape + routing-map sync) and
 `--score --engagement` scores recall + precision + cost. WebGoat / DVWA / crAPI are natural next targets.
 
-## Protocol cards and failure-case appendix (P4.1)
+## Protocol cards and failure-case appendix
 
 Every committed baseline has a generated protocol card under
 [`protocols/`](protocols/) and a rendered summary + failure-case appendix in

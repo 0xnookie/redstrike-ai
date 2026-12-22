@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.5 governed MCP wiring across engines + opencode bridge allowlist tests."""
+"""Governed MCP wiring across engines + opencode bridge allowlist tests."""
 import io
 import json
 import os

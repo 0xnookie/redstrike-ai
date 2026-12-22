@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Unit tests for scripts/chain_validate.py -- the attack-chain integrity validator (P2-2).
+Unit tests for scripts/chain_validate.py -- the attack-chain integrity validator.
 
 Guarantee: a kill chain may only compose findings whose verdict is accepted/blocked, and a chain finding
 (placed in the report's attack_chains[]) must be composite:true (else reporting double-counts it).

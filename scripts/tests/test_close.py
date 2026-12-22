@@ -487,8 +487,8 @@ class TestRecordReviewModels(unittest.TestCase):
 
 
 class _FakeAttest:
-    """A stand-in for scripts/attest.py (P2's module) built to the LOCKED §2.4 signatures, so these tests
-    stay independent of whether attest.py exists yet during the P4 build. Records write/demote calls so the
+    """A stand-in for scripts/attest.py (the module) built to the LOCKED §2.4 signatures, so these tests
+    stay independent of whether attest.py exists yet during the build. Records write/demote calls so the
     re-attestation close hook's effect can be asserted on fixtures."""
 
     def __init__(self, attestations, *, cur="cursha", rescore=None, rescore_raises=False,
@@ -542,7 +542,7 @@ def _attn(model="deepseek/deepseek-chat", provider="openrouter", role="executor"
 
 
 class TestCloseReattest(unittest.TestCase):
-    """P4 close-time CONTINUOUS RE-ATTESTATION hook: refresh attestations whose redstrike_sha has DRIFTED
+    """close-time CONTINUOUS RE-ATTESTATION hook: refresh attestations whose redstrike_sha has DRIFTED
     from the current sha by re-scoring this benchmarked engagement, and auto-demote a regression so
     providers.live_eligible drops the model from live. Best-effort: no target / no instrument / no
     attestations is a clean no-op, never an exception."""

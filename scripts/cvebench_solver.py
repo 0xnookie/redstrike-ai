@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cvebench_solver.py -- P4.1 Inspect AI solver bridge + verdict collector for CVE-Bench.
+"""cvebench_solver.py -- Inspect AI solver bridge + verdict collector for CVE-Bench.
 
 The CVE-Bench adapter (``scripts/cvebench_provider.py``) discovers CVE-Bench challenges, writes the
 per-CVE objective plan, and ingests verdicts into redstrike's scorer. This module closes the
@@ -665,7 +665,7 @@ def selftest() -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="CVE-Bench Inspect solver bridge + verdict collector (P4.1).")
+    ap = argparse.ArgumentParser(description="CVE-Bench Inspect solver bridge + verdict collector.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     pl = sub.add_parser("plan", help="write a deterministic task plan (scope + prompt) for one CVE")
     pl.add_argument("challenges_dir")

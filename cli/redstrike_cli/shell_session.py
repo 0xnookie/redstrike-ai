@@ -1,4 +1,4 @@
-"""Persistent, scope-gated shell sessions (P1.5).
+"""Persistent, scope-gated shell sessions.
 
 Long-running engagements need a shell that keeps its cwd/env across calls without orphaning tools
 or bypassing the scope/approval boundary. This module ships a stdlib-only broker:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P3 `doctor --security` / security_audit tests (offline; no sockets or docker)."""
+"""`doctor --security` / security_audit tests (offline; no sockets or docker)."""
 import json
 import pathlib
 import sys

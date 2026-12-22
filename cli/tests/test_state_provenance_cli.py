@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 CLI surface tests: `redstrike dag` (objective DAG) and `redstrike workflow` (SHA pin) + doctor."""
+"""CLI surface tests: `redstrike dag` (objective DAG) and `redstrike workflow` (SHA pin) + doctor."""
 import io
 import json
 import pathlib

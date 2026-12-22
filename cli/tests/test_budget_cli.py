@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.2 CLI wiring tests: new run flags, coverage-profile resolution, model-pool validation."""
+"""Budget and CLI wiring tests: new run flags, coverage-profile resolution, model-pool validation."""
 import contextlib
 import io
 import os

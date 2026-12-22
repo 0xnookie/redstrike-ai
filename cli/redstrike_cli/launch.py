@@ -37,8 +37,8 @@ class Prepared:
     scope_sha256: str = ""           # fingerprint of the live scope.yaml at this launch
     scope_integrity_warning: str = ""  # set when the live scope.yaml drifted from the acknowledged one
     enablement_ask: str = ""         # (D4) one-line consolidated up-front enablement ask (gate-ON autonomous)
-    workflow_pin_warning: str = ""   # (P2) set when the skills/agents/policy drifted from the start pin
-    mcp_pin_warning: str = ""        # (P3) set when governed MCP server/tools drifted from the approved pin
+    workflow_pin_warning: str = ""   # set when the skills/agents/policy drifted from the start pin
+    mcp_pin_warning: str = ""        # set when governed MCP server/tools drifted from the approved pin
 
 
 def default_prompt(engagement_id: str) -> str:
@@ -257,7 +257,7 @@ def _seed_notebook(engagement_dir: Path, repo_root: Path, python_exe: str) -> No
 
 
 def _load_workflow_pin(repo_root: Path):
-    """Path-load scripts/workflow_pin.py (P2 workflow SHA pin). None when absent/unimportable."""
+    """Path-load scripts/workflow_pin.py (workflow SHA pin). None when absent/unimportable."""
     try:
         import importlib.util
         p = Path(repo_root) / "scripts" / "workflow_pin.py"
@@ -272,7 +272,7 @@ def _load_workflow_pin(repo_root: Path):
 
 
 def _load_mcp_pin(repo_root: Path):
-    """Path-load scripts/mcp_pin.py (P3 MCP definition/tool-descriptor pin). None when absent."""
+    """Path-load scripts/mcp_pin.py (MCP definition/tool-descriptor pin). None when absent."""
     try:
         import importlib.util
         p = Path(repo_root) / "scripts" / "mcp_pin.py"
@@ -312,7 +312,7 @@ def prepare_runtime(
     scope_sha256 = auditmod.scope_fingerprint(scope_yaml)
     scope_integrity_warning = _verify_scope_integrity(engagement_dir, scope_sha256)
 
-    # P2 workflow pin: snapshot skills/agents/policy once at engagement start; on resume verify drift and
+    # workflow pin: snapshot skills/agents/policy once at engagement start; on resume verify drift and
     # surface it on the Prepared object (the CLI warns before launch; the completion gate enforces at close).
     workflow_pin_warning = ""
     wp_mod = _load_workflow_pin(repo_root)
@@ -397,7 +397,7 @@ def prepare_runtime(
         except OSError:
             pass
 
-    # P3 MCP pin: snapshot governed server configs + approve their tool descriptors at start; on
+    # MCP pin: snapshot governed server configs + approve their tool descriptors at start; on
     # resume verify drift (config or tool description/schema change) and surface it for re-approval.
     mcp_pin_warning = ""
     mp_mod = _load_mcp_pin(repo_root)

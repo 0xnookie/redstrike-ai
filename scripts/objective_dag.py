@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""objective_dag.py -- versioned, revision-checked objective/evidence DAG (P2).
+"""objective_dag.py -- versioned, revision-checked objective/evidence DAG.
 
 A lightweight stdlib JSON graph (``<engagement>/runtime/objective_dag.json``) that records how an
 engagement's objectives depend on facts / hypotheses / evidence / findings:

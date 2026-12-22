@@ -1471,7 +1471,7 @@ def generate_scoreboard() -> int:
     return 0
 
 
-# --- committed result-card integrity (P0): baseline <-> cards <-> scoreboard -------------------------- #
+# --- committed result-card integrity: baseline <-> cards <-> scoreboard -------------------------- #
 def reconcile_xbow_cards(suite: dict, cards: list, baseline: dict) -> dict:
     """Recompute overall / by_category / by_difficulty from committed XBEN per-challenge cards and compare
     them to the committed baseline. Pure + deterministic. Returns {ok, errors, computed}; `errors` is a

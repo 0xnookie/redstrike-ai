@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P4.1 CVE-Bench Inspect solver bridge + verdict collector tests (offline, no Docker/Inspect)."""
+""" CVE-Bench Inspect solver bridge + verdict collector tests (offline, no Docker/Inspect)."""
 import asyncio
 import json
 import pathlib

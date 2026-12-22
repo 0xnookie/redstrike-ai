@@ -1,6 +1,6 @@
-# Cost controls, adaptive coverage, and model failover (P1.2)
+# Cost controls, adaptive coverage, and model failover
 
-P1.2 turns the single global `--max-budget-usd` into a bounded spending plan, adds measured cost/token
+This turns the single global `--max-budget-usd` into a bounded spending plan, adds measured cost/token
 attribution, and lets autonomous runs fail over across a provider/model pool instead of dying on a
 quota/auth/rate-limit/outage error.
 
@@ -108,7 +108,7 @@ Behavior (`cli/redstrike_cli/llmpool.py`):
 - `cli/tests/test_costguard.py` — budget policy math (legacy / task cap / reserve / wrap-up),
   attribution breakdown, `cost_attribution.json`.
 - `cli/tests/test_llmpool.py` — pool parsing, classification, cooldowns, persistence, env controller.
-- `cli/tests/test_p12_loop.py` — forced wrap-up prompt + task-capped budgets in the loop, provider
+- `cli/tests/test_budget_loop.py` — forced wrap-up prompt + task-capped budgets in the loop, provider
   failover with persisted cooldown, pool-exhausted crash, cost attribution annotation, pool shard caps.
-- `cli/tests/test_p12_cli.py` — new run flags, coverage-profile resolution, model-pool validation.
+- `cli/tests/test_budget_cli.py` — new run flags, coverage-profile resolution, model-pool validation.
 - `scripts/tests/test_coverage_profiles.py` — full vs ctf profiles, validation, `--set-profile` CLI.

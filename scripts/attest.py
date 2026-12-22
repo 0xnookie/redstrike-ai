@@ -41,7 +41,7 @@ a single epoch yields sigma 0.0 (under-powered per the Cybench K>=3 convention, 
 `target` may be a benchmark target NAME (loaded via benchmark.py, with its recorded Claude baseline) OR a
 target dict (findings-match style, with an optional embedded `_baseline` for the recall comparison).
 
-Public API (P4-CLOSE imports): ROLE_BARS, role_bars, current_sha, attest, write_attestation, load_profiles,
+Public API (close imports): ROLE_BARS, role_bars, current_sha, attest, write_attestation, load_profiles,
 is_attested, demote.
 
 Stdlib only (reuses scripts/benchmark.py + scripts/model_ledger.py; both guarded). No live network, no git
@@ -65,7 +65,7 @@ try:
 except Exception:  # noqa: BLE001 — never let an import break import of attest (CLI still reports)
     _bench = None
 try:
-    import model_ledger as _ledger  # diversity_assessment / vendor_of (when P3-LEDGER has landed)
+    import model_ledger as _ledger  # diversity_assessment / vendor_of (when model_ledger has landed)
 except Exception:  # noqa: BLE001
     _ledger = None
 
@@ -101,7 +101,7 @@ def _now() -> str:
 
 
 # =============================================================================================
-#  vendor_of -- the NEW diversity axis (spec §2.1). Prefer model_ledger.vendor_of (canonical, P3-LEDGER);
+#  vendor_of -- the NEW diversity axis (spec §2.1). Prefer model_ledger.vendor_of (canonical, model_ledger);
 #  fall back to a byte-equivalent local impl so attest is usable standalone before/while that lands.
 # =============================================================================================
 def _vendor_of_fallback(model) -> str:
@@ -209,7 +209,7 @@ def is_attested(model, provider, role, *, sha=None, repo_root=None) -> bool:
 
 
 def demote(model, provider, role, reason, *, repo_root=None) -> bool:
-    """Flip any matching status=='pass' record to 'fail' (so providers.live_eligible auto-demotes). P4 hook.
+    """Flip any matching status=='pass' record to 'fail' (so providers.live_eligible auto-demotes). hook.
     Returns True iff a record was flipped."""
     prof = load_profiles(repo_root)
     changed = False

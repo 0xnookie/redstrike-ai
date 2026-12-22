@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""workflow_pin.py -- engagement-start SHA-256 pin over the skills / agents / policy workflow (P2).
+"""workflow_pin.py -- engagement-start SHA-256 pin over the skills / agents / policy workflow.
 
 The methodology an engagement runs on is a set of markdown prompts, schemas, routing maps, and gate
 scripts under ``skills/``, ``.claude/agents/``, ``.claude/skills/`` and selected ``scripts/``. Those

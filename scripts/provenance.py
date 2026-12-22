@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """provenance.py -- launcher-signed, export-verifiable provenance for an engagement.
 
-P0 trust fix: verdicts, the model ledger, and dispatch records were plain files inside the engagement
+trust fix: verdicts, the model ledger, and dispatch records were plain files inside the engagement
 directory that any agent/script could write or edit. This module emits Ed25519-signed receipts under
 ``runtime/provenance/`` that bind:
 
@@ -503,7 +503,7 @@ def evidence_seal_sha256(eng: Path) -> str | None:
 
 def evidence_digest_for(eng: Path, finding_id: str) -> str:
     """sha256 over the canonical sorted [{ref, sha256}] list of EVERY artifact a finding cites: its main
-    `evidence[]` refs PLUS the `positive_poc.evidence_refs` and `negative_control.evidence_refs` (P2 contract),
+    `evidence[]` refs PLUS the `positive_poc.evidence_refs` and `negative_control.evidence_refs` (contract),
     plus the evidence-vault seal digest when the vault was sealed (`__evidence_seal__`). So a verdict receipt
     binds the reviewer's decision to the positive proof, the negative control, AND the evidence seal (not only
     the legacy evidence[] list). Hash of "[]" when the finding has no refs; never raises."""
@@ -544,7 +544,7 @@ def evidence_digest_for(eng: Path, finding_id: str) -> str:
 
 
 def contract_digest_for(eng: Path, finding_id: str) -> dict:
-    """Canonical sha256 of the finding's P2 contract blocks (positive_poc, negative_control,
+    """Canonical sha256 of the finding's contract blocks (positive_poc, negative_control,
     expected_vs_observed) plus cvss_vector; None for an absent block. Binds a reviewer verdict receipt to the
     exact negative control and expected-vs-observed claim it reviewed."""
     out = {"negative_control_sha256": None, "positive_poc_sha256": None,
@@ -887,7 +887,7 @@ def verify_engagement(eng) -> dict:
             result["verdicts_covered"] += 1
             payload = receipt_by_verdict[rel]
             fid = payload.get("finding_id")
-            # P2 provenance tightening: bind the verdict receipt to the finding's evidence/negative control,
+            # provenance tightening: bind the verdict receipt to the finding's evidence/negative control,
             # the evidence seal, and the reviewer's attested model identity.
             if isinstance(payload.get("evidence_sha256"), str) and payload["evidence_sha256"]:
                 if evidence_digest_for(eng_p, fid) != payload["evidence_sha256"]:

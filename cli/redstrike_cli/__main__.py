@@ -143,7 +143,7 @@ def cmd_version(args, repo: Path) -> int:
 
 
 def _doctor_workflow_pin_block(repo: Path, eng_arg: str) -> None:
-    """Print the engagement's workflow-pin status (P2) in `doctor --engagement`."""
+    """Print the engagement's workflow-pin status in `doctor --engagement`."""
     eng = resolve_engagement(repo, eng_arg)
     if not eng:
         print(ui.warn(f"workflow pin: engagement '{eng_arg}' not found"))
@@ -158,7 +158,7 @@ def _doctor_workflow_pin_block(repo: Path, eng_arg: str) -> None:
         print(ui.warn(f"workflow pin: check error ({type(e).__name__})"))
         return
     print()
-    print(ui.rule("workflow pin (P2)"))
+    print(ui.rule("workflow pin"))
     if res.get("present") and res.get("ok"):
         print(ui.ok(wp.format_drift(res)))
     else:
@@ -168,7 +168,7 @@ def _doctor_workflow_pin_block(repo: Path, eng_arg: str) -> None:
 
 
 def cmd_doctor(args, repo: Path) -> int:
-    # P3 security-boundary posture audit (`doctor --security`): offline checks over host sandbox,
+    # security-boundary posture audit (`doctor --security`): offline checks over host sandbox,
     # container posture, bind addresses, secret exposure, and optional engagement pins/provenance.
     if getattr(args, "security", False):
         eng_dir = None
@@ -183,7 +183,7 @@ def cmd_doctor(args, repo: Path) -> int:
             print(json.dumps(res, indent=2))
         else:
             if not args.no_banner:
-                ui.print_banner("security-boundary audit (P3)", hero=True)
+                ui.print_banner("security-boundary audit", hero=True)
             print(ui.rule("security posture"))
             render = {"ok": ui.ok, "warn": ui.warn, "fail": ui.err}
             for c in res.get("checks") or []:
@@ -586,14 +586,14 @@ def _warn_enablement_ask(prep) -> None:
 
 
 def _warn_workflow_pin(prep) -> None:
-    """(P2) Surface skills/agents/policy drift vs the engagement-start workflow pin before launch."""
+    """ Surface skills/agents/policy drift vs the engagement-start workflow pin before launch."""
     w = getattr(prep, "workflow_pin_warning", "")
     if w:
         print(ui.warn(w))
 
 
 def _warn_mcp_pin(prep) -> None:
-    """(P3) Surface governed-MCP config/tool-descriptor drift vs the approved pin before launch."""
+    """ Surface governed-MCP config/tool-descriptor drift vs the approved pin before launch."""
     w = getattr(prep, "mcp_pin_warning", "")
     if w:
         print(ui.warn(w))
@@ -2709,7 +2709,7 @@ def _doctor_provider_block() -> None:
         print(ui.warn("safety posture: lab-only / UNPROVEN — a real run needs --allow-unproven-model"))
 
 
-# --- live tooling commands (P1.5): browser-drive, persistent shells, governed MCP ---------------
+# --- live tooling commands: browser-drive, persistent shells, governed MCP ---------------
 def cmd_browser(args, repo: Path) -> int:
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
@@ -2932,7 +2932,7 @@ def cmd_mcp(args, repo: Path) -> int:
     return 0
 
 
-# --- P2: objective DAG + workflow pin commands -------------------------------------------------
+# --- objective DAG + workflow pin commands -------------------------------------------------
 def _load_repo_script(repo: Path, rel: str, name: str):
     """Load a stdlib repo script by path (installed CLI does not ship scripts/ as a package)."""
     import importlib.util
@@ -2947,7 +2947,7 @@ def _load_repo_script(repo: Path, rel: str, name: str):
 
 
 def cmd_dag(args, repo: Path) -> int:
-    """`dag show|check|add|update|revoke|link <eng>` -- the versioned objective/evidence DAG (P2)."""
+    """`dag show|check|add|update|revoke|link <eng>` -- the versioned objective/evidence DAG."""
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
@@ -3051,7 +3051,7 @@ def cmd_dag(args, repo: Path) -> int:
 
 
 def cmd_workflow(args, repo: Path) -> int:
-    """`workflow pin|verify <eng>` -- engagement-start skills/agents/policy SHA pin (P2)."""
+    """`workflow pin|verify <eng>` -- engagement-start skills/agents/policy SHA pin."""
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
@@ -3094,7 +3094,7 @@ def cmd_workflow(args, repo: Path) -> int:
 
 
 def cmd_container(args, repo: Path) -> int:
-    """`container <eng>` -- plan/run the P1.1 hardened disposable per-engagement container (P3 CLI)."""
+    """`container <eng>` -- plan/run the hardened disposable per-engagement container (CLI)."""
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
@@ -3144,7 +3144,7 @@ def cmd_container(args, repo: Path) -> int:
 
 
 def cmd_egress(args, repo: Path) -> int:
-    """`egress <eng>` -- derive the host-firewall egress allowlist from the engagement scope (P3 CLI)."""
+    """`egress <eng>` -- derive the host-firewall egress allowlist from the engagement scope (CLI)."""
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
@@ -3206,7 +3206,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="emit the recon/web toolchain capability snapshot as JSON (probes WSL on Windows); "
                         "with --security: emit the security audit JSON")
     d.add_argument("--security", action="store_true",
-                   help="run the P3 security-boundary posture audit (host sandbox, container posture, "
+                   help="run the security-boundary posture audit (host sandbox, container posture, "
                         "bind addresses, secret exposure, plus optional engagement pins/provenance/MCP)")
     d.add_argument("--engagement", metavar="ENG",
                    help="with --json: also write this engagement's runtime/tooling.json; with --security: "
@@ -3530,7 +3530,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     br = sub.add_parser(
         "browser",
-        help="browser-drive capability (P1.5): status of the configured backend, or execute a "
+        help="browser-drive capability: status of the configured backend, or execute a "
              "scope-gated, approval/takeover-aware Playwright navigation plan")
     br.add_argument("action", choices=["status", "drive"])
     br.add_argument("engagement", help="engagement id or path")
@@ -3560,7 +3560,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp_ = sub.add_parser(
         "mcp",
-        help="governed MCP wiring + P3 pinning: show status, pin server configs/tool descriptors, "
+        help="governed MCP wiring + pinning: show status, pin server configs/tool descriptors, "
              "or explicitly re-approve a changed server")
     mcp_.add_argument("action", choices=["status", "pin", "approve"])
     mcp_.add_argument("engagement", help="engagement id or path")
@@ -3573,7 +3573,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dg = sub.add_parser(
         "dag",
-        help="versioned objective/evidence DAG (P2): show/check/add/update/revoke/link nodes with "
+        help="versioned objective/evidence DAG: show/check/add/update/revoke/link nodes with "
              "revision CAS, AND/OR prerequisites, evidence refs and transitive blocking on revocation")
     dg.add_argument("action", choices=["show", "check", "add", "update", "revoke", "link"])
     dg.add_argument("engagement", help="engagement id or path")
@@ -3596,7 +3596,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     wf = sub.add_parser(
         "workflow",
-        help="engagement-start SHA pin over skills/agents/policy (P2): pin shows the baseline; "
+        help="engagement-start SHA pin over skills/agents/policy: pin shows the baseline; "
              "verify reports drift against it")
     wf.add_argument("action", choices=["pin", "verify"])
     wf.add_argument("engagement", help="engagement id or path")
@@ -3605,7 +3605,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ctr = sub.add_parser(
         "container",
-        help="hardened disposable per-engagement container (P3): print the docker argv (dry-run) "
+        help="hardened disposable per-engagement container: print the docker argv (dry-run) "
              "or execute it with --run; pair with `redstrike egress <eng>`")
     ctr.add_argument("engagement", help="engagement id or path")
     ctr.add_argument("--image", default="redstrike-ai:latest")
@@ -3622,7 +3622,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     egr = sub.add_parser(
         "egress",
-        help="derive the host-firewall egress allowlist from an engagement's scope (P3): list, nftables "
+        help="derive the host-firewall egress allowlist from an engagement's scope: list, nftables "
              "set definition, or JSON")
     egr.add_argument("engagement", help="engagement id or path")
     egr.add_argument("--provider-host", action="append", default=[],

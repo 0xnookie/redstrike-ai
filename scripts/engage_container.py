@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""engage_container.py -- P1.1 hardened, disposable per-engagement container runner.
+"""engage_container.py -- hardened, disposable per-engagement container runner.
 
 Instead of running several engagements side by side in one shared control-plane container (shared
 home, shared /tmp, shared PID namespace), this launches ONE disposable container scoped to ONE

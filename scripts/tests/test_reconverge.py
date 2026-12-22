@@ -120,7 +120,7 @@ class Fixpoint(unittest.TestCase):
 
 
 class IngestValidation(unittest.TestCase):
-    """P0-1: the inbox is validated at ingest — an out-of-vocab signal / unknown surface kind is REJECTED
+    """the inbox is validated at ingest — an out-of-vocab signal / unknown surface kind is REJECTED
     (quarantined), never folded into the ledgers (the sink:dom-backlink leak). A `content` discovery is NOT
     garbage: it ROUTES to content-discovery for URL/objref extraction (fix #5)."""
     VOCAB = {"param:url-fetching", "asset:cloud"}

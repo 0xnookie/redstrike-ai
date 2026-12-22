@@ -53,7 +53,7 @@ def valid_finding(**over) -> dict:
         "evidence": [{"type": "request_response", "ref": "findings/evidence/xss-1.txt",
                       "receipt_id": "operator-captured"}],
         "reproduction": ["Send `GET /search?q=<svg/onload=alert(1)>`", "Observe script execution"],
-        # P2 finding contract (positive PoC + equivalent negative control + expected-vs-observed + complete
+        # finding contract (positive PoC + equivalent negative control + expected-vs-observed + complete
         # CVSS 3.1 base vector). A report-ready fixture carries it just as a real accepted finding does; the
         # contract gate's own enforcement is covered in its dedicated tests.
         "positive_poc": {
@@ -1086,7 +1086,7 @@ class TestManifestSchemaRefs(unittest.TestCase):
 
 
 class TestSchemaVersioning(unittest.TestCase):
-    """P2-3: finding / attack_chain / *_context schemas declare an optional `version` field so artifacts
+    """finding / attack_chain / *_context schemas declare an optional `version` field so artifacts
     can be stamped and evolve. It is optional (backward-compatible) and an integer when present."""
 
     def test_finding_accepts_version_and_without(self):
@@ -1398,7 +1398,7 @@ class TestVerdictFileRequiredGate(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# P0-1: coordination-artifact integrity gate — no report over an artifact that
+# coordination-artifact integrity gate — no report over an artifact that
 # broke its OWN vocabulary (out-of-vocab signal / out-of-enum surface kind).
 # --------------------------------------------------------------------------- #
 class TestSignalsSchema(unittest.TestCase):
@@ -1661,7 +1661,7 @@ class TestRecallAuditGate(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# P2-1: cleanup/reversion gate — a post-ex/persistence finding must prove
+# cleanup/reversion gate — a post-ex/persistence finding must prove
 # verified reversion with a structured `cleanup` object, not prose.
 # --------------------------------------------------------------------------- #
 class TestCleanupReversionGate(unittest.TestCase):
@@ -1752,7 +1752,7 @@ class TestCleanupReversionGate(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# P2-2: attack-chain integrity gate — chain steps resolve to accepted/blocked
+# attack-chain integrity gate — chain steps resolve to accepted/blocked
 # findings; chain findings are composite.
 # --------------------------------------------------------------------------- #
 class TestAttackChainGate(unittest.TestCase):
@@ -3170,7 +3170,7 @@ class TestGatesArmingB3b(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# B1v: NON-ANCHOR vendor cross-VENDOR verification BLOCK (multi-provider P3).
+# B1v: NON-ANCHOR vendor cross-VENDOR verification BLOCK (multi-provider).
 # ADDITIVE sibling of the family-based reviewer-diversity block. It fires ONLY when
 # a NON-ANCHOR executor vendor (e.g. a third-party deepseek/openrouter leg) produced
 # a High/Critical/composite finding: then the second reviewer/adversary must be a
@@ -3179,15 +3179,15 @@ class TestGatesArmingB3b(unittest.TestCase):
 #
 # The core unit tests monkeypatch verify_completion._try_import_model_ledger with a
 # fake module returning a CANNED vendor_diversity_assessment, so the GATE logic is
-# tested deterministically regardless of P3-LEDGER's ledger-build timing. The
+# tested deterministically regardless of model_ledger's ledger-build timing. The
 # real-ledger integration (reading an actual runtime/model_ledger.json through the
-# real model_ledger.py) is covered separately and SKIPS until P3-LEDGER lands
+# real model_ledger.py) is covered separately and SKIPS until model_ledger lands
 # vendor_diversity_assessment — while the anthropic real-ledger NO-OP is asserted in
 # BOTH states (it must never fire for the default).
 # --------------------------------------------------------------------------- #
 class _FakeVendorML:
     """Stand-in for scripts/model_ledger.py returning a CANNED vendor_diversity_assessment, so the vendor
-    cross-check (B1v) is unit-testable on a known assessment independently of P3-LEDGER's implementation."""
+    cross-check (B1v) is unit-testable on a known assessment independently of model_ledger's implementation."""
     ANCHOR_VENDOR = "anthropic"
 
     def __init__(self, assessment):
@@ -3378,7 +3378,7 @@ class TestVendorCrossCheckB1v(unittest.TestCase):
             self.assertEqual((hard, warns), ([], []))
 
     # THE INVARIANT on the REAL ledger: a default opus/sonnet (all-anthropic) engagement is a NO-OP here,
-    # whether or not P3-LEDGER's vendor_diversity_assessment has landed yet (hasattr-guard OR anchor-only).
+    # whether or not model_ledger's vendor_diversity_assessment has landed yet (hasattr-guard OR anchor-only).
     def test_anthropic_real_ledger_is_noop(self):
         with tempfile.TemporaryDirectory() as d:
             eng = pathlib.Path(d)
@@ -3389,10 +3389,10 @@ class TestVendorCrossCheckB1v(unittest.TestCase):
             self.assertEqual(warns, [], "an all-anthropic real ledger must add NO vendor warning")
 
     # REAL-LEDGER integration: a recorded NON-ANCHOR executor + same-vendor reviewer HARD-fails at close.
-    # SKIPS until P3-LEDGER lands model_ledger.vendor_diversity_assessment (then the parent gate re-runs it).
+    # SKIPS until model_ledger lands model_ledger.vendor_diversity_assessment (then the parent gate re-runs it).
     def test_real_ledger_nonanchor_same_vendor_hard(self):
         if not hasattr(ml, "vendor_diversity_assessment"):
-            self.skipTest("model_ledger.vendor_diversity_assessment not yet available (P3-LEDGER)")
+            self.skipTest("model_ledger.vendor_diversity_assessment not yet available (model_ledger)")
         with tempfile.TemporaryDirectory() as d:
             eng = pathlib.Path(d)
             self._arm(eng)
@@ -3405,7 +3405,7 @@ class TestVendorCrossCheckB1v(unittest.TestCase):
     # REAL-LEDGER integration: a recorded NON-ANCHOR executor + an ANCHOR reviewer is GREEN.
     def test_real_ledger_nonanchor_anchor_review_green(self):
         if not hasattr(ml, "vendor_diversity_assessment"):
-            self.skipTest("model_ledger.vendor_diversity_assessment not yet available (P3-LEDGER)")
+            self.skipTest("model_ledger.vendor_diversity_assessment not yet available (model_ledger)")
         with tempfile.TemporaryDirectory() as d:
             eng = pathlib.Path(d)
             self._arm(eng)

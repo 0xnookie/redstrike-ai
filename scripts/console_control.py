@@ -87,7 +87,7 @@ def bind_is_loopback(host) -> bool:
 
 
 def bind_guard(host, *, allow_non_loopback: bool = False) -> tuple[bool, str]:
-    """P3 fail-closed bind policy for the launch-capable control plane.
+    """fail-closed bind policy for the launch-capable control plane.
 
     A loopback bind is always allowed. A non-loopback bind (e.g. 0.0.0.0 inside a container) now
     requires the explicit ``--allow-non-loopback`` flag; a bare ``REDSTRIKE_CONSOLE_HOST=0.0.0.0``
@@ -117,7 +117,7 @@ try:
 except Exception:  # pragma: no cover - the queue endpoints degrade to 503 if the CLI isn't importable
     fleetmod = None  # type: ignore
 
-# P1.4: local Ollama/vLLM + opencode catalog seam (stdlib-only, shared with the CLI opencode engine).
+# engine: local Ollama/vLLM + opencode catalog seam (stdlib-only, shared with the CLI opencode engine).
 try:
     from redstrike_cli import local_models as local_models_mod  # type: ignore  # noqa: E402
 except Exception:  # pragma: no cover - degrade to the inline seed lists below
@@ -208,7 +208,7 @@ _PROVIDERS = {
                                    "haiku": "deepseek-flash"},
                  "models": ["deepseek-flash", "deepseek-v4-pro"],
                  "catalog_url": None},
-    # P1.4 engine generality: opencode is a SECOND live-safe engine (its own fail-closed plugin
+    # engine engine generality: opencode is a SECOND live-safe engine (its own fail-closed plugin
     # scope gate + launcher-enforced turn/budget caps). It needs no key for bundled models; the
     # card's "Connect" activates the engine and the model dropdown chooses the `-m` model. Local
     # Ollama / vLLM are authless loopback providers that also drive opencode (governed local mode).
@@ -255,7 +255,7 @@ _PROVIDERS = {
 }
 _CRED_SOURCE: dict[str, str] = {}   # provider -> "ui" (set here) | "env" (present at startup)
 _LOGIN: dict[str, dict] = {}        # provider -> {proc, out:[lines]} for an in-flight CLI login
-# P1.4: remembered model choice per provider, applied on (re)connect (never a secret).
+# engine: remembered model choice per provider, applied on (re)connect (never a secret).
 _SELECTED_MODEL: dict[str, str] = {}
 
 # Shape-A multi-provider state --------------------------------------------------------------
@@ -808,7 +808,7 @@ def auth_snapshot() -> dict:
                  "can_login": bool(spec.get("login_cmd")),
                  "can_disconnect": bool(connected and via and via != "login"),
                  "login_running": bool((lp := _LOGIN.get(pid)) and lp["proc"].poll() is None),
-                 # Shape-A + P1.4 metadata for the UI (never a secret): grouping, engine, local
+                 # Shape-A + engine metadata for the UI (never a secret): grouping, engine, local
                  # endpoint host, live catalog, egress-consent state.
                  "engine_group": spec.get("engine_group"),
                  "engine": spec.get("engine"),

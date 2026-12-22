@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 finding-contract tests: schema stays backward compatible (new blocks optional), while the
+"""Finding-contract tests: schema stays backward compatible (new blocks optional), while the
 completion gate requires positive PoC + equivalent negative control + expected-vs-observed + a complete
 CVSS 3.1 base vector on every accepted/reportable finding (warn mid-hunt, HARD once armed). Stdlib only."""
 import importlib.util

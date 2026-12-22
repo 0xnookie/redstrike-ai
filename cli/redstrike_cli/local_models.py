@@ -1,4 +1,4 @@
-"""Local model backends + opencode model catalog (P1.4).
+"""Local model backends + opencode model catalog.
 
 This module is the small, stdlib-only seam that makes
 

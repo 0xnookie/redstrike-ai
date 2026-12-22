@@ -114,7 +114,7 @@ export interface ProviderAuth {
   base_url?: string | null;   // gateway ROOT url (host only, never a key) -- shown read-only
   cross_model?: boolean;      // whether cross-model verification is preserved (drives the honesty note)
   catalog_url?: string | null;// present -> the model list is catalog-backed (fetch /models for live options)
-  // ---- P1.4 engine generality (opencode + local Ollama/vLLM) ----
+  // ---- engine engine generality (opencode + local Ollama/vLLM) ----
   authless?: boolean;         // no key required: connect activates the engine/local runtime
   local?: boolean;            // loopback local model endpoint (Ollama/vLLM)
   engine?: string | null;     // engine backend id driven by this provider (e.g. "opencode")

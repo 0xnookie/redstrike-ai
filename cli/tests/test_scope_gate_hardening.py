@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.1 scope-gate fail-closed hardening tests: malformed hook payload / missing shell command deny."""
+"""Scope-gate fail-closed hardening tests: malformed hook payload / missing shell command deny."""
 import io
 import json
 import pathlib

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P3 CLI surface tests: doctor --security, mcp pin/approve/status, container, egress."""
+"""CLI surface tests: doctor --security, mcp pin/approve/status, container, egress."""
 import io
 import json
 import pathlib

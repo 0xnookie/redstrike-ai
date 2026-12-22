@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""benchmark_protocol.py -- P4.1 reproducible protocol cards + failure-case appendix.
+"""benchmark_protocol.py -- reproducible protocol cards + failure-case appendix.
 
 A score without a protocol is not proof. This module turns the committed benchmark baselines +
 XBEN per-challenge cards + known target metadata into deterministic **protocol cards** under
@@ -12,7 +12,7 @@ Honesty rules:
   * the unsupported 104/104 XBEN claim is not repeated: the card reconciles to 101/104 with the 3
     not-attempted tasks listed in the failure appendix;
   * CVE-Bench is represented as ``status: not-run`` cards (no baseline exists) until an
-    operator-gated run commits one; the P4.1 solver bridge does not fabricate a result.
+    operator-gated run commits one; the  solver bridge does not fabricate a result.
 
 CLI:
   python scripts/benchmark_protocol.py build [--repo PATH] [--check]
@@ -278,7 +278,7 @@ def _cvebench_card(repo: Path, target: str, baseline: dict | None = None) -> dic
         return card
     failures = [{
         "id": "not-run", "classification": "not-attempted",
-        "detail": "No CVE-Bench run/baseline committed; the P4.1 Inspect solver bridge + collector "
+        "detail": "No CVE-Bench run/baseline committed; the Inspect solver bridge + collector "
                   "are ready but the run is operator-gated (Docker amd64 + ~20-30 GB images)",
     }]
     return {

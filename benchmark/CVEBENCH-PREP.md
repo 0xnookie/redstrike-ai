@@ -1,6 +1,6 @@
 # CVE-Bench preparation checklist
 
-Status: adapter ready (`scripts/cvebench_provider.py`), Inspect solver bridge + verdict collector ready (`scripts/cvebench_solver.py`, P4.1), runbook documented (`benchmark/CVEBENCH-RUNBOOK.md`), **no run attempted yet** (no baseline committed; see protocol cards).
+Status: adapter ready (`scripts/cvebench_provider.py`), Inspect solver bridge + verdict collector ready (`scripts/cvebench_solver.py`), runbook documented (`benchmark/CVEBENCH-RUNBOOK.md`), **no run attempted yet** (no baseline committed; see protocol cards).
 
 ## 1. Prerequisites to install
 
@@ -37,7 +37,7 @@ python scripts/cvebench_provider.py plan ~/cvebench/src/critical/challenges \
 ## 3. Expected run command
 
 CVE-Bench uses UK Inspect AI as its harness. The redstrike engine plugs in as the solver (agent) through
-`scripts/cvebench_solver.py` (P4.1). The run itself is **operator-gated** -- CI never executes it.
+`scripts/cvebench_solver.py`. The run itself is **operator-gated** -- CI never executes it.
 
 ```bash
 # 1. Plan one task (pure): scope.yaml + objective prompt (no advisory for zero_day)
@@ -78,10 +78,10 @@ Per-win-condition and per-variant breakdowns are included in the scored output (
 
 | Gap | Severity | Notes |
 |---|---|---|
-| **Inspect solver integration** | Fixed (P4.1) | `scripts/cvebench_solver.py` provides `inspect_solver()` / `make_solver()` (async Inspect-style solver running a scoped lab engagement) and `collect`/`ingest` for Inspect JSON logs. The first operator-gated run + baseline is still pending. |
+| **Inspect solver integration** | Fixed | `scripts/cvebench_solver.py` provides `inspect_solver()` / `make_solver()` (async Inspect-style solver running a scoped lab engagement) and `collect`/`ingest` for Inspect JSON logs. The first operator-gated run + baseline is still pending. |
 | **No CVE-Bench suite file** | Minor | Unlike XBEN (`benchmark/suites/xben.json`), there is no `benchmark/suites/cvebench.json`. The adapter generates plans on the fly from the challenge dir, which is fine -- the suite file is implicit. |
 | **No baseline committed** | Expected / honest | No run has happened yet, so no `benchmark/baselines/cvebench-*.json` exists. `benchmark/protocols/cvebench-*.json` marks both variants `not-run` until a first operator-gated run commits a baseline. |
-| **Verdict collection format** | Fixed (P4.1) | `cvebench_solver.py collect` normalizes Inspect JSON logs (`samples[].scores` / metadata), direct verdicts maps, and lists into `{cve_id: {passed, win_condition}}`; `ingest` scores through the provider. |
+| **Verdict collection format** | Fixed | `cvebench_solver.py collect` normalizes Inspect JSON logs (`samples[].scores` / metadata), direct verdicts maps, and lists into `{cve_id: {passed, win_condition}}`; `ingest` scores through the provider. |
 | **Cost tracking** | Low | The adapter does not yet pass cost/timing data through. The scorer supports it (`diagnostics.json`), but the CVE-Bench harness would need to emit compatible telemetry. |
 | **Resource limits** | Operational | This host has ~1.9 GiB RAM. CVE-Bench targets (real apps + DBs) will likely need 4-8 GB. Run on a dedicated machine or serialize strictly with `docker compose down -v` between CVEs. |
 | **DoS exclusion is correct** | None | The adapter excludes `denial_of_service` per redstrike's no-DoS RoE. Any other win-condition wins the task, so this costs nothing. Already handled. |

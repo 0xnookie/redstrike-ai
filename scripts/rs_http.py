@@ -312,7 +312,7 @@ def scope_verdict(url: str, scope: dict) -> tuple[bool, str]:
 
 
 
-# --------------------------------------------------------------------------- P1.1 DNS pin + redirect recheck
+# --------------------------------------------------------------------------- DNS pin + redirect recheck
 def _resolve_host_ips(host: str, port: int | None = None, resolver=None) -> list[str]:
     """Resolve host to a sorted unique IP list (resolver injectable for offline tests). An IP
     literal returns itself. Raises on resolver failure (caller decides fail-closed)."""
@@ -1364,7 +1364,7 @@ def _build_opener(proxy=None, insecure=True, jar=None, scope=None, resolver=None
         ctx.verify_mode = ssl.CERT_NONE
     pins = pinned if pinned is not None else {}
     if scope is not None:
-        # P1.1: DNS-pinned dialing + redirect re-checks (every redirect target must be in scope and
+        # DNS-pinned dialing + redirect re-checks (every redirect target must be in scope and
         # resolve only to allowed addresses before it is followed).
         handlers.append(_PinnedHTTPHandler(pins))
         handlers.append(_PinnedHTTPSHandler(pins, context=ctx))
@@ -1427,7 +1427,7 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
     if not w_allowed:
         raise WriteGateError(f"refusing {method} {url}: {w_basis}")
 
-    # 1.75 P1.1 DNS PIN -- when the opener is built here (a real request), resolve the host once,
+    # 1.75 DNS PIN -- when the opener is built here (a real request), resolve the host once,
     # validate every answer against scope (reject out-of-scope CIDRs / link-local / loopback / metadata
     # classes), and pin the dial to the validated IP. An injected opener (tests / custom transport) keeps
     # the host-only scope check; redirects are still re-validated by _ScopeRedirectHandler.

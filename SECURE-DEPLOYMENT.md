@@ -1,6 +1,6 @@
 # Secure deployment guide
 
-How to run Redstrike AI with the P1.1 + P3 hardening enabled. Order: pick a host, build/pull the image,
+How to run Redstrike AI with the hardening enabled. Order: pick a host, build/pull the image,
 create a scoped engagement, derive the egress allowlist, launch one disposable per-engagement
 container, then verify provenance/evidence at close. `redstrike doctor --security` audits the shipped
 posture (sandbox, container flags, loopback binds, secret exposure, and the engagement's pins /
@@ -126,7 +126,7 @@ mcp_servers:
 Only declared servers are written to `runtime/mcp-governed.json` and loaded; `--strict-mcp-config`
 still blocks everything else and `mcp__*` calls remain scope-gated.
 
-**P3 pinning / re-approval.** `launch.prepare_runtime` pins each governed server's config hash and
+**MCP pinning / re-approval.** `launch.prepare_runtime` pins each governed server's config hash and
 approves the tool descriptors in `runtime/mcp_tools/<server>.json` into `runtime/mcp_pin.json` (only
 hashes are stored; no env/header values). Any server-config change or tool description/schema change
 is drift: `redstrike mcp status <id>` shows it, the resume launch warns, and the completion gate
@@ -139,7 +139,7 @@ redstrike mcp pin <eng> --server caido --tools-file caido-tools.json
 redstrike mcp approve <eng> --server caido --actor you --note "reviewed new description"
 ```
 
-## 8. Security-boundary audit and loopback bind guard (P3)
+## 8. Security-boundary audit and loopback bind guard
 
 ```bash
 redstrike doctor --security --engagement engagements/acme-2026-10 [--json]

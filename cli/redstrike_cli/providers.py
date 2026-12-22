@@ -157,7 +157,7 @@ PROFILES: dict = {
         label="Balanced (OpenRouter, cross-vendor review)",
         description="RECOMMENDED once attested (lab-only until then). DeepSeek executor/recon with "
                     "Claude reviewers, all via OpenRouter — cross-VENDOR verification. The gateway "
-                    "subagent-routing behaviour is an empirical UNKNOWN; confirm at onboarding (P2).",
+                    "subagent-routing behaviour is an empirical UNKNOWN; confirm at onboarding.",
         live_default=False,
         provider="openrouter",
         executor=RolePin("openrouter", "deepseek/deepseek-v4.1-flash"),
@@ -189,7 +189,7 @@ _DISABLE_BETAS = "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"
 
 # Extra human notes surfaced per profile by resolve_env (never secrets).
 _PROFILE_NOTES: dict = {
-    "balanced": ["cross-vendor review UNVERIFIED — confirm subagent routing at onboarding (P2)"],
+    "balanced": ["cross-vendor review UNVERIFIED — confirm subagent routing at onboarding"],
     "cheap": ["single-vendor (DeepSeek) — executor and reviewer share a vendor; cross-model "
               "verification is reduced; the report MUST carry this caveat"],
 }
@@ -556,7 +556,7 @@ def base_url_shape_ok(url: str) -> tuple[bool, str]:
 
 def _current_sha() -> str:
     """The repo's git SHORT sha ('' on any failure). A passing attestation grants live ONLY while it was
-    measured at THIS sha (a stale-sha pass is re-attestation-due — P4 re-attests on drift). An unverifiable
+    measured at THIS sha (a stale-sha pass is re-attestation-due — re-attests on drift). An unverifiable
     sha fails CLOSED: no third-party gets live. Mirrors scripts/attest.current_sha (same git invocation, so
     an attestation written by attest.py matches here)."""
     import subprocess
@@ -669,7 +669,7 @@ def _repo_root() -> Path:
 
 def load_attestations(repo_root=None) -> list:
     """Read benchmark/model_profiles.json (the attestation ledger) if present, else []. P1 only
-    READS this — the producer is deferred to P2 — so absence is the normal case."""
+    READS this — the producer is deferred to — so absence is the normal case."""
     root = Path(repo_root) if repo_root else _repo_root()
     try:
         data = json.loads((root / "benchmark" / "model_profiles.json").read_text(encoding="utf-8"))

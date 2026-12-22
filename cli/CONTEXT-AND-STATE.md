@@ -1,6 +1,6 @@
-# Fresh-context handoff + durable state (P1.3)
+# Fresh-context handoff + durable state
 
-P1.3 adds an explicit context policy for long autonomous runs and an optional shared SQLite store for
+This adds an explicit context policy for long autonomous runs and an optional shared SQLite store for
 cross-engagement target knowledge.
 
 ## 1. Context modes
@@ -71,6 +71,6 @@ exist (they never create a DB as a side effect).
   atomic writes, malformed-artifact safety.
 - `cli/tests/test_state_store.py` — sync/lookup/prior-knowledge, idempotence, no secret/evidence
   storage, missing DB read-only, scope URL/wildcard matching.
-- `cli/tests/test_p13_loop.py` — fresh mode new session per leg + handoff clause, auto reset-every /
+- `cli/tests/test_handoff_loop.py` — fresh mode new session per leg + handoff clause, auto reset-every /
   token threshold reseed, legacy resume prompt unchanged, pool fresh wave reseeds shards, state DB
   prior knowledge in handoff + close sync, CLI parser + `redstrike state` handler.

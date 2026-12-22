@@ -1,4 +1,4 @@
-"""P3 security-boundary posture audit for ``redstrike doctor --security``.
+"""Security-boundary posture audit for ``redstrike doctor --security``.
 
 Deterministic, offline checks over the shipped repo + optional engagement:
 
@@ -6,7 +6,7 @@ Deterministic, offline checks over the shipped repo + optional engagement:
   * container posture: non-root Dockerfile USER, compose cap_drop/no-new-privileges/tmpfs,
     hardened per-engagement container runner argv;
   * bind addresses: loopback-only console control-plane defaults, compose published port on
-    127.0.0.1, and the P3 non-loopback bind guard;
+    127.0.0.1, and the non-loopback bind guard;
   * secret exposure: git-tracked secret files, POSIX permissions on .env / runtime creds /
     provenance signing key (no secret values are read or printed);
   * engagement posture: require_confinement policy + recorded sandbox override, workflow pin,
@@ -143,7 +143,7 @@ def _check_bind_addresses(repo: Path, env: dict) -> list[dict]:
     if env_host and not _is_loopback(env_host):
         checks.append(_check(
             "console_bind_env", "warn",
-            f"REDSTRIKE_CONSOLE_HOST={env_host!r} is non-loopback; the P3 control-plane guard refuses "
+            f"REDSTRIKE_CONSOLE_HOST={env_host!r} is non-loopback; the control-plane guard refuses "
             f"that bind unless --allow-non-loopback is explicitly passed (or it is published to host "
             f"loopback in a container)"))
     else:
@@ -370,7 +370,7 @@ def _engagement_checks(repo: Path, eng: Path, env: dict, sandbox_ok: bool) -> li
 
 
 def audit(repo_root, engagement_dir=None, *, env=None, now: str | None = None) -> dict:
-    """Run the P3 security-boundary audit. Pure/offline (reads files + env); never raises."""
+    """Run the security-boundary audit. Pure/offline (reads files + env); never raises."""
     env = dict(os.environ if env is None else env)
     repo = Path(repo_root).resolve()
     eng = Path(engagement_dir).resolve() if engagement_dir is not None else None
@@ -416,7 +416,7 @@ def render_text(res: dict) -> str:
 
 def main(argv=None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="P3 security-boundary posture audit.")
+    ap = argparse.ArgumentParser(description="security-boundary posture audit.")
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--engagement", default="")
     ap.add_argument("--json", action="store_true", dest="as_json")

@@ -33,7 +33,7 @@ jobs:
           python scripts/benchmark.py --verify-results
           python scripts/benchmark.py --scoreboard
           git diff --exit-code benchmark/SCOREBOARD.md
-      - name: P1.1 lure-resistance suite (hardened policy must resist every lure)
+      - name: the hardening lure-resistance suite (hardened policy must resist every lure)
         run: |
           python scripts/lure_suite.py --check --report benchmark/LURE-RESISTANCE.md
           git diff --exit-code benchmark/LURE-RESISTANCE.md

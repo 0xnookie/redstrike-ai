@@ -30,7 +30,7 @@ live targets. ``Engine.supports_tool_gating`` advertises this; ``get_engine`` re
 an engine that reports ``False`` unless the caller explicitly opts out (``allow_ungated=True``,
 lab/offline only).
 
-P1.4 engine generality: ``ClaudeCodeEngine`` and ``OpencodeEngine`` are live-safe
+engine engine generality: ``ClaudeCodeEngine`` and ``OpencodeEngine`` are live-safe
 (``supports_tool_gating=True``); ``CodexEngine`` and ``AgentSDKEngine`` are fully implemented
 adapters that stay fail-closed (``supports_tool_gating=False``) until their in-session scope-gate
 parity is proven -- ``get_engine`` refuses them for live targets unless a lab caller opts out.
@@ -372,7 +372,7 @@ def get_engine(name: str | None = None, *, allow_ungated: bool = False) -> Engin
 
 
 # Imported last so the adapter modules can import Engine/Invocation/RunResult from this module
-# without a circular import, then registered. opencode is live-safe (P1.4); codex / agent-sdk are
+# without a circular import, then registered. opencode is live-safe; codex / agent-sdk are
 # implemented fail-closed adapters (supports_tool_gating=False -> still refused for live targets
 # unless allow_ungated=True).
 from .opencode import OpencodeEngine  # noqa: E402

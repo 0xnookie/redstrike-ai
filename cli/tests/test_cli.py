@@ -57,7 +57,7 @@ class TestInitAndRunDryRun(unittest.TestCase):
             self.assertTrue((eng / "runtime" / "roe.md").is_file())
             settings = json.loads((eng / "runtime" / "settings.json").read_text(encoding="utf-8"))
             self.assertIn("PreToolUse", settings["hooks"])
-            # the OS-sandbox network boundary is derived from the engagement scope (P0-1)
+            # the OS-sandbox network boundary is derived from the engagement scope
             self.assertIn("sandbox", settings)
             self.assertIs(settings["sandbox"]["enabled"], True)
             allowed_domains = settings["sandbox"]["network"]["allowedDomains"]

@@ -1,6 +1,6 @@
-# Live tooling, evidence capture, and governed MCP (P1.5)
+# Live tooling, evidence capture, and governed MCP
 
-P1.5 closes the live-tooling gap without adding a multi-service stack: a built-in recording proxy,
+This closes the live-tooling gap without adding a multi-service stack: a built-in recording proxy,
 a real Playwright browser-drive executor, persistent scope-gated shell sessions, and governed MCP
 wiring across engines. Everything is stdlib-only except the optional `playwright` package used by
 the real browser driver; local fixture tests run fully offline.
@@ -155,4 +155,4 @@ native proxy/browser/shell tools — no ambient MCP reopen.
   readonly pass, out-of-scope deny, deferred vs executed command, missing-scope refusal/idempotency.
 - `cli/tests/test_mcp_wiring.py` — allowlist shapes, opencode allowlist rendering (and default
   deny-all), bridge allowlist + input scope scan, `mcp status` CLI.
-- `cli/tests/test_p15_cli.py` — parser flags + CLI handlers for proxy/browser/shell/mcp.
+- `cli/tests/test_live_tooling_cli.py` — parser flags + CLI handlers for proxy/browser/shell/mcp.

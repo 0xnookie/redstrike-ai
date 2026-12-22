@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.1 rs_http DNS-pin + redirect-recheck tests (offline; resolver injected)."""
+"""rs_http DNS-pin + redirect-recheck tests (offline; resolver injected)."""
 import pathlib
 import sys
 import unittest

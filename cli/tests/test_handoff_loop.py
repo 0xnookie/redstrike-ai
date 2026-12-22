@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.3 loop integration: fresh-context handoff, auto threshold reseed, state-store prior knowledge."""
+"""Fresh-context loop integration: fresh-context handoff, auto threshold reseed, state-store prior knowledge."""
 import json
 import os
 import pathlib

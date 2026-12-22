@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 workflow pin tests: engagement-start SHA snapshot, changed/missing/added drift, explicit re-pin,
+"""Workflow pin tests: engagement-start SHA snapshot, changed/missing/added drift, explicit re-pin,
 completion-gate escalation (warn -> hard), and launch.prepare_runtime integration. Stdlib only."""
 import importlib.util
 import json

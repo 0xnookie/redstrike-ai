@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P3 MCP pinning tests: server config hashes (no secrets stored), tool-descriptor pinning,
+"""MCP pinning tests: server config hashes (no secrets stored), tool-descriptor pinning,
 drift/re-approval, completion-gate escalation, and launch integration. Stdlib only."""
 import importlib.util
 import json

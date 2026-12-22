@@ -1,6 +1,6 @@
 # Engine adapters — driving Redstrike with an engine other than Claude Code
 
-**Status: wired (P1.4).** `redstrike_cli/engines/__init__.py` defines the seam and `redstrike
+**Status: wired.** `redstrike_cli/engines/__init__.py` defines the seam and `redstrike
 run` / `doctor` resolve an engine via `get_engine()` and drive it through the adapter. A
 `--engine <id>` flag (default `$REDSTRIKE_ENGINE` or `claude-code`) selects it. **`claude-code`
 and `opencode` are live-safe** (both in `engines.available()`): opencode's scope-gate plugin is
@@ -74,7 +74,7 @@ it at a real target.
 | Engine | id | gating | subagents | state |
 |---|---|---|---|---|
 | Claude Code (native `claude`) | `claude-code` | yes: PreToolUse hook | yes: `Agent` tool | **implemented, live-safe** (factored from `launch.py`) |
-| opencode (anomalyco/opencode) | `opencode` | yes: plugin `permission.evaluate` gate (**proven fail-closed**) | yes: native `subagent` tool | **implemented, live-safe (P1.4)** -- launcher-enforced turn/budget/wall caps |
+| opencode (anomalyco/opencode) | `opencode` | yes: plugin `permission.evaluate` gate (**proven fail-closed**) | yes: native `subagent` tool | **implemented, live-safe** -- launcher-enforced turn/budget/wall caps |
 | OpenAI Codex CLI | `codex` | no proven hook parity yet | no | **implemented, fail-closed** adapter (lab/offline only) |
 | Claude Agent SDK / own loop | `agent-sdk` | in-process `ScopeInterceptor` (fail-closed, tested); SDK loop pending | no | **implemented, fail-closed** adapter (lab/offline only) |
 
@@ -108,7 +108,7 @@ What the adapter does (all exercised end-to-end on v2.5.1):
   allowed, and a thrown / missing-scope / bridge-error evaluation **fails CLOSED** (opencode denies across
   read/shell/grep/glob, even under `--auto`). The plugin spawns the bridge **through the shell** so a
   Windows Store-Python App Execution Alias resolves as it would in a terminal.
-- **MCP is isolated -- deny-all by default, governed allowlist on opt-in (P1.5).** (1) `prepare()`
+- **MCP is isolated -- deny-all by default, governed allowlist on opt-in.** (1) `prepare()`
   points `OPENCODE_CONFIG_DIR` at an empty, engagement-local `.opencode-config/` so opencode loads
   **no** ambient `~/.config/opencode` (where global MCP servers live; verified on v2.5.1). Provider
   auth lives in the separate *data* dir, so models still work. (2) With no allowlist the rendered
@@ -118,14 +118,14 @@ What the adapter does (all exercised end-to-end on v2.5.1):
   `mcp.servers`, omits the static deny-all, and the bridge allowlists MCP actions to those declared
   server names while still running the shared `scope_gate.evaluate` over the call's resources/inputs
   (out-of-scope hosts denied). An undeclared/ambient server remains denied.
-- **Live-safe (P1.4).** `supports_tool_gating = True` and opencode is in `engines.available()`.
+- **Live-safe.** `supports_tool_gating = True` and opencode is in `engines.available()`.
   The gate is proven fail-closed; MCP is deny-all by default / allowlisted + scope-gated on opt-in; `OpencodeEngine.run` streams
   `opencode run --format json`, counts tool calls/steps, sums cost events (/ result totals), enforces
   `--max-turns`, `--max-budget-usd` and `REDSTRIKE_OPENCODE_WALL_SECONDS`, and kills the process group
   on a cap. A cap stop returns `rc=0` with `error_max_turns` / `error_max_budget` / `error_timeout` so
   the loop treats it as a bounded leg, not a crash. Local Ollama/vLLM provider config is injected into
   `opencode.jsonc` when selected (loopback-only; non-loopback raises ValueError at prepare).
-- **Console model choice (P1.4).** The Connections view's **opencode** card connects authless to the
+- **Console model choice.** The Connections view's **opencode** card connects authless to the
   engine and shows a model dropdown fed by `GET /api/auth/opencode/models`; selecting a model sets
   `OPENCODE_MODEL`, which launched CLI children inherit (`REDSTRIKE_ENGINE=opencode` +
   `OPENCODE_MODEL`). Ollama/vLLM cards work the same way as loopback local providers. See
@@ -137,7 +137,7 @@ What the adapter does (all exercised end-to-end on v2.5.1):
   exact id from opencode's own `/models` catalog rather than hardcoding one. Per-agent pinning is how you
   **avoid the single-model cross-review collapse** below (pin the reviewer/adversary to a 2nd model).
 
-**`codex`** -- **implemented fail-closed** in `engines/codex.py` (P1.4). `prepare()` writes
+**`codex`** -- **implemented fail-closed** in `engines/codex.py`. `prepare()` writes
 `AGENTS.md` (RoE + lab-gated policy), an engagement-local isolated `.codex-home/config.toml`, and
 `runtime/codex-policy.json` (`fail_closed: true`, `live_eligible: false`); `build_invocation()`
 emits `codex exec --json ... --model <m> <prompt>`; `run()` refuses a missing scope record (rc 2)
@@ -145,7 +145,7 @@ and uses the isolated `CODEX_HOME`. **`supports_tool_gating` stays `False`** unt
 approval/sandbox policy proves out-of-scope + governance-write denial with fail-closed parity, so
 `get_engine` refuses it for live targets. Subagents remain future work.
 
-**`agent-sdk`** -- **implemented fail-closed** in `engines/agent_sdk.py` (P1.4). The
+**`agent-sdk`** -- **implemented fail-closed** in `engines/agent_sdk.py`. The
 in-process tool-call interceptor is real: `ScopeInterceptor` / `gate_tool_call` reuse
 `hooks/scope_gate.evaluate` verbatim and fail closed on missing/unreadable scope, unrecognised
 tools, invalid decisions, and internal errors. `prepare()` renders `.agent-sdk/config.json` +
@@ -261,7 +261,7 @@ in argv, logs, findings, or the report.
    `eng.run`. No module calls `launch.*` / `preflight.*` for the run path directly any more.
 3. `doctor` prints the selected engine (+ whether it's live-safe), lists `engines.available()`,
    and renders `eng.preflight(repo)` (guarded: a not-yet-implemented engine is reported, not fatal).
-4. Tests (`cli/tests/test_engines.py` + `cli/tests/test_p14_engines.py`): registry defaults +
+4. Tests (`cli/tests/test_engines.py` + `cli/tests/test_engine_generality.py`): registry defaults +
    fail-closed refusal, implemented Codex/Agent SDK adapters, bounded live-safe opencode runner;
    a fake engine asserts `run` dispatches through the adapter; the `claude-code` dry-run is asserted
    unchanged (runtime artifacts + key flags). Existing CLI/autonomous tests stay green.

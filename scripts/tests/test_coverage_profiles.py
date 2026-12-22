@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.2 adaptive coverage profiles (full default vs ctf single-objective mode)."""
+"""Adaptive coverage profiles (full default vs ctf single-objective mode)."""
 import json
 import pathlib
 import subprocess

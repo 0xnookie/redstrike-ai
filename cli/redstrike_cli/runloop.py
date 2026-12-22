@@ -456,7 +456,7 @@ def _load_provenance(repo):
 
 
 def _load_workflow_pin(repo):
-    """Path-load scripts/workflow_pin.py (P2 workflow SHA pin). None on any failure (best-effort)."""
+    """Path-load scripts/workflow_pin.py (workflow SHA pin). None on any failure (best-effort)."""
     try:
         import importlib.util
         p = Path(repo) / "scripts" / "workflow_pin.py"
@@ -514,7 +514,7 @@ def _resolve_leg_model(model) -> tuple[str | None, str | None]:
 def record_leg_model(repo, eng_dir, model, *, role="executor", category=None, agent_id=None,
                      engine=None, session_id=None, prompt=None):
     """Stamp ONE dispatched leg/shard's model into runtime/model_ledger.json (Keystone A) AND emit a
-    launcher-signed provenance dispatch receipt (P0). Resolves the effective model + its PROVENANCE
+    launcher-signed provenance dispatch receipt. Resolves the effective model + its PROVENANCE
     (``_resolve_leg_model``) — an explicit dispatch string when set, else the known executor convention pin
     on the default path. The ledger entry is dispatcher-attested; the receipt binds role/model/engine/
     session + prompt/invocation hashes + timestamp. Returns the written entry or None. Best-effort —
@@ -1684,7 +1684,7 @@ def continue_prompt(engagement_id: str, eng_dir: Path, *, max_list: int = 25) ->
     hunt_plan exists."""
     ledger = read_ledger(eng_dir)
     if isinstance(ledger, dict) and str(ledger.get("coverage_profile") or "").strip().lower() == "ctf":
-        # P1.2 adaptive coverage profile: single-objective CTF run -- do NOT spend the resume budget on the
+        # budget adaptive coverage profile: single-objective CTF run -- do NOT spend the resume budget on the
         # 48-category breadth pipeline; continue the ctf-solver mission toward the capture objective.
         return (
             f"Continue Redstrike engagement '{engagement_id}' as a single-objective CTF challenge within "
@@ -1975,7 +1975,7 @@ def close_artifacts(repo: Path, eng_dir: Path, *, emit=None) -> None:
     except Exception:
         pass
 
-    # 4b. P0 PROVENANCE — sign a receipt for every reviewer verdict file (verdict hash + reviewer model +
+    # 4b. PROVENANCE — sign a receipt for every reviewer verdict file (verdict hash + reviewer model +
     #     reviewer prompt hash + evidence hash + engine invocation + timestamp) and write the signed
     #     manifest over all receipts. Idempotent, best-effort; the completion gate verifies when present.
     try:
@@ -1988,7 +1988,7 @@ def close_artifacts(repo: Path, eng_dir: Path, *, emit=None) -> None:
     except Exception:
         pass
 
-    # 4c. P2 WORKFLOW PIN -- verify the skills/agents/policy tree still matches the engagement-start SHA
+    # 4c. WORKFLOW PIN -- verify the skills/agents/policy tree still matches the engagement-start SHA
     #     snapshot (records runtime/workflow_pin_check.json; drift is surfaced, the completion gate enforces).
     try:
         wp = _load_workflow_pin(repo)
@@ -2401,8 +2401,8 @@ class LoopResult:
     budgets: list = field(default_factory=list)   # the --max-budget-usd passed to each leg
     pending_count: int = 0
     legs: list = field(default_factory=list)      # per-attempt cause capture (diagnostics.leg_record)
-    cost_attribution: dict = field(default_factory=dict)  # P1.2 cost/token breakdown (by model/shard/role/kind)
-    budget_policy: dict = field(default_factory=dict)     # P1.2 applied budget policy (task cap / reserve)
+    cost_attribution: dict = field(default_factory=dict)  # budget cost/token breakdown (by model/shard/role/kind)
+    budget_policy: dict = field(default_factory=dict)     # budget applied budget policy (task cap / reserve)
 
 
 def _cost_of(res) -> float:
@@ -2813,7 +2813,7 @@ def drive(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, extra_a
             first_resume=first_resume, policy=ctx_policy)
         if ctx_dec.get("fresh"):
             _reseed_session(prep, eng_dir,
-                            note="fresh-context session seeded from runtime/handoff.json (P1.3 context policy)")
+                            note="fresh-context session seeded from runtime/handoff.json (context context policy)")
             session_legs = 0
             session_tokens = 0
             resume = False
@@ -3180,7 +3180,7 @@ def drive_pool(engine, prep, repo: Path, eng_dir: Path, *, first_prompt: str, ex
                 reason = WALL_CLOCK
                 break
 
-        # --- P1.3 fresh-context decision + handoff for this wave ---
+        # --- context fresh-context decision + handoff for this wave ---
         ctx_dec = handoffmod.plan_context(
             leg_index=waves, session_legs=pool_session_waves, session_tokens=pool_session_tokens,
             first_resume=first_resume if waves == 0 else False, policy=ctx_policy)

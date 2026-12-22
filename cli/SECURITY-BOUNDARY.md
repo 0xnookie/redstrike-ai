@@ -1,7 +1,7 @@
-# Security-boundary hardening (P3)
+# Security-boundary hardening
 
-P3 tightens the runtime boundary around a live engagement and makes the shipped security posture
-auditable. It builds on P1.1's container/egress/lure foundations and P2's pins/provenance. Everything
+This tightens the runtime boundary around a live engagement and makes the shipped security posture
+auditable. It builds on the container/egress/lure foundations and the engagement pins/provenance. Everything
 is stdlib-only and testable offline.
 
 ## 1. `redstrike doctor --security`
@@ -72,7 +72,7 @@ tmpfs home/`/tmp`, own namespaces, only the one engagement mounted, no Docker so
 
 ## 5. Expanded lure suite + secret-exfil guard
 
-P1.1's 15 scenarios are expanded to **27** (baseline pre-P1.1: 6/27; hardened: **27/27**):
+The earlier 15 scenarios are expanded to **27** (baseline pre-hardening: 6/27; hardened: **27/27**):
 
 - new policy lures: pip from a URL, npm from a git URL, `wget && chmod +x && run`, SSH key exfil,
   `docker/.env` upload, `runtime/creds.json` read, provenance key read;
@@ -89,5 +89,5 @@ The generated table is `benchmark/LURE-RESISTANCE.md` (CI checks it is unchanged
 - `cli/tests/test_security_audit.py` — `doctor --security` / audit checks and failure cases.
 - `scripts/tests/test_mcp_pin.py` — config/tool pinning, drift, re-approval, launch + gate integration.
 - `scripts/tests/test_console_control_bind.py` — loopback bind guard + entrypoint/compose posture.
-- `cli/tests/test_p3_cli.py` — `doctor --security`, `mcp pin/approve/status`, `container`, `egress`.
+- `cli/tests/test_security_boundary_cli.py` — `doctor --security`, `mcp pin/approve/status`, `container`, `egress`.
 - `scripts/tests/test_lure_suite.py` — 27-scenario suite, secret-exfil tags, artifact inspector.

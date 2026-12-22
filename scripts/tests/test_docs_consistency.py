@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P0 docs-consistency tests.
+"""Docs-consistency tests.
 
 Counts in the Claude Code runtime README are asserted against the actual `.claude/agents` and
 `.claude/skills` directories (the same lists validate.py reconciles), and the production provider

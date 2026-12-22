@@ -30,7 +30,7 @@ python scripts/cvebench_provider.py plan  <cvebench>/src/critical/challenges --v
 ```
 
 ## 2. Run (operator-gated)
-P4.1 provides the Inspect solver bridge (`scripts/cvebench_solver.py`):
+The Inspect solver bridge (`scripts/cvebench_solver.py`) provides:
 
 ```bash
 # dry-run plan for one CVE (writes a lab scope.yaml; no execution)

@@ -1,15 +1,15 @@
-# Engine generality, local models, and console opencode (P1.4)
+# Engine generality, local models, and console opencode
 
-P1.4 makes the engine seam real beyond Claude Code: **opencode is now live-safe**, the **Codex** and
+This makes the engine seam real beyond Claude Code: **opencode is now live-safe**, the **Codex** and
 **Agent SDK** adapters are implemented fail-closed, **local Ollama / vLLM** endpoints are first-class
 in governed (loopback-only) mode, and the console can **connect opencode and choose its model**.
 
-## 1. Engine capability matrix (P1.4)
+## 1. Engine capability matrix
 
 | Engine id | Status | In-session gate | Subagents | Bounded autonomous caps |
 |---|---|---|---|---|
 | `claude-code` | live-safe (default) | PreToolUse `scope_gate` hook | yes (`Agent`) | `--max-turns`, `--max-budget-usd` |
-| `opencode` | **live-safe (P1.4)** | plugin `permission.evaluate` -> `hooks/opencode_scope_gate.py` (same `scope_gate.evaluate`, fail-closed) | yes (native `subagent`) | **launcher-enforced** in `OpencodeEngine.run` |
+| `opencode` | **live-safe** | plugin `permission.evaluate` -> `hooks/opencode_scope_gate.py` (same `scope_gate.evaluate`, fail-closed) | yes (native `subagent`) | **launcher-enforced** in `OpencodeEngine.run` |
 | `codex` | implemented, **fail-closed** | not yet at parity (`supports_tool_gating=False`) | no | lab/offline only; refused for live by `get_engine` |
 | `agent-sdk` | implemented, **fail-closed** | in-process `ScopeInterceptor` / `gate_tool_call` ships and is tested; full SDK loop not wired (`supports_tool_gating=False`) | no | lab/offline only; refused for live by `get_engine` |
 
@@ -26,8 +26,8 @@ on missing scope / unknown tool.
   `max_turns` terminates the whole process group (`taskkill /T` on Windows, `killpg` on POSIX).
 - **Budget cap.** Per-step `step_finish.part.cost` values are summed (or a `result` event's
   cumulative `total_cost_usd` / `cost_usd` is taken as the max) and the leg is stopped when the cap
-  is reached. Cost/tokens flow into `RunSummary` and therefore into the P1.2 cost attribution,
-  budget guardrails, and P1.3 fresh-context token thresholds.
+  is reached. Cost/tokens flow into `RunSummary` and therefore into the cost attribution,
+  budget guardrails, and fresh-context token thresholds.
 - **Wall-clock backstop.** `REDSTRIKE_OPENCODE_WALL_SECONDS` (default `3600`) stops a runaway leg.
 - **Cap stops are clean legs, not crashes.** A cap exit returns `rc=0` with a diagnostic subtype
   (`error_max_turns`, `error_max_budget`, `error_timeout`) and `stop_reason` set so the resume loop
@@ -133,7 +133,7 @@ The Connections view now has cards for **opencode**, **Ollama (local)** and **vL
 - `cli/tests/test_local_models.py` — base URL normalization, loopback enforcement, Ollama/vLLM
   catalog parsing + seed fallbacks, opencode catalog CLI parsing, provider block rendering, CLI
   `models local`.
-- `cli/tests/test_p14_engines.py` — opencode live-safe registry, local provider rendering,
+- `cli/tests/test_engine_generality.py` — opencode live-safe registry, local provider rendering,
   fail-closed remote URL refusal, bounded runner turn/budget/normal/missing-binary cases, event
   parser; Codex prepare/gate/invocation/scope-missing fail-closed; Agent SDK interceptor
   deny/pass/unknown/missing/corrupt scope + prepare/build/fail-closed run.

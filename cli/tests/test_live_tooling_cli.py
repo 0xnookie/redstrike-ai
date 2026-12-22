@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.5 CLI surface tests: proxy serve/backfill, browser status/drive, shell, mcp status."""
+"""Live-tooling CLI surface tests: proxy serve/backfill, browser status/drive, shell, mcp status."""
 import io
 import json
 import pathlib

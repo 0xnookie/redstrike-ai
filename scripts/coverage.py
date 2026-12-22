@@ -674,7 +674,7 @@ def resolve_enablements(raw, signals) -> set:
     return out
 
 
-# --- COVERAGE PROFILES (P1.2 cost control: adaptive breadth by engagement intent) -------------------- #
+# --- COVERAGE PROFILES (budget cost control: adaptive breadth by engagement intent) -------------------- #
 # `full` (default) is byte-identical to the historical routing. An explicit operator/mission profile can
 # narrow the breadth gate for a single-objective run such as a CTF challenge: the ledger still accounts
 # for EVERY category (nothing omitted), pending classes become `skipped` with an explicit reason, and
