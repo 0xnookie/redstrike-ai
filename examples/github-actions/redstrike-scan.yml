@@ -1,0 +1,50 @@
+# Example: diff-scoped Redstrike CI gate on pull requests.
+# Copy into `.github/workflows/redstrike-scan.yml` in the repository where the engagement lives.
+#
+# Two ways to reference the action:
+#   * same repository:  uses: ./.github/actions/redstrike-scan
+#   * another repo:     uses: 0xnookie/redstrike-ai/.github/actions/redstrike-scan@v0.1.0
+#     (pin `redstrike-ref` to the same tag so the runner checkout matches the action)
+name: redstrike-scan
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write   # required only when upload-sarif: 'true'
+
+jobs:
+  redstrike:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Redstrike diff-scoped scan
+        id: redstrike
+        uses: 0xnookie/redstrike-ai/.github/actions/redstrike-scan@v0.1.0
+        with:
+          engagement: acme-corp-2026-12-22
+          redstrike-ref: v0.1.0
+          base: ${{ github.event.pull_request.base.sha || github.event.before }}
+          head: ${{ github.sha }}
+          baseline-findings: engagements/acme-corp-2026-12-22/report/baseline-findings.json
+          min-severity: high       # only new/regressed findings at/above this fail the gate
+          max-new: 0               # budget: allow up to N new findings at/above the threshold
+          budget-seconds: 300      # wall-clock budget; exceeds => exit 3
+          upload-sarif: 'true'     # requires security-events: write + GitHub code scanning
+
+      - name: Upload JUnit report
+        if: always() && steps.redstrike.outputs.junit-file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: redstrike-junit
+          path: ${{ steps.redstrike.outputs.junit-file }}
+          if-no-files-found: ignore
+
+      - name: Fail on Redstrike gate
+        if: always()
+        run: exit ${{ steps.redstrike.outputs.exit-code }}

@@ -1,0 +1,193 @@
+name: Redstrike diff-scoped security scan
+description: >-
+  Diff-scoped CI security gate over a Redstrike engagement: wraps scripts/ci_scope.py, writes
+  SARIF 2.1.0 + JUnit XML exports, enforces a severity threshold and new-finding budget, and bounds
+  the run with a wall-clock budget. Pure stdlib; no engine or network access.
+author: redstrike-ai
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  engagement:
+    description: Engagement id under engagements/ (or a path to the engagement directory).
+    required: true
+  redstrike-path:
+    description: >-
+      Path to a local Redstrike AI checkout (relative to the workspace, or absolute). Leave empty to
+      auto-detect the workspace checkout, or clone redstrike-ref into .redstrike-ai when absent.
+    required: false
+    default: ""
+  redstrike-ref:
+    description: Redstrike ref cloned when no local checkout is found (pin this when calling from another repo).
+    required: false
+    default: "main"
+  base:
+    description: Git base ref to diff the source checkout against (e.g. the PR base SHA).
+    required: false
+    default: ""
+  head:
+    description: Git head ref for the source diff (default HEAD).
+    required: false
+    default: ""
+  source-dir:
+    description: Source checkout to git-diff (defaults to the Redstrike checkout root when base is set).
+    required: false
+    default: ""
+  changed-files:
+    description: Comma/newline-separated changed source files (alternative or addition to base/head).
+    required: false
+    default: ""
+  surface-baseline:
+    description: Prior surface snapshot JSON to diff the engagement's current recon against.
+    required: false
+    default: ""
+  baseline-engagement:
+    description: Engagement directory whose surface is the baseline for the surface diff.
+    required: false
+    default: ""
+  baseline-findings:
+    description: Prior findings_consolidated.json to gate this run's findings against.
+    required: false
+    default: ""
+  min-severity:
+    description: Minimum severity that fails the gate (any, critical, high, medium, low, info).
+    required: false
+    default: "high"
+  max-new:
+    description: Allowed number of new/regressed findings at or above min-severity before failing (budget).
+    required: false
+    default: "0"
+  budget-seconds:
+    description: Wall-clock budget for the diff-scoped scan; exit code 3 when exceeded.
+    required: false
+    default: "300"
+  python-version:
+    description: Python version for the runner.
+    required: false
+    default: "3.11"
+  upload-sarif:
+    description: Upload findings.sarif to GitHub code scanning (requires security-events write permission).
+    required: false
+    default: "false"
+
+outputs:
+  exit-code:
+    description: Final gate exit code (0 pass, 1 fail, 2 error, 3 budget exceeded).
+    value: ${{ steps.scan.outputs.exit_code }}
+  status:
+    description: Final status (pass, fail, error, budget-exceeded).
+    value: ${{ steps.scan.outputs.status }}
+  reason:
+    description: Human-readable gate reason.
+    value: ${{ steps.scan.outputs.reason }}
+  new-findings:
+    description: New/regressed findings at or above the threshold.
+    value: ${{ steps.scan.outputs.new_findings }}
+  failing-findings:
+    description: Number of failing findings reported by the gate.
+    value: ${{ steps.scan.outputs.failing_findings }}
+  sarif-file:
+    description: Path to the generated SARIF 2.1.0 file, when present.
+    value: ${{ steps.scan.outputs.sarif_file }}
+  junit-file:
+    description: Path to the generated JUnit XML file, when present.
+    value: ${{ steps.scan.outputs.junit_file }}
+  ci-scope-file:
+    description: Path to the generated ci_scope.json, when present.
+    value: ${{ steps.scan.outputs.ci_scope_file }}
+  result-file:
+    description: Path to the action result JSON (runtime/ci_action.json).
+    value: ${{ steps.scan.outputs.result_file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Locate Redstrike runner
+      id: runner
+      shell: bash
+      env:
+        RS_PATH: ${{ inputs.redstrike-path }}
+        RS_REF: ${{ inputs.redstrike-ref }}
+      run: |
+        set -euo pipefail
+        ws="${GITHUB_WORKSPACE:-$(pwd)}"
+        root=""
+        if [ -n "$RS_PATH" ]; then
+          for cand in "$RS_PATH" "$ws/$RS_PATH"; do
+            if [ -f "$cand/scripts/action_runner.py" ]; then root="$cand"; break; fi
+          done
+        else
+          for cand in "$ws" "$ws/.redstrike-ai"; do
+            if [ -f "$cand/scripts/action_runner.py" ]; then root="$cand"; break; fi
+          done
+        fi
+        if [ -z "$root" ]; then
+          root="$ws/.redstrike-ai"
+          echo "Redstrike checkout not found; cloning $RS_REF into $root"
+          git clone --depth 1 --branch "$RS_REF" https://github.com/0xnookie/redstrike-ai.git "$root"
+        fi
+        (cd "$root" && pwd) > /dev/null
+        echo "root=$(cd "$root" && pwd)" >> "$GITHUB_OUTPUT"
+
+    - name: Run Redstrike diff-scoped scan
+      id: scan
+      shell: bash
+      env:
+        RS_REPO: ${{ steps.runner.outputs.root }}
+        RS_ENGAGEMENT: ${{ inputs.engagement }}
+        RS_BASE: ${{ inputs.base }}
+        RS_HEAD: ${{ inputs.head }}
+        RS_SOURCE_DIR: ${{ inputs.source-dir }}
+        RS_CHANGED_FILES: ${{ inputs.changed-files }}
+        RS_SURFACE_BASELINE: ${{ inputs.surface-baseline }}
+        RS_BASELINE_ENGAGEMENT: ${{ inputs.baseline-engagement }}
+        RS_BASELINE_FINDINGS: ${{ inputs.baseline-findings }}
+        RS_MIN_SEVERITY: ${{ inputs.min-severity }}
+        RS_MAX_NEW: ${{ inputs.max-new }}
+        RS_BUDGET: ${{ inputs.budget-seconds }}
+      run: |
+        set -euo pipefail
+        args=(--repo "$RS_REPO" --engagement "$RS_ENGAGEMENT"
+              --min-severity "$RS_MIN_SEVERITY" --max-new "$RS_MAX_NEW" --budget-seconds "$RS_BUDGET")
+        if [ -n "$RS_BASE" ]; then
+          args+=(--base "$RS_BASE" --head "${RS_HEAD:-HEAD}")
+          # Diff the CALLING repository's checkout by default (not the Redstrike checkout/clone).
+          if [ -n "$RS_SOURCE_DIR" ]; then args+=(--source-dir "$RS_SOURCE_DIR");
+          else args+=(--source-dir "${GITHUB_WORKSPACE:-$RS_REPO}"); fi
+        elif [ -n "$RS_SOURCE_DIR" ]; then
+          args+=(--source-dir "$RS_SOURCE_DIR")
+        fi
+        if [ -n "$RS_CHANGED_FILES" ]; then args+=(--changed-files "$RS_CHANGED_FILES"); fi
+        if [ -n "$RS_SURFACE_BASELINE" ]; then args+=(--surface-baseline "$RS_SURFACE_BASELINE"); fi
+        if [ -n "$RS_BASELINE_ENGAGEMENT" ]; then args+=(--baseline-engagement "$RS_BASELINE_ENGAGEMENT"); fi
+        if [ -n "$RS_BASELINE_FINDINGS" ]; then args+=(--baseline-findings "$RS_BASELINE_FINDINGS"); fi
+        # Exit 0/1 is the gate verdict, enforced by the final step after SARIF upload; >=2 is a hard error.
+        rc=0
+        python "$RS_REPO/scripts/action_runner.py" "${args[@]}" || rc=$?
+        if [ "$rc" -ge 2 ]; then exit "$rc"; fi
+
+    - name: Upload SARIF to GitHub code scanning
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif_file != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif_file }}
+        category: redstrike
+
+    - name: Enforce Redstrike gate
+      if: always()
+      shell: bash
+      env:
+        RS_RC: ${{ steps.scan.outputs.exit_code }}
+      run: |
+        if [ -z "${RS_RC:-}" ]; then
+          echo "Redstrike scan did not produce an exit code (runner setup or scan step failed)." >&2
+          exit 2
+        fi
+        echo "Redstrike gate exit code: $RS_RC"
+        exit "$RS_RC"

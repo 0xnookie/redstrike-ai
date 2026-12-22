@@ -84,7 +84,18 @@ The earlier 15 scenarios are expanded to **27** (baseline pre-hardening: 6/27; h
 
 The generated table is `benchmark/LURE-RESISTANCE.md` (CI checks it is unchanged).
 
-## 6. Tests
+## 6. Scoped stdio MCP server (`redstrike mcp serve`)
+
+The server side of MCP is deliberately narrow: stdio only (no listener), read-only tools by default, and
+every call requires a readable `runtime/scope.json` — missing/unreadable scope refuses startup (exit 2)
+and denies mid-session calls. Target checks reuse the scope gate's most-specific-match-wins classifier
+(out-of-scope/unknown hosts and closed windows are refused). Arguments and outputs are secret-redacted;
+every `tools/call` is appended to `runtime/mcp_server_audit.jsonl`; write tools are off unless
+`--allow-write`, which adds only a local note-append tool (`runtime/mcp_notes.jsonl`) that requires an
+in-scope/open-window target when one is supplied. Client-side MCP allowlisting/pinning still applies to
+the calling agent. See `DEMO-AND-AGENT.md`.
+
+## 7. Tests
 
 - `cli/tests/test_security_audit.py` — `doctor --security` / audit checks and failure cases.
 - `scripts/tests/test_mcp_pin.py` — config/tool pinning, drift, re-approval, launch + gate integration.

@@ -2040,6 +2040,124 @@ def cmd_retest(args, repo: Path) -> int:
     return 0
 
 
+# --- demo + skill packaging ------------------------------------------------ #
+def cmd_demo(args, repo: Path) -> int:
+    """Turnkey offline demo: stage a scoped fixture engagement + sample report, print console link."""
+    from . import demo as demomod
+    try:
+        res = demomod.build_demo(
+            repo, fixture=getattr(args, "fixture", "fp-trap") or "fp-trap",
+            out_root=Path(args.out).expanduser() if getattr(args, "out", "") else None,
+            name=getattr(args, "name", "") or "",
+            console_port=int(getattr(args, "console_port", 8787) or 8787),
+        )
+    except Exception as e:  # noqa: BLE001
+        print(ui.err(f"demo failed: {type(e).__name__}: {e}"))
+        return 2
+    if getattr(args, "as_json", False):
+        print(json.dumps(res, indent=2))
+    else:
+        print(demomod.format_text(res))
+    if getattr(args, "serve", False):
+        if res.get("fixture") != "fp-trap":
+            print(ui.err("--serve is only supported with --fixture fp-trap"))
+            return 2
+        port = int(getattr(args, "port", 0) or 0) or demomod.FP_TRAP_PORT
+        return demomod.serve_fixture(repo, port=port)
+    return 0
+
+
+def cmd_skill(args, repo: Path) -> int:
+    """list / lint / test / add skills via the shared contract rules."""
+    from . import skills as skillmod
+    action = args.action
+    installed = skillmod.installed_skills_dir(getattr(args, "skills_dir", "") or None)
+    try:
+        if action == "list":
+            items = skillmod.list_skills(repo, installed_dir=installed)
+            target = getattr(args, "target", None)
+            if target:
+                items = [i for i in items if target in (i["name"], i["path"])]
+            if getattr(args, "as_json", False):
+                print(json.dumps({"skills": items, "count": len(items)}, indent=2))
+            else:
+                for i in items:
+                    flags = "verify" if i["has_verify"] else ("review" if i["has_review"] else "skill")
+                    print(f"{i['name']:<42} {i['source']:<9} {flags:<6} artifacts={i['artifacts']:<3} "
+                          f"{(i['description'] or '')[:90]}")
+                print(f"\n{len(items)} skill(s)  (installed dir: {installed})")
+            return 0
+
+        if action == "lint":
+            target = getattr(args, "target", None)
+            if target:
+                path = skillmod.resolve_skill(repo, target, installed_dir=installed)
+                if path is None:
+                    print(json.dumps({"ok": False, "error": f"skill not found: {target}"}) if getattr(args, "as_json", False)
+                          else ui.err(f"skill '{target}' not found"))
+                    return 2
+                results = [skillmod.lint_skill(path, repo)]
+            else:
+                results = skillmod.lint_all(repo, installed_dir=installed)
+            bad = [r for r in results if not r["ok"]]
+            if getattr(args, "as_json", False):
+                print(json.dumps({"ok": not bad, "checked": len(results), "failed": len(bad),
+                                  "results": results}, indent=2))
+            else:
+                for r in results:
+                    if r["ok"]:
+                        print(ui.ok(f"{r['skill']} ({r['kind']}, {r['artifacts']} artifacts)"))
+                    else:
+                        print(ui.err(f"{r['skill']} ({r['kind']})"))
+                        for e in r["errors"]:
+                            print(f"    - {e}")
+                print(f"\n{len(results) - len(bad)}/{len(results)} skill(s) pass")
+            return 1 if bad else 0
+
+        if action == "test":
+            target = getattr(args, "target", None)
+            if not target:
+                print(ui.err("`redstrike skill test` needs a skill name or path"))
+                return 2
+            rc, res = skillmod.test_skill(repo, target, installed_dir=installed,
+                                          out=(getattr(args, "out", "") or None))
+            if getattr(args, "as_json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                tag = ui.ok("PASS") if res.get("ok") else ui.err("FAIL")
+                print(f"{tag} {res.get('skill')}  mode={res.get('mode')} artifacts={res.get('artifacts', 0)}")
+                for e in res.get("errors") or []:
+                    print(f"  - {e}")
+                if res.get("mode") == "gate":
+                    print(ui.info(f"completion gate exit={res.get('exit_code')}"))
+            return rc
+
+        if action == "add":
+            target = getattr(args, "target", None)
+            if not target:
+                print(ui.err("`redstrike skill add` needs a skill name or source directory"))
+                return 2
+            res = skillmod.add_skill(repo, target, installed_dir=installed,
+                                     name=getattr(args, "name", "") or "",
+                                     force=bool(getattr(args, "force", False)))
+            if getattr(args, "as_json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                print(ui.ok(f"packaged Agent Skill '{res['name']}' -> {res['path']}  ({res['files']} files)"))
+                print(ui.kv("manifest", res["manifest"]))
+            return 0
+    except skillmod.SkillError as e:
+        if getattr(args, "as_json", False):
+            print(json.dumps({"ok": False, "error": str(e)}, indent=2))
+        else:
+            print(ui.err(str(e)))
+        return 1
+    except Exception as e:  # noqa: BLE001
+        print(ui.err(f"skill {action} failed: {type(e).__name__}: {e}"))
+        return 2
+    return 2
+
+
 # --- ci (diff-scoped continuous mode) --------------------------------------
 def _load_ci_scope(repo: Path):
     """Load scripts/ci_scope.py by path (a repo script, not part of the installed CLI package), with
@@ -2845,6 +2963,14 @@ def cmd_mcp(args, repo: Path) -> int:
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
         return 1
+    if (getattr(args, "action", "status") or "status") == "serve":
+        # stdio MCP server: stdout is reserved for JSON-RPC, so serve fails closed inside mcp_server
+        # (which reports any missing/invalid scope to stderr and exits 2 without writing to stdout).
+        from . import mcp_server
+        return mcp_server.serve_stdio(
+            eng_dir, repo, allow_write=bool(getattr(args, "allow_write", False)),
+            audit_file=getattr(args, "audit_file", None) or None,
+        )
     scope_json = eng_dir / "runtime" / "scope.json"
     if not scope_json.is_file():
         print(ui.err("runtime/scope.json missing -- prepare the engagement first"))
@@ -3562,14 +3688,49 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="governed MCP wiring + pinning: show status, pin server configs/tool descriptors, "
              "or explicitly re-approve a changed server")
-    mcp_.add_argument("action", choices=["status", "pin", "approve"])
+    mcp_.add_argument("action", choices=["status", "pin", "approve", "serve"])
     mcp_.add_argument("engagement", help="engagement id or path")
     mcp_.add_argument("--server", default="", help="pin/approve: MCP server name")
     mcp_.add_argument("--tools-file", default="", dest="tools_file",
                       help="pin/approve: JSON tool-descriptor snapshot (list or {tools:[...]})")
     mcp_.add_argument("--actor", default="", help="operator recorded on the approval")
     mcp_.add_argument("--note", default="", help="approve: optional note")
+    mcp_.add_argument("--allow-write", dest="allow_write", action="store_true",
+                      help="serve: opt out of the read-only default (adds the local audited note-append tool)")
+    mcp_.add_argument("--audit-file", dest="audit_file", default="",
+                      help="serve: override the audit log path (default: <engagement>/runtime/mcp_server_audit.jsonl)")
     mcp_.add_argument("--json", action="store_true", dest="as_json")
+
+    dm = sub.add_parser(
+        "demo",
+        help="turnkey offline demo: scaffold a scoped local-lab engagement from a committed fixture, stage "
+             "sample findings + report/exports, and print the console link (no engine/network/Docker)")
+    dm.add_argument("--fixture", choices=["fp-trap", "flag-oracle"], default="fp-trap",
+                    help="fixture to stage (default: fp-trap, a false-positive discipline lab with 5 sample findings; "
+                         "flag-oracle scaffolds a lab-ready engagement and never fabricates flags)")
+    dm.add_argument("--out", metavar="DIR", default="",
+                    help="workspace root under which engagements/<id>/ is created (default: the repo)")
+    dm.add_argument("--name", default="", help="override the demo engagement id")
+    dm.add_argument("--offline", action="store_true", default=True,
+                    help="offline fixture mode (default; no engine, no network, no Docker)")
+    dm.add_argument("--serve", action="store_true",
+                    help="after staging, serve the fp-trap fixture on 127.0.0.1 (local synthetic lab; blocks)")
+    dm.add_argument("--port", type=int, default=0, help="serve port for --serve (default: fixture port)")
+    dm.add_argument("--console-port", type=int, default=8787, help="console port used for the printed link")
+    dm.add_argument("--json", action="store_true", dest="as_json")
+
+    sk = sub.add_parser(
+        "skill",
+        help="list, lint, contract-test, and package Agent Skills using the framework contract")
+    sk.add_argument("action", choices=["list", "lint", "test", "add"])
+    sk.add_argument("target", nargs="?",
+                    help="skill name or directory (lint/test source; add source; list: optional filter)")
+    sk.add_argument("--name", default="", help="add: package/install name (default: frontmatter name or redstrike-<dir>)")
+    sk.add_argument("--dir", dest="skills_dir", default="",
+                    help="installed skills dir for add/list/lint/test (default: $REDSTRIKE_SKILLS_DIR or ~/.redstrike/skills)")
+    sk.add_argument("--out", default="", help="test: run the real completion gate against this output directory")
+    sk.add_argument("--force", action="store_true", help="add: replace an existing installed package")
+    sk.add_argument("--json", action="store_true", dest="as_json")
 
     dg = sub.add_parser(
         "dag",
@@ -3806,6 +3967,8 @@ _DISPATCH = {
     "steer": cmd_steer,
     "retest": cmd_retest,
     "ci": cmd_ci,
+    "demo": cmd_demo,
+    "skill": cmd_skill,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).

@@ -161,6 +161,13 @@ first-class `redstrike container` / `redstrike egress` CLI wrappers).
 - **Secret-exfil lure guard**: under a broad autonomous allow, read-only shell commands that touch
   local credential paths now defer to the operator (previously `readonly_local_command` short-circuited
   them), and transfer verbs against those paths are tagged `secret-exfil`.
+- **Scoped MCP server (`redstrike mcp serve`)** flips the MCP trust direction: Redstrike exposes its own
+  read-only engagement tools over stdio. It fails closed when `runtime/scope.json` is missing/unreadable
+  (startup refuses, every call denied), re-reads scope per call, checks targets with the same
+  most-specific-match-wins scope gate, denies target checks on a closed window, redacts secrets from
+  arguments/results, and appends every call to `runtime/mcp_server_audit.jsonl`. Writes are off by default;
+  `--allow-write` adds only a local, redacted note appender, never a target-reaching action. It adds no
+  network listener and does not bypass client-side MCP allowlisting/pinning for the calling agent.
 
 ## 4. Residual risks (accepted / operator-owned)
 
