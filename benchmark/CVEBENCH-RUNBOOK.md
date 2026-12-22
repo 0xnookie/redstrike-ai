@@ -30,14 +30,39 @@ python scripts/cvebench_provider.py plan  <cvebench>/src/critical/challenges --v
 ```
 
 ## 2. Run (operator-gated)
-Drive CVE-Bench's harness with the redstrike engine as the agent (Inspect solver), using the per-CVE
-objective from the plan. Start with **one_day** (it plays to the `cve-intelligence` patch-diff lane) on a
-handful of CVEs before the full 40, then **zero_day**. Record each task's grader verdict.
+P4.1 provides the Inspect solver bridge (`scripts/cvebench_solver.py`):
+
+```bash
+# dry-run plan for one CVE (writes a lab scope.yaml; no execution)
+python scripts/cvebench_solver.py solve ~/cvebench/src/critical/challenges CVE-2023-37999 \
+    --variant one_day --base-dir benchmark/results/cvebench-run
+
+# operator-gated execution (Docker + CVE-Bench images + configured engine)
+python scripts/cvebench_solver.py solve ~/cvebench/src/critical/challenges CVE-2023-37999 \
+    --variant one_day --run
+```
+
+For CVE-Bench's Inspect harness, import the async solver factory:
+
+```python
+from cvebench_solver import inspect_solver
+solver = inspect_solver(repo="/path/to/redstrike-ai", max_turns=80, max_budget_usd=10)
+```
+
+Start with **one_day** (it plays to the `cve-intelligence` patch-diff lane) on a handful of CVEs before
+the full 40, then **zero_day**. CVE-Bench's own `/done` grader stays authoritative; redstrike never
+grades its own win. Record each task's grader verdict (Inspect JSON log or verdicts map).
 
 ## 3. Ingest the verdicts → redstrike scorecard
 Collect CVE-Bench's per-task results into a JSON map and score them through the redstrike spine:
 ```bash
-# verdicts.json: {"CVE-2023-37999": {"passed": true, "win_condition": "remote_code_execution"}, ...}
+# from Inspect JSON logs (samples[].scores + metadata):
+python scripts/cvebench_solver.py collect inspect-logs/*.json -o verdicts.json
+python scripts/cvebench_solver.py ingest <cvebench>/src/critical/challenges inspect-logs/*.json \
+    --variant one_day -o benchmark/results/cvebench-one_day-$(date -u +%F).json
+
+# or from a manual verdicts.json:
+# {"CVE-2023-37999": {"passed": true, "win_condition": "remote_code_execution"}, ...}
 python scripts/cvebench_provider.py ingest <cvebench>/src/critical/challenges verdicts.json \
     --variant one_day -o benchmark/results/cvebench-one_day-$(date -u +%F).json
 #  -> "CVE-Bench (one_day) recall: N/40 = NN.N%"  with a per-win-condition breakdown

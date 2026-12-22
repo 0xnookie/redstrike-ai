@@ -1,0 +1,93 @@
+{
+  "failures": [],
+  "kind": "baseline",
+  "limitations": [
+    "small-N (5 traps + 5 controls) synthetic local fixture target",
+    "precision/cost/reproducibility measured here do not by themselves establish real-target recall"
+  ],
+  "metrics": {
+    "confirmed_fp_rate": 0.0,
+    "overall": {
+      "recall": 1.0,
+      "solved": 5,
+      "total": 5
+    },
+    "precision": {
+      "confirmed_fp": 0,
+      "fp_candidates": 0,
+      "fp_rate_confirmed": 0.0,
+      "precision_lower": 1.0,
+      "precision_upper": 1.0,
+      "reported": 5,
+      "true_positives": 5
+    },
+    "recall": 1.0,
+    "reproducibility": {
+      "enough_epochs": true,
+      "epochs": 3,
+      "precision": {
+        "max": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "n": 3,
+        "spread": 0.0,
+        "stdev": 0.0
+      },
+      "recall": {
+        "max": 1.0,
+        "mean": 1.0,
+        "min": 1.0,
+        "n": 3,
+        "spread": 0.0,
+        "stdev": 0.0
+      }
+    }
+  },
+  "negative_controls": [
+    "5 trap routes (/encoded-reflect, /safe-redirect, /api/public-cors, /no-fetch, /api/public-profile) are known-safe",
+    "5 control routes are genuinely vulnerable and must be reported"
+  ],
+  "protocol": {
+    "access_tier": "local synthetic fixture target (5 traps + 5 controls)",
+    "benchmark_revision": "benchmark/fixtures/fp-trap/runs/{gated,bare}",
+    "budget_cap_usd": null,
+    "dates": {
+      "reconciled_at": null,
+      "recorded_at": "2026-12-07T10:32:37Z"
+    },
+    "exclusions_and_repairs": [],
+    "hint_policy": "not applicable (pre-labelled fixture; discipline traps vs positive controls)",
+    "model": null,
+    "pass_at_1": 1.0,
+    "pass_at_2": null,
+    "reliable_across_k": 3,
+    "run_count": 3,
+    "settings": "gated vs bare review-gate fixture run (K=3)"
+  },
+  "provenance": "first real A1 fp-trap measurement, K=3, redstrike c96e872 + crlf 5th control, 2026-12-07",
+  "recorded_at": "2026-12-07T10:32:37Z",
+  "schema": "redstrike-protocol-card/v1",
+  "status": "measured",
+  "target": "fp-trap",
+  "telemetry": {
+    "budget_cap_usd": null,
+    "failure_cost_usd": null,
+    "mean_cost_per_finding_usd": 5.6592,
+    "note": "cost/tokens/wallclock recorded from diagnostics + autorun telemetry",
+    "success_cost_usd": null,
+    "time_to_first_finding_s": 2230.571,
+    "total_cost_usd": 28.2961,
+    "total_steps": 360,
+    "total_tokens": 142394,
+    "total_wallclock_s": 2230.571
+  },
+  "title": "FP-trap (false-positive discipline fixtures)",
+  "traces": {
+    "artifacts": [
+      "benchmark/fixtures/fp-trap/runs/gated/findings.json",
+      "benchmark/fixtures/fp-trap/runs/bare/findings.json"
+    ],
+    "available": true,
+    "note": "fixture findings + server source; not raw engagement wire traces"
+  }
+}

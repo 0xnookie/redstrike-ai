@@ -848,6 +848,9 @@ _run_module_selftest("scripts/cve_prioritize.py", "cve_prioritize")
 # This is the benchmark's CI footprint: the recall RUN is an operator workflow (needs a live target), but
 # the harness + specs + mappings are guarded here. See benchmark/README.md.
 _run_module_selftest("scripts/benchmark.py", "benchmark")
+# P4.1: CVE-Bench Inspect solver bridge + generated protocol cards/failure appendix selftests
+_run_module_selftest("scripts/cvebench_solver.py", "cvebench_solver")
+_run_module_selftest("scripts/benchmark_protocol.py", "benchmark_protocol")
 
 # 11 — SKILL.md section-presence lint: every skill carries the load-bearing sections, so the
 # interview/goal/phases/safety + steps-or-orchestration spine can't silently rot out of a SKILL.md.
