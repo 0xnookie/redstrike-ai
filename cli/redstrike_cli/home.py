@@ -181,6 +181,7 @@ _HELP = [
     "  redstrike status <eng>             findings + scope summary",
     "  redstrike approve <eng>            review actions deferred for approval",
     "  redstrike console                  open the web console",
+    "  redstrike models                   Claude/opencode models (incl. DeepSeek) + profiles",
     "  redstrike doctor                   preflight checks",
     "  redstrike --help                   every subcommand",
 ]
@@ -317,29 +318,83 @@ def _autonomous_default_model() -> str:
         return "claude-opus-4-6"
 
 
-def _pick_model(ask: Ask, stream, mode: str = "interactive"):
-    """Which model the session runs on → maps to `claude --model <slug>`. Returns None to keep the
-    default (a slug is emitted only when the operator picks one), a slug string, or ``_BACK``.
+def opencode_models() -> list:
+    """Model ids from the local opencode catalog (`opencode models`), degrading to the seed list."""
+    try:
+        from . import local_models
+        res = local_models.discover_opencode_models(timeout=1.5)
+        out = [str(m).strip() for m in (res.get("models") or []) if str(m).strip()]
+        return out or list(local_models.OPENCODE_SEED_MODELS)
+    except Exception:
+        return ["opencode/deepseek-v4.1-flash-free"]
 
-    Autonomous runs default to Opus 4.6 on the native engine; interactive keeps the global engine
-    default (ANTHROPIC_MODEL). Enter accepts whichever applies, so None is the right "no override"."""
-    provider_default, models = native_models()
-    eff_default = _autonomous_default_model() if mode == "autonomous" else provider_default
-    hint = "default (autonomous)" if mode == "autonomous" else "engine default"
+
+def _engine_state(flag=None) -> tuple[str, dict]:
+    try:
+        from . import local_models, providers
+        cfg = providers.load_config()
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except Exception:
+        return "claude-code", {}
+    try:
+        return local_models.resolve_engine_name(flag=flag, config=cfg), cfg
+    except Exception:
+        return "claude-code", cfg
+
+
+def _opencode_default(cfg: dict) -> str:
+    try:
+        from . import local_models
+    except Exception:
+        return "opencode/deepseek-v4.1-flash-free"
+    if str(cfg.get("engine") or "").strip() == "opencode":
+        model = str(cfg.get("model") or "").strip()
+        if model:
+            return model
+    return local_models.opencode_model_for_run(None)
+
+
+def _pick_model(ask: Ask, stream, mode: str = "interactive", engine=None):
+    """Which model the session runs on. Returns None to keep the default (no override), a model
+    slug, or ``_BACK``.
+
+    Lists both Claude Code's native models and opencode's catalog (DeepSeek etc.). Picking an
+    opencode/local model id auto-selects the opencode engine in `cmd_run` (unless `--engine` was
+    pinned explicitly). With a saved opencode selection the opencode default is marked."""
+    engine_name, cfg = _engine_state(engine)
+    provider_default, native = native_models()
+    extras = [m for m in opencode_models() if m not in native]
+    options = list(native) + extras
+    if engine_name == "opencode":
+        eff_default = _opencode_default(cfg)
+        hint = "opencode default"
+    else:
+        eff_default = _autonomous_default_model() if mode == "autonomous" else provider_default
+        hint = "default (autonomous)" if mode == "autonomous" else "engine default"
 
     def say(line: str = "") -> None:
         print(line, file=stream)
 
-    say()
-    say(ui.style("  Model", ui.BOLD, stream=stream)
-        + ui.style(f"  —  [Enter] keep {hint} ({eff_default})", ui.DIM, stream=stream))
-    for n, slug in enumerate(models, 1):
+    def row(n: int, slug: str) -> None:
         num = ui.style(f"{n:>4}", ui.BRIGHT_RED, ui.BOLD, stream=stream)
         tail = ui.style("  (default)", ui.DIM, stream=stream) if slug == eff_default else ""
         say(f"  {num}  {slug}{tail}")
-    say(ui.style("       or type any model id  ·  b back", ui.DIM, stream=stream))
 
-    raw = ask(ui.style("  model › ", ui.BOLD, stream=stream))
+    say()
+    say(ui.style("  Model", ui.BOLD, stream=stream)
+        + ui.style(f"  -  [Enter] keep {hint} ({eff_default})", ui.DIM, stream=stream))
+    say(ui.style("    Claude Code (native)", ui.DIM, stream=stream))
+    for n, slug in enumerate(native, 1):
+        row(n, slug)
+    if extras:
+        say(ui.style("    opencode (auto-selects the opencode engine; DeepSeek, local Ollama/vLLM, ...)",
+                     ui.DIM, stream=stream))
+        for n, slug in enumerate(extras, len(native) + 1):
+            row(n, slug)
+    say(ui.style("       or type any model id  -  b back", ui.DIM, stream=stream))
+
+    raw = ask(ui.style("  model > ", ui.BOLD, stream=stream))
     if raw is None:
         return _BACK
     val = raw.strip()
@@ -349,28 +404,31 @@ def _pick_model(ask: Ask, stream, mode: str = "interactive"):
         return _BACK
     if val.isdigit():
         i = int(val)
-        return models[i - 1] if 1 <= i <= len(models) else _BACK
-    if " " in val:                       # a slug has no spaces → treat a fat-fingered line as back
+        return options[i - 1] if 1 <= i <= len(options) else _BACK
+    if " " in val:                       # a slug has no spaces -> treat a fat-fingered line as back
         return _BACK
     return val                           # a custom model slug, used as typed
 
-
 def run_home(repo: Path, *, launch: Launch, operator: str, ask: Ask = _ask_stdin, stream=None,
-             banner: bool = True) -> int:
+             banner: bool = True, engine=None) -> int:
     """The interactive front door. Returns the launched session's exit code, or 0 on quit."""
     try:
-        return _loop(repo, launch=launch, operator=operator, ask=ask, stream=stream, banner=banner)
+        return _loop(repo, launch=launch, operator=operator, ask=ask, stream=stream, banner=banner,
+                     engine=engine)
     except KeyboardInterrupt:
         print(file=stream)
         return 130
 
 
-def _loop(repo: Path, *, launch: Launch, operator: str, ask: Ask, stream, banner: bool) -> int:
+def _loop(repo: Path, *, launch: Launch, operator: str, ask: Ask, stream, banner: bool,
+          engine=None) -> int:
     def say(line: str = "") -> None:
         print(line, file=stream)
 
     if banner:
-        ui.print_banner(f"authorized offensive security  ·  engine: Claude Code  ·  v{__version__}",
+        engine_name, _cfg = _engine_state(engine)
+        engine_label = "opencode" if engine_name == "opencode" else "Claude Code"
+        ui.print_banner(f"authorized offensive security  -  engine: {engine_label}  -  v{__version__}",
                         stream=stream, hero=True)
     engs = list_engagements(repo)
     if engs:
@@ -426,7 +484,7 @@ def _loop(repo: Path, *, launch: Launch, operator: str, ask: Ask, stream, banner
         if mode is None:
             say()
             continue
-        model = _pick_model(ask, stream, mode)
+        model = _pick_model(ask, stream, mode, engine=engine)
         if model is _BACK:
             say()
             continue
