@@ -221,7 +221,7 @@ def cmd_doctor(args, repo: Path) -> int:
         ui.print_banner("preflight — engine, auth, platform, tools", hero=True)
     print(ui.rule("launcher preflight"))
     try:
-        engine = enginesmod.get_engine(args.engine, allow_ungated=True)  # doctor reports any engine
+        engine = enginesmod.get_engine(_resolve_engine_name(args), allow_ungated=True)  # doctor reports any engine
     except KeyError as e:
         print(ui.err(str(e)))
         return 2
@@ -241,7 +241,7 @@ def cmd_doctor(args, repo: Path) -> int:
     # Shape-A multi-provider: show the resolved provider/profile/base_url/model, base_url shape, masked
     # key presence, and the safety posture (native live-safe vs third-party lab-only/unproven). Native
     # default resolves to the trust anchor with no env mutation.
-    _doctor_provider_block()
+    _doctor_provider_block(engine.name)
     if getattr(args, "engagement", None):
         _doctor_workflow_pin_block(repo, args.engagement)
 
@@ -826,11 +826,19 @@ def cmd_run(args, repo: Path) -> int:
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
         return 1
+    model_for_engine = getattr(args, "model", None)
+    engine_name = _resolve_engine_name(args, model=model_for_engine)
     try:
-        engine = enginesmod.get_engine(args.engine)
+        engine = enginesmod.get_engine(engine_name)
     except (KeyError, RuntimeError) as e:
         print(ui.err(str(e)))
         return 2
+    if engine.name == enginesmod.DEFAULT_ENGINE and model_for_engine:
+        from . import local_models as _lm_check
+        if _lm_check.looks_like_opencode_model(model_for_engine):
+            print(ui.err(f"model '{model_for_engine}' is an opencode/local model id, but engine "
+                         f"'{engine.name}' was explicitly selected -- drop --engine or use --engine opencode"))
+            return 2
     if not args.no_banner:
         suffix = "  ·  AUTONOMOUS" if args.autonomous else ""
         if engine.name != enginesmod.DEFAULT_ENGINE:
@@ -843,7 +851,10 @@ def cmd_run(args, repo: Path) -> int:
     # cmd_run is the single spawn chokepoint — interactive, autonomous, and the auto-resume supervisor all
     # funnel through here — so the one-time data-egress warning fires exactly once. Robust to a missing /
     # half-built providers module (falls back to today's native behavior; the default path is unchanged).
-    rc = _apply_provider_env(args)
+    if engine.name == "opencode":
+        rc = _apply_opencode_model(args)
+    else:
+        rc = _apply_provider_env(args)
     if rc is not None:
         return rc
     # Authorized-research traffic marker (bug-bounty / pentest ToS): export the engagement's
@@ -2252,6 +2263,60 @@ def _provider_selection_requested(args) -> bool:
     return bool(getattr(args, "provider", None) or getattr(args, "profile", None))
 
 
+def _load_provider_config(providers=None) -> dict:
+    """Read the global non-secret config ({} when unavailable)."""
+    p = providers if providers is not None else _providers()
+    if p is None:
+        return {}
+    try:
+        cfg = p.load_config()
+    except Exception:
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _resolve_engine_name(args, model: str | None = None) -> str:
+    """Resolve the engine for a CLI command: flag > $REDSTRIKE_ENGINE > saved config > model id > default."""
+    try:
+        from . import local_models
+        return local_models.resolve_engine_name(
+            getattr(args, "engine", None), config=_load_provider_config(),
+            model=model if model is not None else getattr(args, "model", None),
+        )
+    except Exception:
+        return getattr(args, "engine", None) or os.environ.get("REDSTRIKE_ENGINE") or "claude-code"
+
+
+def _apply_opencode_model(args) -> int | None:
+    """Resolve + export the opencode model before prepare/run (opencode ids never go through Shape-A env).
+
+    Precedence: explicit --model > saved config model (only when config engine=opencode) > existing
+    OPENCODE_MODEL / REDSTRIKE_MODEL env > opencode's own default (left unset so opencode chooses).
+    Never touches ANTHROPIC_* vars; opencode manages its own provider auth."""
+    from . import local_models
+    cfg = _load_provider_config()
+    if getattr(args, "provider", None) or getattr(args, "profile", None):
+        print(ui.warn("--provider/--profile select a Claude Code gateway; opencode uses its own model "
+                      "catalog (pass --model <opencode-model-id> instead)"))
+    explicit = str(getattr(args, "model", None) or "").strip()
+    cfg_model = ""
+    if str(cfg.get("engine") or "").strip() == "opencode":
+        cfg_model = str(cfg.get("model") or "").strip()
+    env_model = str(os.environ.get("OPENCODE_MODEL") or "").strip()
+    legacy_env = str(os.environ.get("REDSTRIKE_MODEL") or "").strip()
+    chosen = explicit or cfg_model or env_model or legacy_env
+    if chosen:
+        os.environ["OPENCODE_MODEL"] = chosen
+        if not explicit:
+            args.model = chosen
+        print(ui.info(f"opencode engine selected - model: {chosen}  "
+                      f"(opencode manages provider auth; `opencode auth login` for paid providers)"))
+    else:
+        print(ui.info("opencode engine selected - model: opencode default  "
+                      "(pick one with `--model <id>` or `redstrike models use opencode --model <id>`)"))
+    return None
+
+
 def _mask_secret_value(secret: str) -> str:
     """A non-reversible display hint for an api key — never the key itself (``…abcd``)."""
     s = (secret or "").strip()
@@ -2377,10 +2442,19 @@ def _apply_provider_env(args) -> int | None:
                           "using the default engine/model"))
         return None
     try:
+        cfg = providers.load_config()
+    except Exception:
+        cfg = {}
+    if str((cfg or {}).get("engine") or "").strip() == "opencode":
+        # A saved opencode selection is not a Shape-A provider/profile selection: drop its engine +
+        # opencode model when the operator explicitly overrides `--engine claude-code`.
+        cfg = {k: v for k, v in cfg.items() if k not in ("engine", "profile", "provider", "model")}
+    try:
         res = providers.resolve_env(
             profile=getattr(args, "profile", None),
             provider=getattr(args, "provider", None),
             model=getattr(args, "model", None),
+            config=cfg,
         )
         warnings = providers.apply_resolution(res, os.environ)
     except Exception as e:
@@ -2518,6 +2592,41 @@ def _print_profiles(providers) -> None:
             print(ui.kv("  note", str(pr.get("description"))))
 
 
+def _print_opencode_block() -> None:
+    """Show the opencode engine's model catalog (discovered from the local opencode CLI, seed fallback)."""
+    try:
+        from . import local_models
+        oc = local_models.discover_opencode_models(timeout=2.0)
+        models = [str(m) for m in (oc.get("models") or []) if str(m).strip()]
+        source = str(oc.get("source") or "-")
+        default = local_models.OPENCODE_DEFAULT_MODEL
+    except Exception as e:  # noqa: BLE001
+        print(ui.rule("opencode engine (live-safe)"))
+        print(ui.warn(f"opencode catalog unavailable: {type(e).__name__}: {e}"))
+        return
+    print(ui.rule("opencode engine (live-safe)"))
+    print(f"  {ui.style('opencode', ui.YELLOW)}  opencode engine  "
+          f"(live-safe - bundled catalog + local Ollama/vLLM)")
+    print(ui.kv("  default", default))
+    print(ui.kv("  models", ", ".join(models) or "(none discovered)"))
+    print(ui.kv("  source", source))
+    print(ui.kv("  select", "`redstrike models use opencode --model <id>`  or  "
+                           "`redstrike --engine opencode run <eng> --model <id>`"))
+
+
+def _print_opencode_plan(cfg: dict) -> None:
+    from . import local_models
+    model = str(cfg.get("model") or "").strip() or local_models.OPENCODE_DEFAULT_MODEL
+    print(ui.rule("resolved opencode plan"))
+    print(ui.kv("engine", "opencode"))
+    print(ui.kv("model", model))
+    print(ui.kv("auth", "opencode manages its own provider auth (bundled opencode/* models need none)"))
+    if model.startswith(("ollama/", "vllm/")):
+        print(ui.info("local model id: loopback endpoint is validated at prepare time (fail-closed)"))
+    print(ui.ok("safety posture: live-safe (opencode engine: fail-closed scope-gate plugin + bounded runner)"))
+    print(ui.info("this only SAVED the selection - nothing was launched"))
+
+
 def _print_active_selection(providers) -> None:
     print(ui.rule("active selection"))
     try:
@@ -2525,11 +2634,29 @@ def _print_active_selection(providers) -> None:
     except Exception:
         cfg = {}
     try:
-        res = providers.resolve_env()
+        from . import local_models
+        active_engine = local_models.resolve_engine_name(config=cfg)
+    except Exception:
+        active_engine = "claude-code"
+    if active_engine == "opencode":
+        model = (str(cfg.get("model") or "").strip()
+                 if str(cfg.get("engine") or "").strip() == "opencode" else "")
+        model = model or str(os.environ.get("OPENCODE_MODEL") or "").strip() \
+            or str(os.environ.get("REDSTRIKE_MODEL") or "").strip() \
+            or local_models.OPENCODE_DEFAULT_MODEL
+        print(ui.kv("engine", "opencode  (live-safe: scope-gate plugin + bounded runner)"))
+        print(ui.kv("model", model))
+        print(ui.kv("auth", "opencode manages its own provider auth (bundled models need none)"))
+        print(ui.ok("safety posture: live-safe (opencode engine)"))
+        print(ui.info("saved config: " + (", ".join(f"{k}={v}" for k, v in sorted(cfg.items())) or "(none)")))
+        return
+    try:
+        res = providers.resolve_env(config=cfg)
     except Exception as e:
         print(ui.warn(f"could not resolve the active selection ({type(e).__name__})"))
         return
     native = getattr(res, "native", True)
+    print(ui.kv("engine", "claude-code"))
     print(ui.kv("profile", getattr(res, "profile", None) or "—"))
     print(ui.kv("provider", f"{getattr(res, 'provider', '—')}  ({getattr(res, 'vendor', '—')})"))
     print(ui.kv("model", getattr(res, "model", None) or "(global default / ANTHROPIC_MODEL)"))
@@ -2579,27 +2706,75 @@ def _print_resolution_plan(providers, res) -> None:
 def _models_use(args, providers) -> int:
     target = getattr(args, "target", None)
     if not target:
-        print(ui.err("usage: redstrike models use <profile|provider> [--model SLUG]"))
+        print(ui.err("usage: redstrike models use <profile|provider|opencode|opencode-model-id> [--model SLUG]"))
         return 2
     try:
         cfg = providers.load_config()
+        if not isinstance(cfg, dict):
+            cfg = {}
     except Exception:
         cfg = {}
     known_profiles = set(providers.PROFILES.keys())
     known_providers = set(providers.PROVIDERS.keys())
-    if target in known_profiles:
+    from . import local_models
+    arg_model = getattr(args, "model", None)
+    is_opencode_model_target = (
+        target not in known_profiles and target not in known_providers
+        and (local_models.looks_like_opencode_model(target) or "/" in target)
+    )
+    if target == "opencode" or is_opencode_model_target:
+        if target == "opencode":
+            if arg_model:
+                chosen = str(arg_model).strip()
+            elif (str(cfg.get("engine") or "").strip() == "opencode"
+                  and str(cfg.get("model") or "").strip()):
+                chosen = str(cfg["model"]).strip()
+            else:
+                chosen = local_models.OPENCODE_DEFAULT_MODEL
+        else:
+            if arg_model:
+                print(ui.err("pass the opencode model as the target or with --model, not both"))
+                return 2
+            chosen = str(target).strip()
+        if not chosen:
+            print(ui.err("opencode selection needs a model id (e.g. opencode/deepseek-v4.1-flash-free)"))
+            return 2
+        cfg = {"engine": "opencode", "model": chosen}
+        try:
+            providers.save_config(cfg)
+        except Exception as e:
+            print(ui.err(f"could not save config: {e}"))
+            return 1
+        if not args.no_banner:
+            ui.print_banner("opencode model selection")
+        print(ui.ok(f"selection saved -> {providers.config_path()}"))
+        _print_opencode_plan(cfg)
+        return 0
+    if target == "claude-code":
+        cfg["engine"] = "claude-code"
+        if local_models.looks_like_opencode_model(cfg.get("model")):
+            cfg.pop("model", None)  # an opencode/local id is not a Claude slug
+    elif target in known_profiles:
+        cfg.pop("engine", None)
+        if local_models.looks_like_opencode_model(cfg.get("model")):
+            cfg.pop("model", None)
         cfg["profile"] = target
         cfg.pop("provider", None)  # a profile pins its own provider
     elif target in known_providers:
+        cfg.pop("engine", None)
+        if local_models.looks_like_opencode_model(cfg.get("model")):
+            cfg.pop("model", None)
         cfg["provider"] = target
         cfg.pop("profile", None)
     else:
-        print(ui.err(f"unknown profile/provider '{target}'"))
-        print(ui.info(f"profiles: {', '.join(sorted(known_profiles))}  ·  "
-                      f"providers: {', '.join(sorted(known_providers))}"))
+        print(ui.err(f"unknown profile/provider/engine '{target}'"))
+        print(ui.info(f"profiles: {', '.join(sorted(known_profiles))}  -  "
+                      f"providers: {', '.join(sorted(known_providers))}  -  "
+                      f"engines: {local_models.ENGINE_CLAUDE}, {local_models.ENGINE_OPENCODE} "
+                      f"(or opencode/<id>)"))
         return 2
-    if getattr(args, "model", None):
-        cfg["model"] = args.model
+    if arg_model:
+        cfg["model"] = arg_model
     try:
         providers.save_config(cfg)
     except Exception as e:
@@ -2607,10 +2782,10 @@ def _models_use(args, providers) -> int:
         return 1
     if not args.no_banner:
         ui.print_banner("provider selection")
-    print(ui.ok(f"selection saved → {providers.config_path()}"))
+    print(ui.ok(f"selection saved -> {providers.config_path()}"))
     try:
         res = providers.resolve_env(profile=cfg.get("profile"), provider=cfg.get("provider"),
-                                    model=cfg.get("model"))
+                                    model=cfg.get("model"), config=cfg)
     except Exception as e:
         print(ui.warn(f"saved, but could not resolve a plan ({type(e).__name__})"))
         return 0
@@ -2618,16 +2793,19 @@ def _models_use(args, providers) -> int:
     if getattr(res, "requires_secret", False):
         state = _masked_key_state(providers, getattr(res, "provider", ""), getattr(res, "native", False))
         if "not set" in state:
-            print(ui.warn(f"no api key stored for '{res.provider}' — set it: "
+            print(ui.warn(f"no api key stored for '{res.provider}' - set it: "
                           f"redstrike models key {res.provider}"))
     return 0
-
 
 def _models_key(args, providers) -> int:
     provider_key = getattr(args, "target", None)
     if not provider_key:
         print(ui.err("usage: redstrike models key <provider> [--clear]"))
         return 2
+    if provider_key == "opencode":
+        print(ui.ok("opencode manages its own provider auth - redstrike stores no key for it"))
+        print(ui.info("bundled opencode/* models need no key; for configured providers run `opencode auth login`"))
+        return 0
     try:
         providers.get_provider(provider_key)
     except Exception:
@@ -2724,6 +2902,7 @@ def cmd_models(args, repo: Path) -> int:
         ui.print_banner("engine providers + profiles")
     if action in ("list", "providers"):
         _print_providers(providers)
+        _print_opencode_block()
     if action in ("list", "profiles"):
         _print_profiles(providers)
     if action == "list":
@@ -2731,7 +2910,7 @@ def cmd_models(args, repo: Path) -> int:
     return 0
 
 
-_CONFIG_KEYS = ("profile", "provider", "model")
+_CONFIG_KEYS = ("engine", "profile", "provider", "model")
 
 
 def cmd_config(args, repo: Path) -> int:
@@ -2779,8 +2958,22 @@ def cmd_config(args, repo: Path) -> int:
             print(ui.warn(f"'{value}' is not a known profile ({', '.join(sorted(providers.PROFILES))})"))
         if key == "provider" and value not in providers.PROVIDERS:
             print(ui.warn(f"'{value}' is not a known provider ({', '.join(sorted(providers.PROVIDERS))})"))
+        if key == "engine":
+            try:
+                known_engines = set(enginesmod.available()) | {"claude-code", "opencode"}
+            except Exception:
+                known_engines = {"claude-code", "opencode"}
+            if value not in known_engines:
+                print(ui.warn(f"'{value}' is not a known engine ({', '.join(sorted(known_engines))})"))
     except Exception:
         pass
+    if key == "engine":
+        from . import local_models
+        if value == "opencode":
+            if cfg.get("model") and not local_models.looks_like_opencode_model(cfg.get("model")):
+                cfg.pop("model", None)  # an Anthropic alias is not an opencode model id
+        elif local_models.looks_like_opencode_model(cfg.get("model")):
+            cfg.pop("model", None)      # an opencode/local id is not a Claude slug
     cfg[key] = value
     try:
         providers.save_config(cfg)
@@ -2791,14 +2984,38 @@ def cmd_config(args, repo: Path) -> int:
     return 0
 
 
-def _doctor_provider_block() -> None:
-    """`doctor` provider block: resolved provider/profile/base_url/model, base_url shape, masked key,
-    and the safety-posture line. Import-safe: a missing providers module degrades to a note."""
+def _doctor_provider_block(active_engine: str = "claude-code") -> None:
+    """`doctor` provider block: resolved engine/provider/model, base_url shape, masked key, posture."""
     print()
+    if active_engine == "opencode":
+        try:
+            from . import local_models
+        except Exception as e:  # noqa: BLE001
+            print(ui.warn(f"opencode model helpers unavailable: {e}"))
+            return
+        cfg = _load_provider_config()
+        model = ""
+        if str(cfg.get("engine") or "").strip() == "opencode":
+            model = str(cfg.get("model") or "").strip()
+        model = model or str(os.environ.get("OPENCODE_MODEL") or "").strip() \
+            or str(os.environ.get("REDSTRIKE_MODEL") or "").strip() \
+            or local_models.OPENCODE_DEFAULT_MODEL
+        print(ui.rule("engine model (opencode)"))
+        print(ui.kv("engine", "opencode  (live-safe: fail-closed scope-gate plugin + bounded runner)"))
+        print(ui.kv("model", model))
+        try:
+            oc = local_models.discover_opencode_models(timeout=2.0)
+            print(ui.kv("catalog", f"{len(oc.get('models') or [])} model(s) via {oc.get('source') or '-'}"))
+            print(ui.kv("models", ", ".join(oc.get("models") or []) or "(none discovered)"))
+        except Exception as e:  # noqa: BLE001
+            print(ui.kv("catalog", f"unavailable ({type(e).__name__})"))
+        print(ui.kv("auth", "opencode manages its own provider auth (bundled opencode/* models need none)"))
+        print(ui.ok("safety posture: live-safe (opencode engine scope gate + launcher-enforced caps)"))
+        return
     print(ui.rule("engine provider (Shape A)"))
     providers = _providers()
     if providers is None:
-        print(ui.info("multi-provider module not importable — native Anthropic only (default)"))
+        print(ui.info("multi-provider module not importable - native Anthropic only (default)"))
         return
     try:
         res = providers.resolve_env()
@@ -2825,6 +3042,8 @@ def _doctor_provider_block() -> None:
         print(ui.ok("safety posture: live-safe (native Anthropic trust anchor)"))
     else:
         print(ui.warn("safety posture: lab-only / UNPROVEN — a real run needs --allow-unproven-model"))
+    print(ui.info("opencode engine also available (e.g. DeepSeek) - "
+                  "`redstrike models use opencode --model opencode/deepseek-v4.1-flash-free`"))
 
 
 # --- live tooling commands: browser-drive, persistent shells, governed MCP ---------------
@@ -3316,7 +3535,8 @@ def cmd_egress(args, repo: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
     ap.add_argument("--repo", help="path to the redstrike-ai repo (default: autodetect / $REDSTRIKE_REPO)")
-    ap.add_argument("--engine", help="engine backend id (default: $REDSTRIKE_ENGINE or claude-code)")
+    ap.add_argument("--engine", help="engine backend id: claude-code (default) or opencode "
+                                     "(default: $REDSTRIKE_ENGINE, saved config, or an opencode model id)")
     ap.add_argument("--no-color", action="store_true", help="disable ANSI colour")
     ap.add_argument("--no-banner", action="store_true", help="suppress the REDSTRIKE banner")
     sub = ap.add_subparsers(dest="command")
@@ -3451,8 +3671,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="autonomous: record an explicit, audited override to proceed when OS network "
                         "confinement is REQUIRED (require_confinement) but not live on this host")
     r.add_argument("--model", metavar="MODEL",
-                   help="engine model for this run (default: the global ANTHROPIC_MODEL). "
-                        "Route reasoning-heavy work to opus; mechanical/reviewer/recon can run cheaper.")
+                   help="engine model for this run: a Claude slug, or an opencode model id such as "
+                        "opencode/deepseek-v4.1-flash-free (opencode ids auto-select the opencode engine). "
+                        "Default: the global ANTHROPIC_MODEL / saved selection / engine default.")
     r.add_argument("--provider", metavar="PROVIDER",
                    help="engine provider (Shape A): anthropic (native, default) · openrouter · deepseek. "
                         "A non-native provider is lab-only + needs --allow-unproven-model.")
@@ -3508,14 +3729,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     mo = sub.add_parser(
         "models",
-        help="list/select the engine provider + profile (Shape A: same engine, model/base_url via env). "
-             "Native Anthropic is the default trust anchor; third-party is lab-only + opt-in.")
+        help="list/select engine providers, profiles, and opencode models (Claude Code Shape-A providers, "
+             "or opencode + DeepSeek/local models). Native Anthropic is the default trust anchor.")
     mo.add_argument("action", nargs="?", choices=["list", "providers", "profiles", "use", "key", "local"],
                     default="list",
-                    help="list (default) / providers / profiles / use <profile|provider> / key <provider> / local")
+                    help="list (default) / providers / profiles / use <profile|provider|opencode|model-id> / "
+                         "key <provider> / local (local endpoints + opencode catalog)")
     mo.add_argument("target", nargs="?",
-                    help="for `use`: a profile or provider key · for `key`: a provider key")
-    mo.add_argument("--model", metavar="SLUG", help="with `use`: pin the model slug for the selection")
+                    help="for `use`: a profile/provider key, `opencode`, or an opencode/<id> model id; "
+                         "for `key`: a provider key")
+    mo.add_argument("--model", metavar="SLUG",
+                    help="with `use`: pin the model slug (Claude slug for Shape-A; opencode model id with `opencode`)")
     mo.add_argument("--clear", action="store_true", help="with `key`: remove the stored api key")
     mo.add_argument("--json", action="store_true", dest="as_json",
                     help="with `local`: emit local endpoints + discovered models as JSON")
@@ -4048,7 +4272,7 @@ def main(argv: list[str] | None = None) -> int:
         # scripts and pipes never block on input.
         if repo is not None and sys.stdin.isatty() and sys.stdout.isatty():
             return homemod.run_home(repo, launch=_home_launch(args, repo), operator=_operator(),
-                                    banner=not args.no_banner)
+                                    banner=not args.no_banner, engine=args.engine)
         if not args.no_banner:
             ui.print_banner(f"authorized offensive security  ·  engine: Claude Code  ·  v{__version__}")
         ap.print_help()

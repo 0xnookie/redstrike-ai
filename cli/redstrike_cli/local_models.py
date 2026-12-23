@@ -48,6 +48,54 @@ OPENCODE_SEED_MODELS = [
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]*/[A-Za-z0-9|._:/@+\-]+$")
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
+ENGINE_CLAUDE = "claude-code"
+ENGINE_OPENCODE = "opencode"
+_OPENCODE_MODEL_PREFIXES = ("opencode/", "opencode-go/", "ollama/", "vllm/")
+
+
+def looks_like_opencode_model(model: str | None) -> bool:
+    """True when a model id names an opencode/local model (not a Claude/Shape-A alias).
+
+    Prefix-only and pure: the full opencode catalog can change, but its bundled ids use
+    ``opencode/`` / ``opencode-go/`` and local endpoints use ``ollama/`` / ``vllm/``. Explicit
+    ``--engine opencode`` still accepts ANY id from the operator's opencode setup (configured
+    providers may use other prefixes)."""
+    s = str(model or "").strip().lower()
+    return any(s.startswith(p) for p in _OPENCODE_MODEL_PREFIXES)
+
+
+def looks_like_native_claude_model(model: str | None) -> bool:
+    """True for a bare Claude Code model slug (e.g. claude-opus-5-5, not a gateway/opencode path)."""
+    s = str(model or "").strip().lower()
+    return s.startswith("claude-") and "/" not in s
+
+
+def resolve_engine_name(flag: str | None = None, *, env: dict | None = None,
+                        config: dict | None = None, model: str | None = None) -> str:
+    """Resolve which engine a CLI run should use (pure; never imports the engine registry).
+
+    Precedence: explicit ``--engine`` flag > ``$REDSTRIKE_ENGINE`` > recognized model id
+    (opencode/local id -> opencode, bare ``claude-*`` -> claude-code) > saved config ``engine``
+    > default ``claude-code``. The model inference is what lets
+    `redstrike run <eng> --model opencode/deepseek-v4.1-flash-free` work without repeating
+    `--engine opencode`, and lets a native Claude model picked from the home screen override a
+    saved opencode default."""
+    if flag and str(flag).strip():
+        return str(flag).strip()
+    env = os.environ if env is None else env
+    env_engine = str(env.get("REDSTRIKE_ENGINE") or "").strip()
+    if env_engine:
+        return env_engine
+    if looks_like_opencode_model(model):
+        return ENGINE_OPENCODE
+    if looks_like_native_claude_model(model):
+        return ENGINE_CLAUDE
+    cfg = config or {}
+    cfg_engine = str(cfg.get("engine") or "").strip()
+    if cfg_engine:
+        return cfg_engine
+    return ENGINE_CLAUDE
+
 
 # --- local Ollama / vLLM --------------------------------------------------------------------
 # `model_prefix` is the id prefix used on the opencode `-m` command line / console model dropdown:

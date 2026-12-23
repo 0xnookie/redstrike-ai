@@ -95,17 +95,38 @@ scope gate and bounded runner.
 - **CLI:**
 
 ```bash
+# `models list` shows the Shape-A providers/profiles AND the opencode engine catalog (DeepSeek etc.)
+redstrike models list
+redstrike models providers
+
 # list local endpoints + discovered models + opencode catalog (JSON with --json)
 redstrike models local
 redstrike models local --json
 
-# use opencode with any catalog model (bundled free DeepSeek V4.1 Flash is the seed default)
+# persist the opencode engine + a model (writes engine+model to ~/.redstrike/config.json)
+redstrike models use opencode --model opencode/deepseek-v4.1-flash-free
+redstrike models use opencode               # retains/sets the bundled default (DeepSeek V4.1 Flash free)
+redstrike models use opencode-go/deepseek-v4-pro   # direct opencode/<id> shorthand
+redstrike models use max-trust              # switch back to native Claude (clears the opencode model)
+
+# after `models use opencode`, plain run uses opencode/DeepSeek; a recognized model id also
+# auto-selects the engine without --engine (opencode*/ollama/vllm -> opencode; claude-* -> Claude):
+redstrike run <engagement> --autonomous
+redstrike run <engagement> --autonomous --model opencode-go/deepseek-v4-pro
 redstrike --engine opencode run <engagement> --autonomous --model opencode/deepseek-v4.1-flash-free
 
-# or a local model (loopback Ollama/vLLM)
+# or a local model (loopback Ollama/vLLM; provider block is rendered before prepare)
 redstrike --engine opencode run <engagement> --autonomous --model ollama/llama3.2:latest
 OPENCODE_MODEL=vllm/served-model redstrike --engine opencode run <engagement> --autonomous
 ```
+
+The interactive home screen's model picker lists both **Claude Code (native)** models and the
+**opencode** catalog (DeepSeek, local Ollama/vLLM, ...); selecting an opencode model auto-selects the
+opencode engine, and selecting a native `claude-*` model uses Claude Code even when an opencode selection
+was saved. `redstrike models use opencode` never stores a key (bundled `opencode/*` models are authless);
+`redstrike models key opencode` explains that opencode manages its own provider auth (`opencode auth login`
+for configured providers). Explicit `--engine claude-code` with an opencode/local model id is refused with a
+hint instead of sending the slug to Claude.
 
 ## 3. Console: connect opencode + choose the model
 

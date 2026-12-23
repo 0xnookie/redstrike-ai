@@ -200,8 +200,10 @@ handoffs, and the optional shared SQLite target-knowledge store (`--state-db`, `
 ## Engine generality, local models, and console opencode
 
 See [`LOCAL-MODELS.md`](LOCAL-MODELS.md) for the live-safe opencode engine (launcher-enforced
-turn/budget caps), the fail-closed Codex and Agent SDK adapters, local loopback Ollama/vLLM
-support, and connecting opencode + choosing models in the console.
+turn/budget caps), the fail-closed Codex and Agent SDK adapters, opencode model selection (incl. DeepSeek)
+from `redstrike models list` / `redstrike models use opencode --model opencode/deepseek-v4.1-flash-free`
+and the home-screen model picker, local loopback Ollama/vLLM support, and connecting opencode + choosing
+models in the console.
 
 ## Live tooling, evidence capture, and governed MCP
 
