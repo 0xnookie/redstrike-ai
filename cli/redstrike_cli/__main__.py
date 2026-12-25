@@ -3131,6 +3131,36 @@ def cmd_shell(args, repo: Path) -> int:
                 print(ui.kv("  port", str(r.get("port"))))
         return 0
     if action == "open":
+        # Interactive (pty) open runs an initial, scope-gated tool and keeps the session alive for
+        # send/expect (POSIX only; on Windows open_interactive returns status 'unavailable').
+        if bool(getattr(args, "interactive", False)):
+            cmd = getattr(args, "shell_command", None)
+            if not cmd:
+                print(ui.err("usage: redstrike shell open <eng> --interactive --command '<tool>'"))
+                return 2
+            try:
+                res = sh.open_interactive(
+                    eng_dir, cmd, session_id=getattr(args, "session_id", None),
+                    buf_cap=int(getattr(args, "buf_cap", 0) or 0),
+                    gate=not bool(getattr(args, "no_gate", False)),
+                    defer=not bool(getattr(args, "allow_defer", False)))
+            except (FileNotFoundError, ValueError) as e:
+                print(ui.err(str(e)))
+                return 2
+            if getattr(args, "as_json", False):
+                print(json.dumps(res, indent=2))
+            elif res.get("ok"):
+                print(ui.ok(f"interactive shell session {res['session_id']} opened "
+                            f"(pty, scope-gated; loopback 127.0.0.1:{res.get('port')})"))
+                if res.get("initial_output"):
+                    print(res["initial_output"], end="")
+                print(ui.info("drive it: redstrike shell expect/send <eng> --session " +
+                              str(res["session_id"])))
+            else:
+                print(ui.err(f"interactive shell {res.get('status')}: {res.get('reason') or ''}"))
+            if res.get("ok"):
+                return 0
+            return 2 if res.get("status") in ("denied", "deferred") else 3
         try:
             st = sh.open_session(eng_dir, session_id=getattr(args, "session_id", None))
         except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as e:
@@ -3157,7 +3187,7 @@ def cmd_shell(args, repo: Path) -> int:
         return 0
     if action == "run":
         sid = getattr(args, "session_id", None)
-        cmd = getattr(args, "command", None)
+        cmd = getattr(args, "shell_command", None)
         if not sid or not cmd:
             print(ui.err("usage: redstrike shell run <eng> --session ID --command '<cmd>'"))
             return 2
@@ -3174,6 +3204,41 @@ def cmd_shell(args, repo: Path) -> int:
         if res.get("ok"):
             return 0
         return 2 if res.get("status") in ("denied", "deferred") else 3
+    if action == "expect":
+        sid = getattr(args, "session_id", None)
+        if not sid:
+            print(ui.err("usage: redstrike shell expect <eng> --session ID [--pattern RE] "
+                         "[--idle-timeout S] [--timeout S]"))
+            return 2
+        res = sh.expect_output(eng_dir, sid, pattern=getattr(args, "pattern", None),
+                               idle_timeout=float(getattr(args, "idle_timeout", 2.0)),
+                               timeout=float(getattr(args, "timeout", 30.0)))
+        if getattr(args, "as_json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            print(res.get("output") or "", end="")
+            if not res.get("ok"):
+                print(ui.err(f"expect {res.get('status')}: {res.get('reason') or ''}"))
+            else:
+                print(ui.info(f"[expect: {res.get('status')}"
+                              f"{' matched' if res.get('matched') else ''}"
+                              f"{'; output truncated' if res.get('truncated') else ''}]"))
+        return 0 if res.get("ok") else 3
+    if action == "send":
+        sid = getattr(args, "session_id", None)
+        data = getattr(args, "data", None)
+        if not sid or data is None:
+            print(ui.err("usage: redstrike shell send <eng> --session ID --data '<keys>' [--newline]"))
+            return 2
+        res = sh.send_input(eng_dir, sid, data, append_newline=bool(getattr(args, "newline", False)),
+                            read_timeout=float(getattr(args, "read_timeout", 0.2)))
+        if getattr(args, "as_json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            print(res.get("output") or "", end="")
+            if not res.get("ok"):
+                print(ui.err(f"send {res.get('status')}: {res.get('reason') or ''}"))
+        return 0 if res.get("ok") else 3
     return 2
 
 
@@ -3895,17 +3960,34 @@ def build_parser() -> argparse.ArgumentParser:
 
     shl = sub.add_parser(
         "shell",
-        help="persistent, scope-gated shell sessions (loopback broker; output survives across calls)")
-    shl.add_argument("action", choices=["open", "run", "list", "close"])
+        help="persistent, scope-gated shell sessions (loopback broker; output survives across "
+             "calls). open --interactive + expect/send drive interactive CLIs (sqlmap/msf/gdb; "
+             "pty, POSIX only)")
+    shl.add_argument("action", choices=["open", "run", "expect", "send", "list", "close"])
     shl.add_argument("engagement", help="engagement id or path")
     shl.add_argument("--session", dest="session_id", help="session id (open: optional; others: required)")
-    shl.add_argument("--command", help="run: command to execute in the persistent shell")
-    shl.add_argument("--timeout", type=float, default=30.0, help="run: timeout seconds (default 30)")
+    # NB: dest must NOT be the default `command` -- the top-level subparsers use dest="command"
+    # for the subcommand name (`_DISPATCH[args.command]`), so a `--command` option would clobber it.
+    shl.add_argument("--command", dest="shell_command",
+                     help="run/open --interactive: command (or initial tool) to execute")
+    shl.add_argument("--timeout", type=float, default=30.0,
+                     help="run/expect: timeout seconds (default 30)")
     shl.add_argument("--no-gate", dest="no_gate", action="store_true",
-                     help="run: operator-only escape hatch bypassing the command scope gate")
+                     help="run/open: operator-only escape hatch bypassing the command scope gate")
     shl.add_argument("--allow-defer", dest="allow_defer", action="store_true",
-                     help="run: evaluate in-scope commands without waiting for approval (out-of-scope "
-                          "is still denied)")
+                     help="run/open: evaluate in-scope commands without waiting for approval "
+                          "(out-of-scope is still denied)")
+    shl.add_argument("--interactive", action="store_true",
+                     help="open: pty-backed interactive session running --command (POSIX only)")
+    shl.add_argument("--buf-cap", type=int, default=0, dest="buf_cap",
+                     help="open --interactive: in-flight output byte cap (default 256000)")
+    shl.add_argument("--pattern", help="expect: regex to wait for in the live interactive output")
+    shl.add_argument("--idle-timeout", type=float, default=2.0, dest="idle_timeout",
+                     help="expect: seconds of no output that counts as idle (default 2)")
+    shl.add_argument("--data", help="send: input (line or raw keys) to write to the live pty")
+    shl.add_argument("--newline", action="store_true", help="send: append a newline to --data")
+    shl.add_argument("--read-timeout", type=float, default=0.2, dest="read_timeout",
+                     help="send: grace seconds to collect immediate output (default 0.2)")
     shl.add_argument("--json", action="store_true", dest="as_json")
 
     mcp_ = sub.add_parser(

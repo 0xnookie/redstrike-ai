@@ -31,7 +31,17 @@ class TestP15Parser(unittest.TestCase):
                          ("drive", "p.json", "RS-1", True, True))
         e = p.parse_args(["shell", "run", "eng", "--session", "s1", "--command", "echo hi",
                           "--allow-defer", "--json"])
-        self.assertEqual((e.action, e.session_id, e.command, e.allow_defer), ("run", "s1", "echo hi", True))
+        # `shell --command` uses dest `shell_command` so it does NOT clobber the subcommand name
+        # (`command` == "shell"); the top-level dispatch keys on args.command.
+        self.assertEqual((e.command, e.action, e.session_id, e.shell_command, e.allow_defer),
+                         ("shell", "run", "s1", "echo hi", True))
+        g = p.parse_args(["shell", "open", "eng", "--interactive", "--command", "sqlmap -u x",
+                          "--session", "s2", "--json"])
+        self.assertEqual((g.command, g.action, g.interactive, g.shell_command),
+                         ("shell", "open", True, "sqlmap -u x"))
+        h = p.parse_args(["shell", "expect", "eng", "--session", "s2", "--pattern", "msf6 > ",
+                          "--idle-timeout", "1.5", "--json"])
+        self.assertEqual((h.action, h.session_id, h.pattern, h.idle_timeout), ("expect", "s2", "msf6 > ", 1.5))
         f = p.parse_args(["mcp", "status", "eng", "--json"])
         self.assertEqual((f.action, f.engagement, f.as_json), ("status", "eng", True))
 

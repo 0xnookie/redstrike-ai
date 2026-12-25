@@ -76,6 +76,61 @@ def _validate_id(session_id: str) -> str:
     return sid
 
 
+# --- interactive (pty) helpers ----------------------------------------------
+# Interactive tools (sqlmap [Y/n], msf6 >, (gdb), *Evil-WinRM* PS>) render terminal escape
+# sequences; strip them so prompt-detection regexes match the human-readable text. Mirrors the
+# existing stdlib pattern in scripts/console_control.py (_ANSI_RE / _strip_ansi).
+_ANSI_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"   # OSC … BEL / ST  (incl. OSC-8 hyperlinks)
+    r"|\x1b[@-Z\\-_]"                       # two-char escapes
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"             # CSI … final byte
+    r"|[\x00-\x08\x0b\x0c\x0e-\x1f]")       # stray control chars (keep \t \n)
+
+# Default in-flight output cap for an interactive session (bytes/chars of ANSI-stripped output
+# held unconsumed). An interactive tool can stream unbounded output; we keep only the most recent
+# tail (prompt detection cares about the latest output) and flag that a truncation happened.
+DEFAULT_BUF_CAP = 256_000
+
+
+def _strip_ansi(s: str) -> str:
+    return _ANSI_RE.sub("", s).replace("\r", "")
+
+
+def _append_capped(buffer: str, chunk: str, cap: int) -> tuple:
+    """Append ``chunk`` to ``buffer`` keeping at most ``cap`` chars (the most recent tail).
+
+    Pure/testable (no I/O). Returns ``(new_buffer, truncated)`` where ``truncated`` is True iff
+    head characters were dropped on this call. A non-positive ``cap`` disables the cap."""
+    combined = buffer + chunk
+    if cap and cap > 0 and len(combined) > cap:
+        return combined[-cap:], True
+    return combined, False
+
+
+def expect_decision(buffer: str, pattern, *, now: float, last_data_at: float,
+                    idle_timeout: float, deadline) -> dict:
+    """Pure decision for the interactive ``expect`` loop -- no pty / no I/O, so it is fully
+    unit-testable cross-platform.
+
+    Given the current *unconsumed* output ``buffer`` (str), a compiled regex ``pattern`` (or
+    ``None`` to wait only for idle/timeout) and the timing state, decide the next state. Returns
+    ``{"state": "match"|"idle"|"timeout"|"pending", "match_end": int|None, "match_start": int|None}``.
+
+    Precedence (documented and tested): a pattern match wins even at the deadline; otherwise an
+    idle window (no new data for >= ``idle_timeout`` seconds) -- the useful "tool reached a prompt
+    and went quiet" signal -- wins over the overall ``deadline`` timeout; else keep waiting.
+    ``idle_timeout`` <= 0 disables idle detection; ``deadline`` ``None`` disables the overall cap."""
+    if pattern is not None:
+        m = pattern.search(buffer)
+        if m:
+            return {"state": "match", "match_end": m.end(), "match_start": m.start()}
+    if idle_timeout and idle_timeout > 0 and (now - last_data_at) >= idle_timeout:
+        return {"state": "idle", "match_end": None, "match_start": None}
+    if deadline is not None and now >= deadline:
+        return {"state": "timeout", "match_end": None, "match_start": None}
+    return {"state": "pending", "match_end": None, "match_start": None}
+
+
 # --- command gate -----------------------------------------------------------
 def gate_command(engagement_dir, command: str, *, defer: bool = True,
                  policy=None, approvals=None, cwd=None) -> dict:
@@ -126,7 +181,8 @@ def gate_command(engagement_dir, command: str, *, defer: bool = True,
 
 # --- broker process ----------------------------------------------------------
 class _ShellBroker:
-    def __init__(self, eng: Path, session_id: str, state_path: Path, *, shell: str | None = None):
+    def __init__(self, eng: Path, session_id: str, state_path: Path, *, shell: str | None = None,
+                 interactive: bool = False, buf_cap: int = 0):
         self.eng = eng
         self.session_id = session_id
         self.state_path = state_path
@@ -139,6 +195,15 @@ class _ShellBroker:
         self._sock: socket.socket | None = None
         self.port = 0
         self.shell_path = ""
+        # Interactive (pty) mode -- POSIX only; see _start_shell_pty / _send / _expect.
+        self.interactive = bool(interactive)      # requested at launch
+        self.buf_cap = int(buf_cap) if buf_cap and int(buf_cap) > 0 else DEFAULT_BUF_CAP
+        self.master_fd: int | None = None
+        self._use_pty = False                      # True iff a pty was actually allocated
+        self._pending = ""                         # unconsumed, ANSI-stripped interactive output
+        self._buf_lock = threading.Lock()
+        self._last_data_at = 0.0
+        self._truncated = False                    # head bytes dropped since last consume
 
     def _start_shell(self) -> None:
         env = dict(os.environ)
@@ -226,6 +291,141 @@ class _ShellBroker:
                 out.append(item if item.endswith("\n") else item + "\n")
             return {"status": status, "output": "".join(out), "exit_code": exit_code}
 
+    # --- interactive (pty) mode ---------------------------------------------
+    def _start_shell_pty(self) -> None:
+        """POSIX-only: run the persistent shell under a pty so interactive sub-prompts
+        (sqlmap ``[Y/n]``, ``msf6 >``, ``(gdb)``, ``*Evil-WinRM* PS>``) can be driven without the
+        marker/one-shot ``_exec`` stalling and killing the session. Mirrors the working stdlib pty
+        pattern in ``scripts/console_control.py`` (``pty.openpty`` + ``Popen`` with the slave as the
+        child's tty + a pump thread + ANSI stripping). Raises on a platform without ``pty``; the
+        caller degrades to pipe mode."""
+        import pty  # POSIX only (Linux/WSL/the future Linux toolbox container); ImportError on Windows
+        env = dict(os.environ)
+        env.setdefault("TERM", "xterm-256color")
+        sh = self.shell_arg or env.get("SHELL") or "/bin/sh"
+        if not Path(sh).is_file():
+            sh = shutil.which(sh) or "/bin/sh"
+        self.shell_path = sh
+        master, slave = pty.openpty()
+        self.proc = subprocess.Popen(
+            [sh], stdin=slave, stdout=slave, stderr=slave, cwd=str(self.eng), env=env,
+            start_new_session=True, close_fds=True,
+        )
+        os.close(slave)  # the child owns the slave tty; the broker keeps the master (read + write)
+        self.master_fd = master
+        self._use_pty = True
+        self._last_data_at = time.time()
+        threading.Thread(target=self._pump_pty, args=(master,), daemon=True).start()
+
+    def _pump_pty(self, fd: int) -> None:
+        """Drain the pty master into the capped in-flight buffer until EOF/close."""
+        try:
+            while not self._stop.is_set():
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    break           # EIO on the master once the child/tty is gone
+                if not data:
+                    break           # EOF
+                text = _strip_ansi(data.decode("utf-8", "replace"))
+                with self._buf_lock:
+                    self._pending, trunc = _append_capped(self._pending, text, self.buf_cap)
+                    if trunc:
+                        self._truncated = True
+                    self._last_data_at = time.time()
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            self.q.put(None)
+
+    def _drain_pending(self, *, consume: bool = True) -> tuple:
+        with self._buf_lock:
+            out = self._pending
+            trunc = self._truncated
+            if consume:
+                self._pending = ""
+                self._truncated = False
+        return out, trunc
+
+    def _send(self, data: str, *, read_timeout: float) -> dict:
+        """Write caller-supplied keystrokes/lines to the live pty and return any output that
+        becomes available within a short grace window.
+
+        GOVERNANCE BLIND SPOT (documented, intentional for Phase 1): follow-up keystrokes carry no
+        target host, so unlike the initial ``open_interactive`` command (which passes the SAME
+        fail-closed scope gate as ``run_command``) they CANNOT be host-gated here. A later
+        egress-enforcement phase (the Linux toolbox container's network boundary) closes this; do
+        not rely on per-keystroke scope gating."""
+        if not self._use_pty or self.master_fd is None:
+            return {"status": "error", "output": "",
+                    "error": "interactive mode unavailable (no pty on this session)"}
+        if self.proc is None or self.proc.poll() is not None:
+            return {"status": "exited", "output": "",
+                    "exit_code": self.proc.returncode if self.proc else None}
+        with self._exec_lock:
+            try:
+                os.write(self.master_fd, str(data).encode("utf-8"))
+            except OSError as e:
+                return {"status": "error", "output": "",
+                        "error": f"pty write failed: {type(e).__name__}: {e}"}
+            if read_timeout and float(read_timeout) > 0:
+                time.sleep(min(2.0, float(read_timeout)))
+            out, trunc = self._drain_pending(consume=True)
+        return {"status": "ok", "output": out, "truncated": trunc}
+
+    def _expect(self, pattern_str, idle_timeout, timeout: float) -> dict:
+        """Wait until the live pty output matches ``pattern_str`` (regex) OR goes idle for
+        ``idle_timeout`` seconds OR the overall ``timeout`` elapses -- whichever first -- then
+        return the output accumulated up to that point and LEAVE THE SESSION ALIVE. The pure
+        decision lives in ``expect_decision`` (unit-tested without a pty)."""
+        if not self._use_pty:
+            return {"status": "error", "output": "",
+                    "error": "interactive mode unavailable (no pty on this session)"}
+        try:
+            pat = re.compile(pattern_str) if pattern_str else None
+        except re.error as e:
+            return {"status": "error", "output": "", "error": f"invalid expect pattern: {e}"}
+        idle = float(idle_timeout or 0)
+        with self._exec_lock:
+            start = time.time()
+            deadline = start + max(0.1, float(timeout))
+            # Measure idle from the start of this call (not from output buffered by a prior call).
+            with self._buf_lock:
+                self._last_data_at = start
+            while True:
+                if self.proc is None or self.proc.poll() is not None:
+                    out, trunc = self._drain_pending(consume=True)
+                    return {"status": "exited", "output": out, "truncated": trunc,
+                            "exit_code": self.proc.returncode if self.proc else None}
+                if self._stop.is_set():
+                    out, trunc = self._drain_pending(consume=True)
+                    return {"status": "closed", "output": out, "truncated": trunc}
+                with self._buf_lock:
+                    buf = self._pending
+                    last = self._last_data_at
+                dec = expect_decision(buf, pat, now=time.time(), last_data_at=last,
+                                      idle_timeout=idle, deadline=deadline)
+                state = dec["state"]
+                if state == "pending":
+                    time.sleep(0.05)
+                    continue
+                # Terminal state: consume output up to the match end (match) or everything
+                # (idle/timeout). Report any dropped head once, then clear the flag.
+                with self._buf_lock:
+                    end = dec.get("match_end")
+                    if state == "match" and end is not None:
+                        out = self._pending[:end]
+                        self._pending = self._pending[end:]
+                    else:
+                        out = self._pending
+                        self._pending = ""
+                    trunc = self._truncated
+                    self._truncated = False
+                return {"status": state, "output": out, "truncated": trunc,
+                        "matched": state == "match"}
+
     def _handle_conn(self, conn: socket.socket) -> None:
         try:
             conn.settimeout(30.0)
@@ -247,10 +447,27 @@ class _ShellBroker:
                 if action == "ping":
                     resp = {"ok": True, "action": "ping", "session_id": self.session_id,
                             "alive": bool(self.proc and self.proc.poll() is None),
-                            "shell": self.shell_path, "port": self.port}
+                            "shell": self.shell_path, "port": self.port,
+                            "interactive": self.interactive, "pty": self._use_pty}
                 elif action == "exec":
-                    r = self._exec(str(req.get("command") or ""), float(req.get("timeout") or 30.0))
-                    resp = {"ok": r.get("status") in ("ok", "exited"), **r}
+                    if self._use_pty:
+                        resp = {"ok": False, "status": "error",
+                                "error": "session is interactive (pty); use send/expect "
+                                         "(exec is marker-based and not available in pty mode)"}
+                    else:
+                        r = self._exec(str(req.get("command") or ""), float(req.get("timeout") or 30.0))
+                        resp = {"ok": r.get("status") in ("ok", "exited"), **r}
+                elif action == "send":
+                    # honor an explicit read_timeout of 0 (write-only, no drain); only default
+                    # when the key is absent -- `x or 0.2` would wrongly rewrite 0.0 to 0.2.
+                    rt = req.get("read_timeout")
+                    rt = 0.2 if rt is None else float(rt)
+                    r = self._send(str(req.get("data") or ""), read_timeout=rt)
+                    resp = {"ok": r.get("status") == "ok", **r}
+                elif action == "expect":
+                    r = self._expect(req.get("pattern"), req.get("idle_timeout"),
+                                     float(req.get("timeout") or 30.0))
+                    resp = {"ok": r.get("status") in ("match", "idle", "exited"), **r}
                 elif action == "close":
                     resp = {"ok": True, "action": "close"}
                     self._stop.set()
@@ -266,7 +483,17 @@ class _ShellBroker:
                 pass
 
     def serve(self) -> int:
-        self._start_shell()
+        # Interactive (pty) mode is POSIX-only (stdlib has no Windows pty). On a platform without
+        # pty we degrade to the default pipe/marker shell; the interactive send/expect actions then
+        # report "interactive mode unavailable". The pipe/marker path is unchanged for normal runs.
+        if self.interactive and os.name != "nt":
+            try:
+                self._start_shell_pty()
+            except (ImportError, OSError, FileNotFoundError):
+                self._use_pty = False
+                self._start_shell()
+        else:
+            self._start_shell()
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", 0))
@@ -285,6 +512,7 @@ class _ShellBroker:
             "shell": self.shell_path,
             "cwd": str(self.eng),
             "created_at": _now_iso(),
+            "interactive": bool(self._use_pty),
         }
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -337,10 +565,13 @@ def _broker_main(argv: list[str]) -> int:
     ap.add_argument("--session-id", required=True)
     ap.add_argument("--state-path", required=True)
     ap.add_argument("--shell", default=None)
+    ap.add_argument("--interactive", action="store_true")
+    ap.add_argument("--buf-cap", type=int, default=0, dest="buf_cap")
     args, _ = ap.parse_known_args(argv)
     eng = _eng(args.engagement)
     sid = _validate_id(args.session_id)
-    return _ShellBroker(eng, sid, Path(args.state_path), shell=args.shell).serve()
+    return _ShellBroker(eng, sid, Path(args.state_path), shell=args.shell,
+                        interactive=bool(args.interactive), buf_cap=int(args.buf_cap or 0)).serve()
 
 
 # --- client API --------------------------------------------------------------
@@ -373,25 +604,11 @@ def _cli_dir() -> str:
     return str(Path(__file__).resolve().parents[1])
 
 
-def open_session(engagement_dir, *, session_id: str | None = None,
-                 shell: str | None = None, wait_seconds: float = 10.0) -> dict:
-    """Open (or return an already-live) persistent shell session for the engagement."""
-    eng = _eng(engagement_dir)
-    if not (eng / "runtime" / "scope.json").is_file():
-        raise FileNotFoundError(
-            "engagement scope record missing (runtime/scope.json) -- refusing to open an "
-            "ungoverned persistent shell (fail-closed)"
-        )
-    sid = _validate_id(session_id) if session_id else "sh-" + uuid.uuid4().hex[:8]
-    sp = _state_path(eng, sid)
-    if sp.is_file():
-        try:
-            st = json.loads(sp.read_text(encoding="utf-8"))
-            ping = _request(st, {"action": "ping"}, timeout=2.0)
-            if ping.get("ok"):
-                return st
-        except Exception:
-            pass
+def _spawn_and_wait(eng: Path, sid: str, sp: Path, *, shell: str | None,
+                    interactive: bool, buf_cap: int, wait_seconds: float) -> dict:
+    """Clear any stale state file, launch a detached broker (pipe/marker by default, or pty
+    interactive when ``interactive``), and wait for it to publish a live, pingable state doc.
+    Shared by ``open_session`` and ``open_interactive`` so the launch/wait path stays identical."""
     _state_dir(eng).mkdir(parents=True, exist_ok=True)
     if sp.is_file():
         try:
@@ -402,6 +619,10 @@ def open_session(engagement_dir, *, session_id: str | None = None,
             "--engagement", str(eng), "--session-id", sid, "--state-path", str(sp)]
     if shell:
         argv += ["--shell", shell]
+    if interactive:
+        argv += ["--interactive"]
+        if buf_cap and int(buf_cap) > 0:
+            argv += ["--buf-cap", str(int(buf_cap))]
     env = dict(os.environ)
     prev = env.get("PYTHONPATH")
     env["PYTHONPATH"] = _cli_dir() + (os.pathsep + prev if prev else "")
@@ -434,6 +655,98 @@ def open_session(engagement_dir, *, session_id: str | None = None,
     except Exception:
         pass
     raise TimeoutError("shell broker did not become ready in time")
+
+
+def open_session(engagement_dir, *, session_id: str | None = None,
+                 shell: str | None = None, wait_seconds: float = 10.0) -> dict:
+    """Open (or return an already-live) persistent shell session for the engagement."""
+    eng = _eng(engagement_dir)
+    if not (eng / "runtime" / "scope.json").is_file():
+        raise FileNotFoundError(
+            "engagement scope record missing (runtime/scope.json) -- refusing to open an "
+            "ungoverned persistent shell (fail-closed)"
+        )
+    sid = _validate_id(session_id) if session_id else "sh-" + uuid.uuid4().hex[:8]
+    sp = _state_path(eng, sid)
+    if sp.is_file():
+        try:
+            st = json.loads(sp.read_text(encoding="utf-8"))
+            ping = _request(st, {"action": "ping"}, timeout=2.0)
+            if ping.get("ok"):
+                return st
+        except Exception:
+            pass
+    return _spawn_and_wait(eng, sid, sp, shell=shell, interactive=False, buf_cap=0,
+                           wait_seconds=wait_seconds)
+
+
+def open_interactive(engagement_dir, command: str, *, session_id: str | None = None,
+                     shell: str | None = None, buf_cap: int = 0, wait_seconds: float = 10.0,
+                     gate: bool = True, defer: bool = True, policy=None, approvals=None,
+                     cwd=None, read_timeout: float = 0.3) -> dict:
+    """Open a pty-backed interactive persistent shell and run an initial (gated) command/tool.
+
+    POSIX-only: Python's stdlib has no Windows pty, so on Windows this returns
+    ``{"ok": False, "status": "unavailable", ...}`` WITHOUT launching anything -- callers keep
+    using ``run_command`` (the unchanged pipe/marker mode). The initial ``command`` passes through
+    the SAME fail-closed scope gate as ``run_command`` BEFORE the tool starts (constraint); a
+    denial/deferral returns without launching a broker. Follow-up keystrokes sent via ``send_input``
+    carry no target host and are NOT host-gated -- a known blind spot a later egress-enforcement
+    phase closes (see ``_ShellBroker._send``)."""
+    eng = _eng(engagement_dir)
+    if os.name == "nt":
+        return {"ok": False, "status": "unavailable", "session_id": session_id, "output": "",
+                "reason": "interactive pty mode is unavailable on this platform (POSIX pty "
+                          "required); use `shell run` (pipe/marker mode) instead"}
+    if not (eng / "runtime" / "scope.json").is_file():
+        raise FileNotFoundError(
+            "engagement scope record missing (runtime/scope.json) -- refusing to open an "
+            "ungoverned interactive shell (fail-closed)"
+        )
+    if gate:
+        dec = gate_command(eng, command, defer=defer, policy=policy, approvals=approvals, cwd=cwd)
+        if dec.get("decision") != "pass":
+            status = "denied" if dec.get("decision") == "deny" else "deferred"
+            _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "action": "open_interactive",
+                           "command": str(command)[:2000], "status": status,
+                           "reason": dec.get("reason", "")})
+            return {"ok": False, "status": status, "session_id": session_id,
+                    "decision": dec.get("decision"), "reason": dec.get("reason", ""), "output": ""}
+    sid = _validate_id(session_id) if session_id else "psh-" + uuid.uuid4().hex[:8]
+    sp = _state_path(eng, sid)
+    # A live session with this explicit id is a conflict (we must run the initial command fresh).
+    if sp.is_file():
+        try:
+            prev = json.loads(sp.read_text(encoding="utf-8"))
+            if _request(prev, {"action": "ping"}, timeout=2.0).get("ok"):
+                return {"ok": False, "status": "conflict", "session_id": sid, "output": "",
+                        "reason": f"interactive session '{sid}' already live; close it first"}
+        except Exception:
+            pass
+    st = _spawn_and_wait(eng, sid, sp, shell=shell, interactive=True, buf_cap=buf_cap,
+                         wait_seconds=wait_seconds)
+    # Write the (already-gated) initial command into the pty and grab the immediate output.
+    initial = ""
+    try:
+        resp = _request(st, {"action": "send", "data": str(command) + "\n",
+                             "read_timeout": float(read_timeout)}, timeout=15.0)
+        initial = resp.get("output", "")
+        if not resp.get("ok") and resp.get("error"):
+            # pty unavailable (degraded on a pty-less POSIX host): surface honestly, tear down.
+            close_session(eng, sid)
+            return {"ok": False, "status": "unavailable", "session_id": sid, "output": initial,
+                    "reason": resp.get("error")}
+    except Exception as e:  # noqa: BLE001
+        close_session(eng, sid)
+        return {"ok": False, "status": "unavailable", "session_id": sid, "output": "",
+                "reason": f"{type(e).__name__}: {e}"}
+    out = dict(st)
+    out.update({"ok": True, "status": "opened", "session_id": sid, "interactive": True,
+                "initial_output": initial})
+    _log_row(eng, {"ts": _now_iso(), "session_id": sid, "action": "open_interactive",
+                   "command": str(command)[:2000], "status": "opened",
+                   "output": str(initial)[:4000]})
+    return out
 
 
 def _log_row(eng: Path, row: dict) -> None:
@@ -478,6 +791,67 @@ def run_command(engagement_dir, session_id: str, command: str, *, timeout: float
         out["reason"] = resp["error"]
     _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "command": str(command)[:2000],
                    "status": out["status"], "exit_code": out.get("exit_code"),
+                   "output": str(out.get("output", ""))[:4000]})
+    return out
+
+
+def send_input(engagement_dir, session_id: str, data: str, *, append_newline: bool = False,
+               read_timeout: float = 0.2, timeout: float = 35.0) -> dict:
+    """Write caller-supplied input (a line or raw keys) to a live interactive (pty) session and
+    return any immediately-available output.
+
+    NOTE (governance blind spot, documented in ``_ShellBroker._send``): keystrokes sent here are
+    NOT re-run through the scope gate -- only the initial ``open_interactive`` command is gated.
+    A later egress-enforcement phase closes this; do not rely on per-keystroke host gating."""
+    eng = _eng(engagement_dir)
+    st = _load_state(eng, session_id)
+    payload = str(data) + ("\n" if append_newline else "")
+    try:
+        resp = _request(st, {"action": "send", "data": payload, "read_timeout": float(read_timeout)},
+                        timeout=timeout)
+    except Exception as e:  # noqa: BLE001  broker gone -> fail closed, honestly unavailable
+        out = {"ok": False, "status": "unavailable", "session_id": session_id, "output": "",
+               "reason": f"{type(e).__name__}: {e}"}
+        _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "action": "send",
+                       "status": "unavailable", "reason": out["reason"]})
+        return out
+    out = {"ok": bool(resp.get("ok")),
+           "status": resp.get("status", "error" if not resp.get("ok") else "ok"),
+           "session_id": session_id, "output": resp.get("output", ""),
+           "truncated": bool(resp.get("truncated")), "exit_code": resp.get("exit_code")}
+    if resp.get("error"):
+        out["reason"] = resp["error"]
+    _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "action": "send",
+                   "status": out["status"], "output": str(out.get("output", ""))[:4000]})
+    return out
+
+
+def expect_output(engagement_dir, session_id: str, *, pattern: str | None = None,
+                  idle_timeout: float = 2.0, timeout: float = 30.0) -> dict:
+    """Wait on a live interactive (pty) session until its output matches ``pattern`` (regex) OR
+    goes idle for ``idle_timeout`` seconds OR the overall ``timeout`` elapses -- whichever first --
+    and return the output accumulated up to that point WITHOUT closing the session."""
+    eng = _eng(engagement_dir)
+    st = _load_state(eng, session_id)
+    try:
+        resp = _request(st, {"action": "expect", "pattern": pattern,
+                             "idle_timeout": float(idle_timeout or 0), "timeout": float(timeout)},
+                        timeout=max(5.0, float(timeout) + 5.0))
+    except Exception as e:  # noqa: BLE001  broker gone -> fail closed, honestly unavailable
+        out = {"ok": False, "status": "unavailable", "session_id": session_id, "output": "",
+               "reason": f"{type(e).__name__}: {e}"}
+        _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "action": "expect",
+                       "status": "unavailable", "reason": out["reason"]})
+        return out
+    out = {"ok": bool(resp.get("ok")),
+           "status": resp.get("status", "error" if not resp.get("ok") else "ok"),
+           "session_id": session_id, "matched": bool(resp.get("matched")),
+           "output": resp.get("output", ""), "truncated": bool(resp.get("truncated")),
+           "exit_code": resp.get("exit_code")}
+    if resp.get("error"):
+        out["reason"] = resp["error"]
+    _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "action": "expect",
+                   "status": out["status"], "matched": out["matched"],
                    "output": str(out.get("output", ""))[:4000]})
     return out
 
@@ -551,7 +925,8 @@ def main(argv=None) -> int:
     if "--broker" in argv:
         return _broker_main(argv)
     ap = argparse.ArgumentParser(description="persistent, scope-gated shell sessions")
-    ap.add_argument("action", choices=["open", "run", "list", "close"])
+    ap.add_argument("action", choices=["open", "open-interactive", "run", "expect", "send",
+                                        "list", "close"])
     ap.add_argument("engagement")
     ap.add_argument("--session", dest="session_id")
     ap.add_argument("--command")
@@ -559,10 +934,28 @@ def main(argv=None) -> int:
     ap.add_argument("--no-gate", action="store_true")
     ap.add_argument("--allow-defer", action="store_true",
                     help="gate with defer=False (in-scope commands pass without approval; out-of-scope still denied)")
+    ap.add_argument("--interactive", action="store_true",
+                    help="open: pty-backed interactive session (POSIX only)")
+    ap.add_argument("--buf-cap", type=int, default=0, dest="buf_cap",
+                    help="open-interactive: in-flight output byte cap (default 256000)")
+    ap.add_argument("--pattern", help="expect: regex to wait for in the live output")
+    ap.add_argument("--idle-timeout", type=float, default=2.0, dest="idle_timeout",
+                    help="expect: seconds of no output that counts as idle (default 2)")
+    ap.add_argument("--data", help="send: input to write to the live pty")
+    ap.add_argument("--newline", action="store_true", help="send: append a newline to --data")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args, rest = ap.parse_known_args(argv)
     eng = _eng(args.engagement)
-    if args.action == "open":
+    if args.action in ("open", "open-interactive"):
+        if args.action == "open-interactive" or args.interactive:
+            cmd = args.command if args.command is not None else " ".join(rest or [])
+            if not cmd:
+                print("--command (the initial tool) is required for open-interactive", file=sys.stderr)
+                return 2
+            res = open_interactive(eng, cmd, session_id=args.session_id, buf_cap=args.buf_cap,
+                                   defer=not args.allow_defer, gate=not args.no_gate)
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else (2 if res.get("status") in ("denied", "deferred") else 3)
         st = open_session(eng, session_id=args.session_id)
         print(json.dumps(st if args.as_json else {"session_id": st["session_id"], "port": st["port"],
                                                    "shell": st.get("shell")}, indent=2))
@@ -576,6 +969,21 @@ def main(argv=None) -> int:
             return 2
         print(json.dumps(close_session(eng, args.session_id), indent=2))
         return 0
+    if args.action == "expect":
+        if not args.session_id:
+            print("--session is required for expect", file=sys.stderr)
+            return 2
+        res = expect_output(eng, args.session_id, pattern=args.pattern,
+                            idle_timeout=args.idle_timeout, timeout=args.timeout)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 3
+    if args.action == "send":
+        if not args.session_id or args.data is None:
+            print("--session and --data are required for send", file=sys.stderr)
+            return 2
+        res = send_input(eng, args.session_id, args.data, append_newline=args.newline)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 3
     if not args.session_id:
         print("--session is required for run", file=sys.stderr)
         return 2
