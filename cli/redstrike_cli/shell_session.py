@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
 import queue
@@ -787,6 +788,11 @@ def open_interactive(engagement_dir, command: str, *, session_id: str | None = N
     _log_row(eng, {"ts": _now_iso(), "session_id": sid, "action": "open_interactive",
                    "command": str(command)[:2000], "status": "opened",
                    "output": str(initial)[:4000]})
+    # Phase 4: open_interactive builds a LOCAL pty session (container interactive execs flow through
+    # send_input, attested above), so this is container-only and no-ops for a local broker. Kept for
+    # uniformity across the three exec entry points and to cover a future container initial-command.
+    _emit_toolbox_exec(eng, st, command, action="open_interactive", decision="pass",
+                       status="opened", exit_code=None)
     return out
 
 
@@ -811,6 +817,120 @@ def _load_toolbox():
     spec.loader.exec_module(mod)
     _TOOLBOX = mod
     return mod
+
+
+# --- provenance (Phase 4): sign toolbox executions + the egress lifecycle -----------------------
+# Container-toolbox commands and the egress provision/teardown/override events previously left only
+# the unsigned runtime/shell_log.jsonl trail. These best-effort helpers fold them into the
+# launcher-signed receipt stream (scripts/provenance.py -> runtime/provenance/receipts/), so the
+# existing `provenance --attest` manifest + `--verify` cover them. ALL emission is fail-safe: a
+# provenance failure logs nothing and returns, never breaking command execution or teardown.
+_PROVENANCE = None
+
+
+def _provenance_mod():
+    """Best-effort path-load scripts/provenance.py (the Ed25519 receipt signer lives outside the
+    installed CLI package, two levels up from this file -- same convention as _load_toolbox). Returns
+    the module, or None on any failure (so every emit path degrades to a no-op). Cached on success."""
+    global _PROVENANCE
+    if _PROVENANCE is not None:
+        return _PROVENANCE
+    try:
+        import importlib.util
+        repo = Path(__file__).resolve().parents[2]
+        p = repo / "scripts" / "provenance.py"
+        if not p.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("rs_shell_provenance", str(p))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PROVENANCE = mod
+        return mod
+    except Exception:
+        return None
+
+
+def _state_is_container(st) -> bool:
+    return isinstance(st, dict) and (st.get("mode") == "container" or bool(st.get("container")))
+
+
+def _egress_digest(egress) -> str | None:
+    """A stable SHA-256 over the RESOLVED egress posture (network/subnet/table/allowed_count/
+    unresolved) -- binds the allowlist without storing the full destination list. None on failure."""
+    try:
+        if not isinstance(egress, dict):
+            return None
+        sub = {k: egress.get(k) for k in ("network", "subnet", "table", "allowed_count", "unresolved")}
+        return hashlib.sha256(json.dumps(sub, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    except Exception:
+        return None
+
+
+def _emit_toolbox_exec(eng: Path, st, command, *, action: str, decision: str,
+                       status=None, exit_code=None) -> None:
+    """Best-effort: sign a `toolbox-exec` receipt for a command confirmed run through a CONTAINER
+    session, and append a custody line to runtime/audit.jsonl. Local-broker sessions are host-side
+    and already covered by the scope-gate chain of custody, so this only fires for container mode.
+    NO SECRETS: the command is bound by SHA-256 + a redacted/truncated string (never the raw bytes).
+    Never raises."""
+    try:
+        if not _state_is_container(st):
+            return
+        cont = st.get("container") or {}
+        cmd = str(command or "")
+        cmd_sha = hashlib.sha256(cmd.encode("utf-8")).hexdigest()
+        try:
+            cmd_red = auditmod.redact_text(cmd)[:2000]
+        except Exception:
+            cmd_red = cmd[:2000]
+        try:
+            targets = scope_gate_mod.extract_targets(cmd)
+        except Exception:
+            targets = []
+        try:
+            host = socket.gethostname()
+        except Exception:
+            host = ""
+        prov = _provenance_mod()
+        if prov is not None:
+            try:
+                prov.emit_toolbox_exec_safe(
+                    eng, session_id=st.get("session_id"), mode="container",
+                    container=cont.get("name"), command_sha256=cmd_sha, command_redacted=cmd_red,
+                    targets=targets, gate_decision=decision, status=status, exit_code=exit_code,
+                    action=action, interactive=bool(cont.get("interactive")), host=host)
+            except Exception:
+                pass   # a broken signer must never drop the independent custody line below
+        # Custody line in the same log as the scope-gate chain of custody (schema:
+        # skills/_contract/audit.schema.json). Additive + best-effort; no receipt_id so the
+        # completion gate's execution-receipt reader ignores it.
+        try:
+            tgt = cont.get("name") or "container"
+            if targets:
+                tgt = f"{tgt}:{targets[0]}"
+            scope_gate_mod._append_audit(eng / "runtime", actor="toolbox", action="exec",
+                                         target=tgt, detail=f"{action} {cmd_red}"[:300], sha256=cmd_sha)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _emit_egress_event_safe(eng: Path, **kwargs) -> None:
+    """Best-effort: sign an `egress-event` receipt for a point in the container egress lifecycle.
+    Never raises."""
+    try:
+        prov = _provenance_mod()
+        if prov is None:
+            return
+        if "host" not in kwargs:
+            try:
+                kwargs["host"] = socket.gethostname()
+            except Exception:
+                kwargs["host"] = ""
+        prov.emit_egress_event_safe(eng, **kwargs)
+    except Exception:
+        pass
 
 
 def _default_container_launch(argv: list[str], eng: Path, env: dict) -> subprocess.Popen:
@@ -888,6 +1008,21 @@ def _container_teardown(state: dict):
             (tb or _load_toolbox()).teardown_egress_network(egress)
         except Exception:
             pass
+    # Attest the egress teardown (best-effort). The engagement dir is recovered from the session
+    # state's cwd (set by _write_container_state); the minimal {"container": ...} dicts the early
+    # open-failure paths pass carry no cwd, so those simply skip emission.
+    try:
+        eng_cwd = state.get("cwd") if isinstance(state, dict) else None
+        if eng_cwd and isinstance(egress, dict) and (
+                egress.get("table") or egress.get("network") or egress.get("override")):
+            _emit_egress_event_safe(
+                Path(eng_cwd), event="teardown", container=name,
+                network=egress.get("network"), table=egress.get("table"),
+                subnet=egress.get("subnet"), allowed_count=egress.get("allowed_count"),
+                enforced=bool(egress.get("enforced")), override=bool(egress.get("override")),
+                allowlist_digest=_egress_digest(egress))
+    except Exception:
+        pass
     return rc
 
 
@@ -906,6 +1041,8 @@ def _establish_egress(eng: Path, tb, *, enforce_egress: bool, allow_unrestricted
     if not enforce_egress:
         _log_row(eng, {"ts": _now_iso(), "action": "egress", "status": "disabled",
                        "note": "egress enforcement disabled by caller (internal)"})
+        _emit_egress_event_safe(eng, event="disabled", enforced=False, override=False,
+                                reason="disabled by caller")
         return {"enforced": False, "override": False, "reason": "disabled by caller"}
 
     enforceable, detail = tb.egress_enforceable()
@@ -915,6 +1052,8 @@ def _establish_egress(eng: Path, tb, *, enforce_egress: bool, allow_unrestricted
         p = tb.record_egress_override(eng / "runtime", operator=operator, detail=det, reason=reason)
         _log_row(eng, {"ts": _now_iso(), "action": "egress", "status": "override-unrestricted",
                        "reason": reason, "detail": det, "override_record": str(p)})
+        _emit_egress_event_safe(eng, event="override", enforced=False, override=True,
+                                network=net_name, reason=reason, detail=det, operator=operator)
         return {"enforced": False, "override": True, "reason": reason, "detail": det,
                 "override_record": str(p)}
 
@@ -944,6 +1083,10 @@ def _establish_egress(eng: Path, tb, *, enforce_egress: bool, allow_unrestricted
                    "network": state.get("network"), "subnet": state.get("subnet"),
                    "table": state.get("table"), "allowed_count": state.get("allowed_count"),
                    "unresolved": state.get("unresolved")})
+    _emit_egress_event_safe(eng, event="provision", enforced=True, override=False,
+                            network=state.get("network"), table=state.get("table"),
+                            subnet=state.get("subnet"), allowed_count=state.get("allowed_count"),
+                            allowlist_digest=_egress_digest(state))
     return state
 
 
@@ -1099,6 +1242,10 @@ def run_command(engagement_dir, session_id: str, command: str, *, timeout: float
     _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "command": str(command)[:2000],
                    "status": out["status"], "exit_code": out.get("exit_code"),
                    "output": str(out.get("output", ""))[:4000]})
+    # Phase 4: the command reached the broker (the gate passed above, defaulting to this path only on
+    # a resp) -- sign a toolbox-exec receipt for container sessions. Best-effort / container-only.
+    _emit_toolbox_exec(eng, st, command, action="run_command", decision="pass",
+                       status=out.get("status"), exit_code=out.get("exit_code"))
     return out
 
 
@@ -1130,6 +1277,11 @@ def send_input(engagement_dir, session_id: str, data: str, *, append_newline: bo
         out["reason"] = resp["error"]
     _log_row(eng, {"ts": _now_iso(), "session_id": session_id, "action": "send",
                    "status": out["status"], "output": str(out.get("output", ""))[:4000]})
+    # Phase 4: keystrokes to a container interactive session are NOT host-gated (documented blind
+    # spot) -- the egress boundary constrains them, and this signs that they happened. decision is
+    # recorded honestly as "ungated". Best-effort / container-only.
+    _emit_toolbox_exec(eng, st, data, action="send_input", decision="ungated",
+                       status=out.get("status"), exit_code=out.get("exit_code"))
     return out
 
 

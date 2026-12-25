@@ -379,6 +379,99 @@ def emit_dispatch_safe(eng, **kwargs):
 
 
 # =================================================================================================
+# Toolbox-execution + egress-lifecycle receipts (Phase 4: the container toolbox)
+# =================================================================================================
+# Commands executed through the hardened container toolbox (cli/redstrike_cli/shell_session.py) and
+# the per-engagement egress boundary provisioned for it previously left no SIGNED trail -- only the
+# shell session's own runtime/shell_log.jsonl (an in-engagement, unsigned file). These emitters fold
+# both into the launcher-signed receipt stream under runtime/provenance/receipts/, so the existing
+# --attest manifest and --verify cover them like dispatch/verdict receipts. Callers MUST use the
+# *_safe wrappers on the hot path -- a provenance failure must never break command execution or
+# teardown (mirrors emit_dispatch_safe). NO SECRET VALUES: the command is bound by SHA-256 plus a
+# redacted/truncated string the caller prepares (the raw command never reaches this module).
+def emit_toolbox_exec(eng, *, session_id=None, mode="container", container=None,
+                      command_sha256=None, command_redacted=None, targets=None,
+                      gate_decision=None, status=None, exit_code=None, action=None,
+                      interactive=None, host=None, key_path=None) -> dict:
+    """Emit + persist a signed ``toolbox-exec`` receipt for ONE command confirmed run through a
+    container toolbox session. Binds the engagement/session/container, the command SHA-256 + a
+    redacted/truncated command string (NEVER the raw command/secret), the extracted target host(s),
+    the gate decision, the exit/status, a timestamp and the operator host."""
+    payload = {
+        "ts": _utcnow(),
+        "engagement": Path(eng).name,
+        "session_id": session_id,
+        "mode": str(mode or ""),
+        "action": action,
+        "container": container,
+        "command_sha256": command_sha256,
+        "command_redacted": command_redacted,
+        "targets": list(targets or []),
+        "gate_decision": gate_decision,
+        "status": status,
+        "exit_code": exit_code,
+        "interactive": interactive,
+        "host": host,
+    }
+    env = sign_envelope("toolbox-exec", payload, key_path=key_path)
+    _write_receipt(eng, _safe_seq_name("toolbox-exec"), env)
+    return env
+
+
+def emit_toolbox_exec_safe(eng, **kwargs):
+    """Non-raising ``toolbox-exec`` emitter for the shell hot path (a receipt failure never breaks a
+    command). A command SHA-256 is required (nothing to attest without it)."""
+    try:
+        if not str(kwargs.get("command_sha256") or "").strip():
+            return None
+        return emit_toolbox_exec(eng, **kwargs)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def emit_egress_event(eng, *, event=None, container=None, network=None, table=None,
+                      subnet=None, allowlist_digest=None, allowed_count=None, enforced=None,
+                      override=None, reason=None, detail=None, operator=None, host=None,
+                      key_path=None) -> dict:
+    """Emit + persist a signed ``egress-event`` receipt for one point in the container egress
+    lifecycle (``event`` in provision | teardown | override | disabled). Binds the engagement, the
+    container/network/nft-table name, the resolved allowlist DIGEST (a hash, not the full list), and
+    whether egress was ENFORCED vs OVERRIDDEN -- so the network boundary a container ran under is on
+    the signed engagement record."""
+    payload = {
+        "ts": _utcnow(),
+        "engagement": Path(eng).name,
+        "event": str(event or ""),
+        "container": container,
+        "network": network,
+        "table": table,
+        "subnet": subnet,
+        "allowlist_digest": allowlist_digest,
+        "allowed_count": allowed_count,
+        "enforced": enforced,
+        "override": override,
+        "reason": reason,
+        "detail": detail,
+        "operator": operator,
+        "host": host,
+    }
+    env = sign_envelope("egress-event", payload, key_path=key_path)
+    _write_receipt(eng, _safe_seq_name("egress-event"), env)
+    return env
+
+
+def emit_egress_event_safe(eng, **kwargs):
+    """Non-raising ``egress-event`` emitter (an egress receipt failure never breaks provision or
+    teardown). An ``event`` is required."""
+    try:
+        if not str(kwargs.get("event") or "").strip():
+            return None
+        return emit_egress_event(eng, **kwargs)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# =================================================================================================
 # Verdict attestation
 # =================================================================================================
 _VERDICT_GLOBS = (
@@ -791,7 +884,8 @@ def verify_engagement(eng) -> dict:
     mpath = eng_p / MANIFEST_REL
     result = {
         "present": False, "ok": True, "errors": [], "receipt_count": 0,
-        "dispatch_count": 0, "verdict_count": 0, "manifest_ok": None,
+        "dispatch_count": 0, "verdict_count": 0, "toolbox_exec_count": 0,
+        "egress_event_count": 0, "manifest_ok": None,
         "pubkey": None, "verdicts_covered": 0, "ledger_entries": 0, "ledger_attested": 0,
     }
     receipt_files = sorted(rdir.glob("*.json")) if rdir.is_dir() else []
@@ -823,6 +917,8 @@ def verify_engagement(eng) -> dict:
     result["receipt_count"] = len(receipts)
     result["dispatch_count"] = by_kind.get("dispatch", 0)
     result["verdict_count"] = by_kind.get("verdict", 0)
+    result["toolbox_exec_count"] = by_kind.get("toolbox-exec", 0)
+    result["egress_event_count"] = by_kind.get("egress-event", 0)
 
     # manifest: signed, lists every receipt file with matching sha256, no unlisted receipts
     if mpath.is_file():
@@ -1009,8 +1105,9 @@ def main(argv=None) -> int:
             print("VERIFY: no provenance receipts (legacy engagement — nothing to verify)")
         elif res.get("ok"):
             print(f"VERIFY OK: {res['receipt_count']} receipt(s) ({res['dispatch_count']} dispatch, "
-                  f"{res['verdict_count']} verdict), {res['verdicts_covered']} verdict file(s) covered, "
-                  f"{res['ledger_attested']}/{res['ledger_entries']} ledger entries attested")
+                  f"{res['verdict_count']} verdict, {res['toolbox_exec_count']} toolbox-exec, "
+                  f"{res['egress_event_count']} egress-event), {res['verdicts_covered']} verdict "
+                  f"file(s) covered, {res['ledger_attested']}/{res['ledger_entries']} ledger entries attested")
         else:
             print(f"VERIFY FAIL: {len(res['errors'])} provenance error(s)")
             for e in res["errors"]:
