@@ -3131,6 +3131,38 @@ def cmd_shell(args, repo: Path) -> int:
                 print(ui.kv("  port", str(r.get("port"))))
         return 0
     if action == "open":
+        # Container open (Phase 2): the scope-gated broker runs INSIDE a hardened container,
+        # published to host loopback only; the existing run/send/expect verbs drive it transparently
+        # and `shell close` tears the container down. --interactive opens a pty (send/expect) broker.
+        if bool(getattr(args, "container", False)):
+            try:
+                res = sh.open_container_session(
+                    eng_dir, session_id=getattr(args, "session_id", None),
+                    image=getattr(args, "image", None),
+                    host_port=int(getattr(args, "host_port", 0) or 0) or None,
+                    interactive=bool(getattr(args, "interactive", False)),
+                    buf_cap=int(getattr(args, "buf_cap", 0) or 0),
+                    env_file=getattr(args, "env_file", None) or None)
+            except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as e:
+                print(ui.err(str(e)))
+                return 2
+            if getattr(args, "as_json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                c = res.get("container") or {}
+                print(ui.ok(f"container shell session {res['session_id']} opened "
+                            f"(broker in container; loopback 127.0.0.1:{res.get('port')}, scope-gated)"))
+                print(ui.kv("container", str(c.get("name"))))
+                print(ui.kv("image", str(c.get("image"))))
+                if bool(getattr(args, "interactive", False)):
+                    print(ui.info("drive it: redstrike shell expect/send <eng> --session " +
+                                  str(res["session_id"])))
+                else:
+                    print(ui.info("run: redstrike shell run <eng> --session " +
+                                  str(res["session_id"]) + " --command '<cmd>'"))
+                print(ui.info("close (tears the container down): redstrike shell close <eng> "
+                              "--session " + str(res["session_id"])))
+            return 0
         # Interactive (pty) open runs an initial, scope-gated tool and keeps the session alive for
         # send/expect (POSIX only; on Windows open_interactive returns status 'unavailable').
         if bool(getattr(args, "interactive", False)):
@@ -3981,6 +4013,16 @@ def build_parser() -> argparse.ArgumentParser:
                      help="open: pty-backed interactive session running --command (POSIX only)")
     shl.add_argument("--buf-cap", type=int, default=0, dest="buf_cap",
                      help="open --interactive: in-flight output byte cap (default 256000)")
+    shl.add_argument("--container", action="store_true",
+                     help="open: run the scope-gated broker INSIDE a hardened Kali container "
+                          "(published to host loopback only); `shell close` tears the container down. "
+                          "Combine with --interactive for a pty (send/expect) container session.")
+    shl.add_argument("--image", default=None,
+                     help="open --container: container image (default redstrike-ai:latest)")
+    shl.add_argument("--host-port", type=int, default=0, dest="host_port",
+                     help="open --container: host loopback port to publish (default: a free port)")
+    shl.add_argument("--env-file", default=None, dest="env_file",
+                     help="open --container: env file with provider auth (not passed on the cmdline)")
     shl.add_argument("--pattern", help="expect: regex to wait for in the live interactive output")
     shl.add_argument("--idle-timeout", type=float, default=2.0, dest="idle_timeout",
                      help="expect: seconds of no output that counts as idle (default 2)")

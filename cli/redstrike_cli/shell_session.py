@@ -45,6 +45,15 @@ LOG_REL = "runtime/shell_log.jsonl"
 _SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _BROKERS: dict = {}   # (eng path, session_id) -> Popen (kept so Windows does not warn; reaped on close)
 
+# Bind discipline (mirrors scripts/console_control.py bind_guard): a loopback bind is always allowed;
+# a non-loopback bind (e.g. 0.0.0.0 inside the Phase-2 container, published to host loopback only)
+# requires an explicit allow flag -- fail-closed otherwise so the broker is never put on the network.
+_LOOPBACK_BINDS = frozenset({"127.0.0.1", "::1", "localhost", ""})
+
+
+def _bind_is_loopback(host) -> bool:
+    return str(host or "").strip().lower() in _LOOPBACK_BINDS
+
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -182,12 +191,20 @@ def gate_command(engagement_dir, command: str, *, defer: bool = True,
 # --- broker process ----------------------------------------------------------
 class _ShellBroker:
     def __init__(self, eng: Path, session_id: str, state_path: Path, *, shell: str | None = None,
-                 interactive: bool = False, buf_cap: int = 0):
+                 interactive: bool = False, buf_cap: int = 0, bind_host: str = "127.0.0.1",
+                 bind_port: int = 0, token: str | None = None, allow_non_loopback: bool = False):
         self.eng = eng
         self.session_id = session_id
         self.state_path = state_path
         self.shell_arg = shell
-        self.token = secrets.token_urlsafe(24)
+        # A caller-supplied token (Phase-2 container broker: the host generates it and injects it by
+        # env so both ends share it) else a fresh random one (the default local path).
+        self.token = token or secrets.token_urlsafe(24)
+        # Bind target: loopback:ephemeral by default (local broker). The container broker binds a
+        # fixed port on 0.0.0.0 (published to host loopback) and must pass allow_non_loopback.
+        self.bind_host = bind_host or "127.0.0.1"
+        self.bind_port = int(bind_port or 0)
+        self.allow_non_loopback = bool(allow_non_loopback)
         self.proc: subprocess.Popen | None = None
         self.q: "queue.Queue[str | None]" = queue.Queue()
         self._exec_lock = threading.Lock()
@@ -486,6 +503,14 @@ class _ShellBroker:
         # Interactive (pty) mode is POSIX-only (stdlib has no Windows pty). On a platform without
         # pty we degrade to the default pipe/marker shell; the interactive send/expect actions then
         # report "interactive mode unavailable". The pipe/marker path is unchanged for normal runs.
+        # Fail-closed bind policy BEFORE starting a shell: never put the broker on a non-loopback
+        # address unless the launcher explicitly allowed it (the container case, published to host
+        # loopback only). Mirrors scripts/console_control.py's bind_guard.
+        if not _bind_is_loopback(self.bind_host) and not self.allow_non_loopback:
+            sys.stderr.write(
+                f"shell broker: refusing to bind non-loopback address {self.bind_host!r} -- pass "
+                "--allow-non-loopback (the container is published to host loopback only)\n")
+            return 3
         if self.interactive and os.name != "nt":
             try:
                 self._start_shell_pty()
@@ -496,7 +521,7 @@ class _ShellBroker:
             self._start_shell()
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((self.bind_host, self.bind_port))
         sock.listen(16)
         sock.settimeout(0.25)
         self._sock = sock
@@ -504,7 +529,7 @@ class _ShellBroker:
         doc = {
             "session_id": self.session_id,
             "engagement": self.eng.name,
-            "host": "127.0.0.1",
+            "host": self.bind_host,
             "port": self.port,
             "token": self.token,
             "pid": os.getpid(),
@@ -567,11 +592,27 @@ def _broker_main(argv: list[str]) -> int:
     ap.add_argument("--shell", default=None)
     ap.add_argument("--interactive", action="store_true")
     ap.add_argument("--buf-cap", type=int, default=0, dest="buf_cap")
+    ap.add_argument("--bind", default="127.0.0.1", help="bind address (default loopback)")
+    ap.add_argument("--port", type=int, default=0, help="bind port (default ephemeral)")
+    ap.add_argument("--token-env", default=None, dest="token_env",
+                    help="read the bearer token from this env var instead of generating one "
+                         "(Phase-2 container broker: shared with the host launcher)")
+    ap.add_argument("--allow-non-loopback", action="store_true", dest="allow_non_loopback",
+                    help="permit a non-loopback bind (container published to host loopback only)")
     args, _ = ap.parse_known_args(argv)
     eng = _eng(args.engagement)
+    # Fail-closed: the broker refuses to start without an engagement scope record -- the same
+    # discipline the host-side open_* enforce, repeated here because the container broker is reached
+    # over a published port (belt-and-suspenders; the local happy path always has scope.json).
+    if not (eng / "runtime" / "scope.json").is_file():
+        sys.stderr.write("shell broker: runtime/scope.json missing -- refusing to start (fail-closed)\n")
+        return 3
     sid = _validate_id(args.session_id)
+    token = os.environ.get(args.token_env) if args.token_env else None
     return _ShellBroker(eng, sid, Path(args.state_path), shell=args.shell,
-                        interactive=bool(args.interactive), buf_cap=int(args.buf_cap or 0)).serve()
+                        interactive=bool(args.interactive), buf_cap=int(args.buf_cap or 0),
+                        bind_host=args.bind, bind_port=int(args.port or 0), token=token,
+                        allow_non_loopback=bool(args.allow_non_loopback)).serve()
 
 
 # --- client API --------------------------------------------------------------
@@ -749,6 +790,172 @@ def open_interactive(engagement_dir, command: str, *, session_id: str | None = N
     return out
 
 
+# --- container session (Phase 2): broker in a hardened container, driven from the host ----------
+def _load_toolbox():
+    """Load scripts/toolbox_sandbox.py by path (the installed CLI does not ship scripts/ as a
+    package). Repo root is two levels up from cli/redstrike_cli/shell_session.py."""
+    import importlib.util
+    repo = Path(__file__).resolve().parents[2]
+    p = repo / "scripts" / "toolbox_sandbox.py"
+    if not p.is_file():
+        raise FileNotFoundError(f"toolbox_sandbox launcher not found at {p}")
+    spec = importlib.util.spec_from_file_location("rs_toolbox_sandbox", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _default_container_launch(argv: list[str], eng: Path, env: dict) -> subprocess.Popen:
+    """Launch the ``docker run`` (container broker) as a detached host process, mirroring the local
+    broker launch in ``_spawn_and_wait`` (detached so it survives across CLI invocations; tracked in
+    ``_BROKERS`` and reaped on close). Teardown later removes the container by name."""
+    kw: dict = {}
+    if os.name == "nt":
+        flags = 0
+        for name in ("CREATE_NEW_PROCESS_GROUP", "DETACHED_PROCESS", "CREATE_NO_WINDOW"):
+            flags |= int(getattr(subprocess, name, 0) or 0)
+        kw["creationflags"] = flags
+    else:
+        kw["start_new_session"] = True
+    return subprocess.Popen(argv, cwd=str(eng), env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+
+
+def _write_container_state(eng: Path, sid: str, *, host_port: int, token: str, image: str,
+                           container: dict, pid=None) -> dict:
+    """Write the host-side session state file for a container session. This is the canonical state
+    the existing client verbs read (host=127.0.0.1, the published host port, the shared token), plus
+    a ``mode='container'`` marker + a ``container`` block so ``close_session`` tears the container
+    down. (The in-container broker writes its OWN state file to the container tmpfs, not here.)"""
+    doc = {
+        "session_id": sid,
+        "engagement": eng.name,
+        "host": "127.0.0.1",
+        "port": int(host_port),
+        "token": token,
+        "pid": pid,
+        "shell_pid": None,
+        "shell": f"container:{image}",
+        "cwd": str(eng),
+        "created_at": _now_iso(),
+        "interactive": bool(container.get("interactive")),
+        "mode": "container",
+        "container": container,
+    }
+    sp = _state_path(eng, sid)
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(sp, json.dumps(doc, indent=2) + "\n")
+    try:
+        os.chmod(sp, 0o600)
+    except Exception:
+        pass
+    return doc
+
+
+def _container_teardown(state: dict):
+    """Stop+remove the container backing a container session (best-effort, never raises). Factored
+    out as a module function so tests can stub it without a Docker daemon."""
+    name = None
+    try:
+        if isinstance(state, dict):
+            name = (state.get("container") or {}).get("name")
+    except Exception:
+        name = None
+    if not name:
+        return None
+    try:
+        return _load_toolbox().teardown_container(name, run=True)
+    except Exception:
+        return None
+
+
+def open_container_session(engagement_dir, *, session_id: str | None = None, image: str | None = None,
+                           host_port: int | None = None, container_port: int | None = None,
+                           interactive: bool = False, buf_cap: int = 0, uid: int = 1000,
+                           gid: int = 1000, env_file=None, network: str = "bridge",
+                           memory: str = "4g", cpus: str = "2", pids_limit: int = 512,
+                           wait_seconds: float = 40.0, egress_rules=None, launcher=None) -> dict:
+    """Launch the Phase-1 shell broker INSIDE a hardened Kali container and record a normal session
+    state file so the EXISTING ``run_command`` / ``send_input`` / ``expect_output`` / ``close_session``
+    drive it transparently over the published loopback port.
+
+    Topology: the control plane (and the fail-closed scope gate) stays on the HOST; only the broker
+    runs in the container, where the Linux tools live. The broker is published to HOST LOOPBACK ONLY
+    (``127.0.0.1:<host_port>``) with a per-session bearer token injected by env (never on the docker
+    argv). ``interactive=False`` opens a pipe/marker broker (``run_command`` works); ``interactive=True``
+    opens a pty broker (``send_input`` / ``expect_output`` work). ``close_session`` on the returned
+    session TEARS THE CONTAINER DOWN. Fail-closed: refuses without ``runtime/scope.json``.
+    ``egress_rules`` must be ``None`` (Phase-3 seam -- see scripts/toolbox_sandbox.apply_egress)."""
+    eng = _eng(engagement_dir)
+    if not (eng / "runtime" / "scope.json").is_file():
+        raise FileNotFoundError(
+            "engagement scope record missing (runtime/scope.json) -- refusing to open an "
+            "ungoverned container shell (fail-closed)"
+        )
+    tb = _load_toolbox()
+    image = image or tb.DEFAULT_IMAGE
+    container_port = int(container_port or tb.DEFAULT_CONTAINER_PORT)
+    sid = _validate_id(session_id) if session_id else "csh-" + uuid.uuid4().hex[:8]
+    sp = _state_path(eng, sid)
+    # Idempotent: a live container session with this id -> return it.
+    if sp.is_file():
+        try:
+            st = json.loads(sp.read_text(encoding="utf-8"))
+            if _request(st, {"action": "ping"}, timeout=2.0).get("ok"):
+                return st
+        except Exception:
+            pass
+    token = secrets.token_urlsafe(24)
+    host_port = int(host_port or tb.free_loopback_port())
+    cname = f"redstrike-shell-{tb._safe_name(eng.name)}-{uuid.uuid4().hex[:8]}"
+    argv = tb.build_broker_argv(
+        eng, host_port=host_port, session_id=sid, image=image, container_port=container_port,
+        token_env=tb.BROKER_ENV_TOKEN, interactive=bool(interactive), buf_cap=int(buf_cap or 0),
+        uid=uid, gid=gid, env_file=env_file, network=network, name=cname, memory=memory, cpus=cpus,
+        pids_limit=pids_limit, egress_rules=egress_rules,
+    )
+    env = dict(os.environ)
+    env[tb.BROKER_ENV_TOKEN] = token                 # injected by env; NOT on argv (see ps-safety)
+    launch = launcher or _default_container_launch
+    _state_dir(eng).mkdir(parents=True, exist_ok=True)
+    proc = launch(argv, eng, env)
+    _BROKERS[(str(eng), sid)] = proc
+    container = {"name": cname, "image": image, "host_port": int(host_port),
+                 "container_port": int(container_port), "network": network,
+                 "interactive": bool(interactive)}
+    # Wait for the published port to answer a token-authenticated ping.
+    probe = {"host": "127.0.0.1", "port": int(host_port), "token": token}
+    deadline = time.time() + max(1.0, float(wait_seconds))
+    ready = False
+    while time.time() < deadline:
+        try:
+            if _request(probe, {"action": "ping"}, timeout=2.0).get("ok"):
+                ready = True
+                break
+        except Exception:
+            pass
+        if proc is not None and getattr(proc, "poll", lambda: None)() is not None:
+            _container_teardown({"container": container})
+            _BROKERS.pop((str(eng), sid), None)
+            raise RuntimeError("container shell broker exited early (see the container logs)")
+        time.sleep(0.3)
+    if not ready:
+        _container_teardown({"container": container})
+        _BROKERS.pop((str(eng), sid), None)
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        raise TimeoutError("container shell broker did not become ready in time")
+    doc = _write_container_state(eng, sid, host_port=host_port, token=token, image=image,
+                                 container=container, pid=getattr(proc, "pid", None))
+    _log_row(eng, {"ts": _now_iso(), "session_id": sid, "action": "open_container",
+                   "status": "opened", "container": cname})
+    out = dict(doc)
+    out.update({"ok": True, "status": "opened", "session_id": sid})
+    return out
+
+
 def _log_row(eng: Path, row: dict) -> None:
     try:
         line = auditmod.redact_text(json.dumps(row) + "\n")
@@ -868,6 +1075,30 @@ def close_session(engagement_dir, session_id: str) -> dict:
             _request(st, {"action": "close"}, timeout=3.0)
         except Exception:
             pass
+        # Container session: tear the container down (the in-container broker + its published port
+        # go with it). The host OWNS this state file (the broker's own state lives on container
+        # tmpfs), so remove it directly rather than waiting for the broker to unlink it.
+        if isinstance(st, dict) and (st.get("mode") == "container" or st.get("container")):
+            _container_teardown(st)
+            result["status"] = "torn_down"
+            try:
+                if sp.is_file():
+                    sp.unlink()
+            except OSError:
+                pass
+            proc = _BROKERS.pop((str(eng), sid), None)
+            if proc is not None:
+                try:
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+            _log_row(eng, {"ts": _now_iso(), "session_id": sid, "action": "close_container",
+                           "status": "torn_down"})
+            return result
         # The broker removes its own state file after terminating the shell process (releasing the
         # engagement cwd). Wait briefly for that clean shutdown so callers can remove/move the dir.
         deadline = time.time() + 3.0
