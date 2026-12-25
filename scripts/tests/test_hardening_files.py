@@ -13,7 +13,13 @@ class TestContainerHardeningFiles(unittest.TestCase):
         self.assertIn("USER redstrike", t)
         self.assertIn("useradd -m -u ${REDSTRIKE_UID}", t)
         self.assertIn("HOME=/home/redstrike", t)
-        self.assertIn("chown -R redstrike:redstrike /opt/redstrike /home/redstrike", t)
+        # Ownership is set in the layers that WRITE the files (not one final recursive chown, which
+        # copies the whole roster into a new layer and ~doubles the image on disk — see issue #245):
+        #   - the repo via COPY --chown, the roster via a chown folded into the install RUN.
+        self.assertIn("COPY --chown=redstrike:redstrike . /opt/redstrike", t)
+        self.assertIn("chown -R redstrike:redstrike /home/redstrike", t)
+        # Guard against the image-doubling regression: no separate recursive chown of the repo tree.
+        self.assertNotIn("chown -R redstrike:redstrike /opt/redstrike /home/redstrike", t)
         self.assertNotIn("GOPATH=/root/go", t)
 
     def test_compose_hardened_no_root_auth_paths(self):

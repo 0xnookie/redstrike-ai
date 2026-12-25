@@ -1775,6 +1775,9 @@ def main() -> int:
     print(f"  token  : {token}")
     print(f"  use    : send  Authorization: Bearer {token}  on every /api/* request")
     print(f"  (Ctrl+C to stop)\n")
+    # Flush the banner explicitly: under Docker (no TTY) stdout is block-buffered, so without this the
+    # randomly generated token can stay stuck in the buffer and never reach `docker compose logs`.
+    sys.stdout.flush()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

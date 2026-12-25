@@ -22,7 +22,10 @@ docker/.env
 
 # docs-only assets (not needed at runtime):
 assets
-benchmark
+benchmark/*
+# …except the demo fixtures: `redstrike demo` loads benchmark/fixtures/fp-trap at runtime, so keep
+# that subtree in the build context (excluding the dir itself would also exclude it, hence benchmark/*).
+!benchmark/fixtures
 
 .DS_Store
 Thumbs.db
