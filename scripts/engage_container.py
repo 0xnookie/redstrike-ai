@@ -43,6 +43,43 @@ def _safe_name(s: str) -> str:
     return n[:48] or "engagement"
 
 
+def hardened_flags(
+    *,
+    uid: int = 1000,
+    gid: int = 1000,
+    memory: str = "4g",
+    cpus: str = "2",
+    pids_limit: int = 512,
+    network: str = "bridge",
+    workdir: str = CONTAINER_REPO,
+) -> list[str]:
+    """The hardened `docker run` flags every Redstrike container runner shares.
+
+    Pure; returns ONLY the security/resource flags (no image, command, name, mount or port). Kept in
+    ONE place so a second runner (``scripts/toolbox_sandbox.py``, Phase 2's host-driven container
+    broker) reuses the exact same sandbox and cannot silently weaken it: `--cap-drop ALL` + only
+    `NET_RAW`, `no-new-privileges`, read-only rootfs with noexec/nosuid tmpfs for `/tmp`,
+    `/home/redstrike` and `/run`, pids/memory/cpu caps, non-root uid/gid."""
+    return [
+        "--user", f"{int(uid)}:{int(gid)}",
+        "--cap-drop", "ALL",
+        "--cap-add", "NET_RAW",
+        "--security-opt", "no-new-privileges:true",
+        "--pids-limit", str(int(pids_limit)),
+        "--memory", str(memory),
+        "--cpus", str(cpus),
+        "--read-only",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=512m",
+        "--tmpfs", "/home/redstrike:rw,noexec,nosuid,size=128m",
+        "--tmpfs", "/run:rw,noexec,nosuid,size=64m",
+        "--workdir", str(workdir),
+        "--network", str(network),
+        "-e", "PYTHONDONTWRITEBYTECODE=1",
+        "-e", f"REDSTRIKE_REPO={CONTAINER_REPO}",
+        "-e", "HOME=/home/redstrike",
+    ]
+
+
 def build_run_argv(
     engagement_dir,
     *,
@@ -64,26 +101,9 @@ def build_run_argv(
     cmd = ["redstrike", "--no-banner", "--no-color", "run", eng_id, "--autonomous"]
     if extra_command:
         cmd.extend(str(x) for x in extra_command)
-    argv = [
-        "docker", "run", "--rm",
-        "--name", cname,
-        "--user", f"{int(uid)}:{int(gid)}",
-        "--cap-drop", "ALL",
-        "--cap-add", "NET_RAW",
-        "--security-opt", "no-new-privileges:true",
-        "--pids-limit", str(int(pids_limit)),
-        "--memory", str(memory),
-        "--cpus", str(cpus),
-        "--read-only",
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=512m",
-        "--tmpfs", "/home/redstrike:rw,noexec,nosuid,size=128m",
-        "--tmpfs", "/run:rw,noexec,nosuid,size=64m",
-        "--workdir", CONTAINER_REPO,
-        "--network", str(network),
-        "-e", "PYTHONDONTWRITEBYTECODE=1",
-        "-e", f"REDSTRIKE_REPO={CONTAINER_REPO}",
-        "-e", "HOME=/home/redstrike",
-    ]
+    argv = ["docker", "run", "--rm", "--name", cname]
+    argv += hardened_flags(uid=uid, gid=gid, memory=memory, cpus=cpus,
+                           pids_limit=pids_limit, network=network)
     if env_file:
         argv += ["--env-file", str(Path(env_file).resolve())]
     argv += [
