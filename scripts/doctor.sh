@@ -147,9 +147,11 @@ env_checks() {
   # 5) Python libs for the gate/console. Both optional — the gate ships a built-in validator and
   #    the console a bundled scope reader — but jsonschema gives full-spec finding validation and
   #    PyYAML a correct scope.yaml parse (the mini-reader mangles some inline lists like `cidrs: []`).
+  # Probe the SAME interpreter the redstrike CLI runs under (passed by preflight) so this line can't
+  # contradict the CLI's own "python: PyYAML/jsonschema" check; fall back to python3 for a bare run.
   for lib in jsonschema yaml; do
     name="$lib"; [ "$lib" = yaml ] && name="PyYAML"
-    if python3 -c "import $lib" >/dev/null 2>&1; then
+    if "${REDSTRIKE_PYTHON:-python3}" -c "import $lib" >/dev/null 2>&1; then
       printf '  %s✓ %-22s%s %spresent%s\n' "$G" "python: $name" "$X" "$D" "$X"
     else
       printf '  %s⚙ %-22s%s %snot installed — built-in fallback in use (pip install '"'"'redstrike-cli[validate]'"'"')%s\n' "$D" "python: $name" "$X" "$D" "$X"

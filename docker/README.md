@@ -60,6 +60,9 @@ In `docker/.env`, give Claude **one** of:
   ```sh
   docker compose -f docker/docker-compose.yml run --rm redstrike claude login
   ```
+  Recent Claude Code opens its interactive app rather than a bare prompt — type `/login` inside it to
+  start the sign-in, then exit once it reports you're logged in (the login is saved in the `claude-auth`
+  volume).
 
 Pin the model with `ANTHROPIC_MODEL=claude-opus-5-5` (already set in the example).
 
@@ -109,7 +112,8 @@ docker compose -f docker/docker-compose.yml up
 Then:
 
 1. Open **http://localhost:8788** in your browser.
-2. Copy the **token** printed in the compose logs.
+2. Copy the **token** printed in the compose logs. (Prefer a stable token you choose? Set
+   `REDSTRIKE_CONSOLE_TOKEN` in `docker/.env` and that value is used instead of a random one.)
 3. Go to **Control plane** in the sidebar and paste the token (held only in the browser tab).
 4. **New engagement** → fill client + in-scope domain(s)/CIDR(s) + who authorized it, and tick the
    written-authorization box (this is the same assertion as the CLI's

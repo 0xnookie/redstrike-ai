@@ -34,10 +34,11 @@ class Check:
     detail: str
 
 
-def _run(cmd: list[str], timeout: int = 20, cwd: str | None = None) -> tuple[int, str, str]:
+def _run(cmd: list[str], timeout: int = 20, cwd: str | None = None,
+         env: dict | None = None) -> tuple[int, str, str]:
     try:
         p = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, check=False
+            cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, check=False, env=env
         )
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
     except FileNotFoundError:
@@ -177,7 +178,11 @@ def run_doctor(repo_root: Path, args: list[str] | None = None) -> tuple[int, str
         return 2, f"doctor.sh not found at {script}"
     if not bash:
         return 127, "bash not found — run `scripts/doctor.sh` on a Linux/WSL2 host"
-    rc, out, err = _run([bash, str(script), *(args or [])], timeout=120, cwd=str(repo_root))
+    # Point doctor.sh's optional-lib probe at the SAME interpreter the CLI runs under, so its
+    # "python: PyYAML/jsonschema" line can't contradict preflight's own check (which uses this
+    # interpreter) when a bare `python3` on PATH differs from the one running redstrike.
+    env = {**os.environ, "REDSTRIKE_PYTHON": sys.executable}
+    rc, out, err = _run([bash, str(script), *(args or [])], timeout=120, cwd=str(repo_root), env=env)
     return rc, (out + ("\n" + err if err else ""))
 
 

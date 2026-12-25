@@ -140,16 +140,11 @@ def _check_container_posture(repo: Path) -> list[dict]:
 def _check_bind_addresses(repo: Path, env: dict) -> list[dict]:
     checks: list[dict] = []
     env_host = str(env.get("REDSTRIKE_CONSOLE_HOST") or "").strip()
-    if env_host and not _is_loopback(env_host):
-        checks.append(_check(
-            "console_bind_env", "warn",
-            f"REDSTRIKE_CONSOLE_HOST={env_host!r} is non-loopback; the control-plane guard refuses "
-            f"that bind unless --allow-non-loopback is explicitly passed (or it is published to host "
-            f"loopback in a container)"))
-    else:
-        checks.append(_check("console_bind_env", "ok",
-                             f"REDSTRIKE_CONSOLE_HOST={(env_host or '127.0.0.1 (default)')}"))
 
+    # Parse the compose port publish FIRST: a non-loopback *container* bind (compose sets
+    # REDSTRIKE_CONSOLE_HOST=0.0.0.0 so Docker's published loopback port can reach it) is the
+    # documented, safe pattern as long as the port is published to the host loopback only. Knowing
+    # that lets the env check below downgrade instead of warning on every container run.
     compose = repo / "docker" / "docker-compose.yml"
     port_issue = None
     if compose.is_file():
@@ -168,6 +163,25 @@ def _check_bind_addresses(repo: Path, env: dict) -> list[dict]:
                 # compose short-syntax with no host IP publishes on 0.0.0.0
                 port_issue = val
                 break
+    compose_loopback_only = compose.is_file() and port_issue is None
+
+    if env_host and not _is_loopback(env_host):
+        if compose_loopback_only:
+            checks.append(_check(
+                "console_bind_env", "ok",
+                f"REDSTRIKE_CONSOLE_HOST={env_host!r} is a non-loopback container bind, but "
+                f"docker-compose publishes the port to host loopback only — the documented container "
+                f"pattern (the bearer token + Host/Origin checks are the access control)"))
+        else:
+            checks.append(_check(
+                "console_bind_env", "warn",
+                f"REDSTRIKE_CONSOLE_HOST={env_host!r} is non-loopback; the control-plane guard refuses "
+                f"that bind unless --allow-non-loopback is explicitly passed (or it is published to host "
+                f"loopback in a container)"))
+    else:
+        checks.append(_check("console_bind_env", "ok",
+                             f"REDSTRIKE_CONSOLE_HOST={(env_host or '127.0.0.1 (default)')}"))
+
     if port_issue:
         checks.append(_check("console_bind_compose", "fail",
                              f"docker/docker-compose.yml publishes port on a non-loopback host "

@@ -30,6 +30,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     REDSTRIKE_REPO=/opt/redstrike \
     GOPATH=/home/redstrike/go \
     PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
     PATH=/usr/local/bin:/home/redstrike/.local/bin:/home/redstrike/go/bin:/home/redstrike/.cargo/bin:/home/redstrike/.pdtm/go/bin:/home/redstrike/redstrike-tools/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 # 1) Base prerequisites: package managers (for the tool installers) + the Bash-sandbox deps the
@@ -63,21 +64,24 @@ WORKDIR /opt/redstrike
 #      docker compose -f docker/docker-compose.yml build --build-arg REDSTRIKE_INSTALL_ARGS="recon web ad cloud"
 ARG REDSTRIKE_INSTALL_ARGS=--core
 COPY scripts/tools.manifest scripts/install.sh scripts/doctor.sh /opt/redstrike/scripts/
-# The build toolchain (Go/Rust/C compilers + Ruby headers) is needed ONLY to COMPILE the Go/Rust/C
-# tools in the roster. Install it, build the roster, then PURGE the compilers in the SAME layer so
+# The build toolchain (Go/Rust/C compilers + Ruby/OpenSSL/Python3 dev headers) is needed ONLY to
+# COMPILE the Go/Rust/C tools in the roster — libssl-dev unblocks the Rust openssl-sys crate (e.g. x8)
+# and python3-dev provides Python.h for C-extension builds (e.g. netifaces/cffi). Install it, build
+# the roster, then PURGE the compilers + headers in the SAME layer so
 # they do not bloat the final single-stage image — the compiled tool binaries and the Ruby runtime
 # stay. (A later runtime `install.sh` re-adds a toolchain on demand, so nothing is lost for opt-ins.)
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       golang-go rustc cargo ruby ruby-dev \
-      build-essential pkg-config libpcap-dev; \
+      build-essential pkg-config libpcap-dev libssl-dev python3-dev; \
     bash scripts/install.sh ${REDSTRIKE_INSTALL_ARGS} -y || true; \
-    apt-get purge -y golang-go rustc cargo ruby-dev build-essential pkg-config libpcap-dev; \
+    apt-get purge -y golang-go rustc cargo ruby-dev build-essential pkg-config libpcap-dev libssl-dev python3-dev; \
     apt-get autoremove -y; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /home/redstrike/go/pkg /home/redstrike/.cargo/registry /home/redstrike/.cargo/git \
-           /home/redstrike/.cache/go-build /tmp/* /var/tmp/*
+           /home/redstrike/.cache/go-build /tmp/* /var/tmp/*; \
+    chown -R redstrike:redstrike /home/redstrike
 
 # 4) Provider CLIs — AFTER the toolchain, so refreshing the engine doesn't rebuild the big layer.
 #    - Claude Code  -> the ONE live engine today; always installed.
@@ -100,8 +104,10 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLI_CHANNEL}"; \
     fi; \
     npm cache clean --force
 
-# 5) The rest of the framework.
-COPY . /opt/redstrike
+# 5) The rest of the framework. COPY --chown sets ownership in THIS layer (writing the files), so the
+#    final stage needs no `chown -R` over the repo — a separate recursive chown would copy every file
+#    into a new layer and roughly double the image on disk (see the roster chown folded into step 3).
+COPY --chown=redstrike:redstrike . /opt/redstrike
 
 # 6) The redstrike CLI on PATH, with this repo baked in as the engagement home.
 RUN REDSTRIKE_PREFIX=/usr/local bash cli/install.sh || true
@@ -125,12 +131,22 @@ PY
 # 7) Prebuild the console (Next.js static export) so the first open is instant.
 #    `npm ci` enforces console/package-lock.json (reproducible), unlike `npm install`.
 RUN npm --prefix console ci && npm --prefix console run build \
-    && npm cache clean --force
+    && npm cache clean --force \
+    && chown -R redstrike:redstrike console
 
 # 8) Entrypoint: start the control plane (or exec a passed command, e.g. `claude login`).
+#    Pre-create the provider auth dirs so a FIRST-mount named volume (claude-auth / codex-auth /
+#    gemini-auth in docker-compose.yml) inherits uid 1000 ownership from the image — otherwise Docker
+#    creates the mountpoint root-owned and the uid-1000 container (cap_drop ALL) can't write its login.
+#    Ownership of the roster (/home/redstrike) and the repo (/opt/redstrike) is already set in the
+#    layers that wrote them (steps 3/5/7), so this stage chowns ONLY the dirs it just created — a
+#    recursive chown here would re-copy the whole roster into a new layer and bloat the image.
 RUN install -m 0755 docker/entrypoint.sh /usr/local/bin/redstrike-entrypoint \
     && mkdir -p /opt/redstrike/engagements \
-    && chown -R redstrike:redstrike /opt/redstrike /home/redstrike
+               /home/redstrike/.claude /home/redstrike/.codex /home/redstrike/.gemini \
+    && chown redstrike:redstrike \
+               /opt/redstrike/engagements \
+               /home/redstrike/.claude /home/redstrike/.codex /home/redstrike/.gemini
 
 # Non-root by default (P1.1): the image now runs as uid/gid 1000 (`redstrike`). Auth volumes in
 # docker-compose.yml are mounted under /home/redstrike (NOT /root).
