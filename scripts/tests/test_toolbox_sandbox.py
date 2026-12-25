@@ -117,18 +117,32 @@ class TestToolboxSandboxArgv(unittest.TestCase):
             self.assertNotIn("ANTHROPIC_API_KEY=secret", s)
             self.assertIn(str(envf.resolve()), s)
 
-    def test_phase3_egress_seam_is_noop_and_rejects_rules(self):
+    def test_apply_egress_none_noop_accepts_valid_rejects_malformed(self):
         with tempfile.TemporaryDirectory() as d:
             eng = self._eng(d)
-            # None today -> builds fine (no-op hook)
+            # None -> no-op (pure argv building never touches the firewall)
             tb.build_broker_argv(eng, host_port=1, session_id="csh-abc", egress_rules=None)
             self.assertIsNone(tb.apply_egress("c", None))
-            # a non-None ruleset is rejected (can't masquerade as enforcement yet)
-            with self.assertRaises(NotImplementedError):
-                tb.apply_egress("c", {"allow": ["1.2.3.4"]})
-            with self.assertRaises(NotImplementedError):
+            # a malformed "ruleset" (not a build_egress_ruleset dict) is REJECTED (ValueError now,
+            # not the Phase-2 NotImplementedError) so a half-built allowlist can't masquerade
+            for bad in ({"allow": ["1.2.3.4"]}, {"nft": "x"}, {"table": "t"}, "nope", 123):
+                with self.assertRaises(ValueError):
+                    tb.apply_egress("c", bad)
+            with self.assertRaises(ValueError):
                 tb.build_broker_argv(eng, host_port=1, session_id="csh-abc",
                                      egress_rules={"allow": []})
+            # a VALID ruleset is ACCEPTED: run=False renders the nft text (no firewall change),
+            # and the pure builder now builds with it present
+            rs = {"table": "redstrike_egress_x", "nft": "table inet redstrike_egress_x {}\n"}
+            self.assertEqual(tb.apply_egress("redstrike_egress_x", rs, run=False), rs["nft"])
+            argv = tb.build_broker_argv(eng, host_port=1, session_id="csh-abc", egress_rules=rs)
+            self.assertIn("redstrike_cli.shell_session", argv)
+            # run=True goes through the injected nft runner (no real nft needed)
+            seen = {}
+            rc = tb.apply_egress("redstrike_egress_x", rs, run=True,
+                                 nft_runner=lambda text: seen.update(text=text) or 0)
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen["text"], rs["nft"])
 
     def test_teardown_argv(self):
         self.assertEqual(tb.build_teardown_argv("redstrike-shell-x"),
@@ -158,6 +172,258 @@ class TestToolboxSandboxArgv(unittest.TestCase):
             eng = pathlib.Path(d) / "empty"
             (eng / "runtime").mkdir(parents=True)
             self.assertEqual(tb.main(["--engagement", str(eng), "--json"]), 2)
+
+
+# A realistic scope projection (runtime/scope.json shape): one concrete domain + an in-scope CIDR,
+# with an out_of_scope CIDR that must be subtracted. DNS is injected (no network).
+_SCOPE = {
+    "in_scope": {"domains": ["app.acme.test"], "cidrs": ["203.0.113.0/24"],
+                 "urls": ["https://portal.acme.test/login"]},
+    "out_of_scope": {"domains": [], "cidrs": ["198.51.100.12/32"]},
+}
+_ANSWERS = {"app.acme.test": ["198.51.100.10", "198.51.100.12"],   # .12 is in out_of_scope -> dropped
+            "portal.acme.test": ["198.51.100.20"]}
+
+
+def _scope_eng(d, scope=_SCOPE):
+    eng = pathlib.Path(d) / "acme-2026-12"
+    (eng / "runtime").mkdir(parents=True)
+    (eng / "runtime" / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+    return eng
+
+
+class TestEgressRuleset(unittest.TestCase):
+    def _resolver(self, h, _p):
+        return _ANSWERS.get(h, [])
+
+    def test_table_name_unique_and_nft_safe(self):
+        # derived from the docker network name (which has '-' + uuid); nft table names allow only
+        # [A-Za-z0-9_], and two engagements get distinct tables
+        t1 = tb.egress_table_name("redstrike-egrnet-acme-2026-12-aabbccdd")
+        t2 = tb.egress_table_name("redstrike-egrnet-other-eng-11223344")
+        self.assertTrue(t1.startswith(tb.EGRESS_TABLE_PREFIX + "_"))
+        self.assertNotIn("-", t1)
+        self.assertRegex(t1, r"^[A-Za-z0-9_]+$")
+        self.assertNotEqual(t1, t2)
+
+    def test_build_ruleset_wires_egress_allowlist_and_renders_table(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = _scope_eng(d)
+            rs = tb.build_egress_ruleset(eng, tag="redstrike-egrnet-acme-x",
+                                         subnet="10.244.0.0/24", resolver=self._resolver)
+            # in-scope CIDR + resolved concrete hosts present; out-of-scope IP subtracted
+            self.assertIn("203.0.113.0/24", rs["allowed"])
+            self.assertIn("198.51.100.10/32", rs["allowed"])
+            self.assertIn("198.51.100.20/32", rs["allowed"])
+            self.assertNotIn("198.51.100.12/32", rs["allowed"])
+            # full nft table: idempotent preamble + default-drop + allow set + v6 untouched
+            nft = rs["nft"]
+            self.assertIn(f"add table inet {rs['table']}", nft)
+            self.assertIn(f"delete table inet {rs['table']}", nft)
+            self.assertIn("meta nfproto ipv6 return", nft)
+            self.assertIn("ip saddr != 10.244.0.0/24 return", nft)
+            self.assertIn("ip daddr @allowed_v4 accept", nft)
+            self.assertIn("counter drop", nft)
+            self.assertIn("203.0.113.0/24", nft)
+
+    def test_build_ruleset_fail_closed_on_empty_or_unresolvable(self):
+        with tempfile.TemporaryDirectory() as d:
+            # empty in_scope -> nothing resolves -> refuse
+            eng = _scope_eng(d, {"in_scope": {}, "out_of_scope": {}})
+            with self.assertRaises(tb.EgressError):
+                tb.build_egress_ruleset(eng, tag="t", subnet="10.0.0.0/24",
+                                        resolver=lambda h, p: [])
+        with tempfile.TemporaryDirectory() as d:
+            # a domain that does not resolve, no CIDR -> unresolvable -> refuse
+            eng = _scope_eng(d, {"in_scope": {"domains": ["nope.acme.test"]}, "out_of_scope": {}})
+            with self.assertRaises(tb.EgressError):
+                tb.build_egress_ruleset(eng, tag="t", subnet="10.0.0.0/24",
+                                        resolver=lambda h, p: [])
+        with tempfile.TemporaryDirectory() as d:
+            # no scope file at all -> refuse
+            eng = pathlib.Path(d) / "noscope"
+            eng.mkdir()
+            with self.assertRaises(tb.EgressError):
+                tb.build_egress_ruleset(eng, tag="t", subnet="10.0.0.0/24",
+                                        resolver=self._resolver)
+
+    def test_build_ruleset_fail_closed_when_v4less_or_bad_subnet(self):
+        with tempfile.TemporaryDirectory() as d:
+            # only a v6 CIDR in scope, but the container network is v4-only -> refuse
+            eng = _scope_eng(d, {"in_scope": {"cidrs": ["2001:db8::/48"]}, "out_of_scope": {}})
+            with self.assertRaises(tb.EgressError):
+                tb.build_egress_ruleset(eng, tag="t", subnet="10.0.0.0/24",
+                                        resolver=lambda h, p: [])
+        with tempfile.TemporaryDirectory() as d:
+            eng = _scope_eng(d)
+            with self.assertRaises(tb.EgressError):
+                tb.build_egress_ruleset(eng, tag="t", subnet="not-a-subnet",
+                                        resolver=self._resolver)
+
+
+class TestEgressEnforceabilityAndDocker(unittest.TestCase):
+    def test_egress_enforceable_detects_platform(self):
+        ok, detail = tb.egress_enforceable()
+        self.assertIsInstance(ok, bool)
+        self.assertTrue(detail)
+        if tb.os.name == "nt":
+            self.assertFalse(ok)
+            self.assertIn("Windows", detail)
+
+    def test_network_argv_and_teardown_argv(self):
+        self.assertEqual(tb.build_network_create_argv("net1", subnet="10.9.0.0/24"),
+                         ["docker", "network", "create", "--driver", "bridge",
+                          "--subnet", "10.9.0.0/24", "net1"])
+        self.assertEqual(tb.build_network_create_argv("net1")[:5],
+                         ["docker", "network", "create", "--driver", "bridge"])
+        self.assertEqual(tb.build_network_rm_argv("net1"), ["docker", "network", "rm", "net1"])
+        self.assertEqual(tb.build_egress_teardown_argv("redstrike_egress_t"),
+                         ["nft", "delete", "table", "inet", "redstrike_egress_t"])
+        # a bare tag is prefixed into a full table name
+        self.assertEqual(tb.build_egress_teardown_argv("acme")[-1], tb.egress_table_name("acme"))
+
+    def test_inspect_network_subnet_parses_first_v4(self):
+        calls = []
+
+        def runner(argv):
+            calls.append(argv)
+            return 0, "2001:db8::/64 10.244.3.0/24 \n"
+        self.assertEqual(tb.inspect_network_subnet("net1", runner=runner), "10.244.3.0/24")
+        self.assertIn("inspect", calls[0])
+        # failure -> '' (caller fails closed)
+        self.assertEqual(tb.inspect_network_subnet("net1", runner=lambda a: (1, "")), "")
+
+
+class TestProvisionAndTeardown(unittest.TestCase):
+    def _resolver(self, h, _p):
+        return _ANSWERS.get(h, [])
+
+    def _runner_factory(self, log, *, subnet="10.244.7.0/24", create_rc=0):
+        def runner(argv):
+            log.append(argv)
+            if argv[:3] == ["docker", "network", "create"]:
+                return create_rc, ""
+            if argv[:3] == ["docker", "network", "inspect"]:
+                return 0, subnet + " "
+            if argv[:3] == ["docker", "network", "rm"]:
+                return 0, ""
+            return 0, ""
+        return runner
+
+    def test_provision_success_applies_nft_and_returns_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = _scope_eng(d)
+            dlog, nlog = [], []
+            if not tb.egress_enforceable()[0]:
+                self.skipTest("host cannot enforce egress (native Windows / no nft) -- provision() fails at the gate")
+            state = tb.provision_egress_network(
+                eng, network_name="redstrike-egrnet-acme-xy",
+                runner=self._runner_factory(dlog),
+                nft_runner=lambda text: nlog.append(text) or 0, resolver=self._resolver)
+            self.assertTrue(state["enforced"])
+            self.assertEqual(state["subnet"], "10.244.7.0/24")
+            self.assertEqual(state["table"], tb.egress_table_name("redstrike-egrnet-acme-xy"))
+            self.assertGreaterEqual(state["allowed_count"], 1)
+            # the nft ruleset was applied, targeting the inspected subnet
+            self.assertTrue(nlog and "10.244.7.0/24" in nlog[0])
+            # network was created (not removed on the success path)
+            self.assertTrue(any(a[:3] == ["docker", "network", "create"] for a in dlog))
+            self.assertFalse(any(a[:3] == ["docker", "network", "rm"] for a in dlog))
+
+    def test_provision_fail_closed_removes_half_created_network(self):
+        with tempfile.TemporaryDirectory() as d:
+            # empty scope -> build_egress_ruleset raises -> network must be torn down + EgressError
+            eng = _scope_eng(d, {"in_scope": {}, "out_of_scope": {}})
+            if not tb.egress_enforceable()[0]:
+                self.skipTest("host cannot enforce egress -- provision() refuses before the tested step")
+            dlog = []
+            with self.assertRaises(tb.EgressError):
+                tb.provision_egress_network(
+                    eng, network_name="redstrike-egrnet-empty",
+                    runner=self._runner_factory(dlog),
+                    nft_runner=lambda text: 0, resolver=lambda h, p: [])
+            self.assertTrue(any(a[:3] == ["docker", "network", "rm"] for a in dlog))
+
+    def test_provision_fail_closed_when_nft_apply_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = _scope_eng(d)
+            if not tb.egress_enforceable()[0]:
+                self.skipTest("host cannot enforce egress -- provision() refuses before the tested step")
+            dlog = []
+            with self.assertRaises(tb.EgressError):
+                tb.provision_egress_network(
+                    eng, network_name="redstrike-egrnet-nftfail",
+                    runner=self._runner_factory(dlog),
+                    nft_runner=lambda text: 1, resolver=self._resolver)   # nft -f - returns nonzero
+            self.assertTrue(any(a[:3] == ["docker", "network", "rm"] for a in dlog))
+
+    def test_teardown_removes_table_then_network_best_effort(self):
+        nlog, dlog = [], []
+        tb.teardown_egress_network(
+            {"table": "redstrike_egress_t", "network": "redstrike-egrnet-t"},
+            runner=lambda a: dlog.append(a) or (0, ""),
+            nft_runner=lambda text: nlog.append(text) or 0)
+        self.assertTrue(nlog and "delete table inet redstrike_egress_t" in nlog[0])
+        self.assertEqual(dlog[-1], ["docker", "network", "rm", "redstrike-egrnet-t"])
+        # never raises on junk
+        tb.teardown_egress_network(None)
+        tb.teardown_egress_network({})
+
+
+class TestEgressOverrideRecord(unittest.TestCase):
+    def test_record_override_is_append_only_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            rt = pathlib.Path(d) / "runtime"
+            p1 = tb.record_egress_override(rt, operator="alice", detail="no nft here",
+                                           reason="egress-unenforceable")
+            p2 = tb.record_egress_override(rt, operator="bob", detail="apply failed",
+                                           reason="egress-apply-failed")
+            self.assertEqual(p1, p2)
+            hist = json.loads(p1.read_text(encoding="utf-8"))
+            self.assertEqual(len(hist), 2)
+            self.assertEqual(hist[0]["operator"], "alice")
+            self.assertEqual(hist[0]["flag"], "--allow-unrestricted-egress")
+            self.assertEqual(hist[1]["reason"], "egress-apply-failed")
+            self.assertEqual(hist[0]["egress_enforcement"], "OFF")
+
+
+class TestCliEgressRunGates(unittest.TestCase):
+    def _eng(self, d):
+        return _scope_eng(d)
+
+    def test_run_refused_fail_closed_without_override(self):
+        # --run on a host where egress is NOT enforceable (native Windows in this env, or no nft)
+        # must refuse with rc 2 UNLESS --allow-unrestricted-egress. We only assert the refusal when
+        # the host is genuinely un-enforceable (otherwise --run would try real docker).
+        ok, _ = tb.egress_enforceable()
+        if ok:
+            self.skipTest("host CAN enforce egress -- --run would attempt a real docker launch")
+        with tempfile.TemporaryDirectory() as d:
+            eng = self._eng(d)
+            import io
+            import contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = tb.main(["--engagement", str(eng), "--run"])
+            self.assertEqual(rc, 2)
+            self.assertIn("fail-closed", buf.getvalue())
+            self.assertFalse((eng / "runtime" / "egress_override.json").exists())
+
+    def test_dry_run_is_advisory_never_fail_closed(self):
+        # dry-run must succeed (rc 0) even with an EMPTY allowlist, and surface the plan + warning
+        with tempfile.TemporaryDirectory() as d:
+            eng = _scope_eng(d, {"in_scope": {}, "out_of_scope": {}})
+            import io
+            import contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = tb.main(["--engagement", str(eng), "--json"])
+            self.assertEqual(rc, 0)
+            doc = json.loads(buf.getvalue())
+            self.assertTrue(doc["dry_run"])
+            self.assertIn("egress", doc)
+            self.assertIn("network_create_argv", doc["egress"])
+            self.assertIn("warning", doc["egress"])   # empty allowlist -> advisory warning
 
 
 if __name__ == "__main__":

@@ -791,9 +791,16 @@ def open_interactive(engagement_dir, command: str, *, session_id: str | None = N
 
 
 # --- container session (Phase 2): broker in a hardened container, driven from the host ----------
+_TOOLBOX = None   # cache the by-path load so repeated container ops don't re-exec it (and so a test
+                  # monkeypatch on the returned module is stable across calls)
+
+
 def _load_toolbox():
     """Load scripts/toolbox_sandbox.py by path (the installed CLI does not ship scripts/ as a
-    package). Repo root is two levels up from cli/redstrike_cli/shell_session.py."""
+    package). Repo root is two levels up from cli/redstrike_cli/shell_session.py. Cached."""
+    global _TOOLBOX
+    if _TOOLBOX is not None:
+        return _TOOLBOX
     import importlib.util
     repo = Path(__file__).resolve().parents[2]
     p = repo / "scripts" / "toolbox_sandbox.py"
@@ -802,6 +809,7 @@ def _load_toolbox():
     spec = importlib.util.spec_from_file_location("rs_toolbox_sandbox", p)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _TOOLBOX = mod
     return mod
 
 
@@ -853,20 +861,90 @@ def _write_container_state(eng: Path, sid: str, *, host_port: int, token: str, i
 
 
 def _container_teardown(state: dict):
-    """Stop+remove the container backing a container session (best-effort, never raises). Factored
-    out as a module function so tests can stub it without a Docker daemon."""
+    """Stop+remove the container backing a container session AND its Phase-3 egress rules/network
+    (best-effort, never raises). Factored out as a module function so tests can stub it without a
+    Docker daemon."""
     name = None
+    egress = None
     try:
         if isinstance(state, dict):
-            name = (state.get("container") or {}).get("name")
+            cont = state.get("container") or {}
+            name = cont.get("name")
+            egress = cont.get("egress")
     except Exception:
-        name = None
-    if not name:
-        return None
+        name, egress = None, None
+    rc = None
+    tb = None
+    if name:
+        try:
+            tb = _load_toolbox()
+            rc = tb.teardown_container(name, run=True)
+        except Exception:
+            rc = None
+    # Remove the per-engagement egress nft table + network AFTER the container is gone (so no
+    # traffic is mid-flight). Only when enforcement actually created them.
+    if isinstance(egress, dict) and (egress.get("table") or egress.get("network")):
+        try:
+            (tb or _load_toolbox()).teardown_egress_network(egress)
+        except Exception:
+            pass
+    return rc
+
+
+def _establish_egress(eng: Path, tb, *, enforce_egress: bool, allow_unrestricted_egress: bool,
+                      provider_hosts, operator: str, egress_subnet, provisioner, base_network: str) -> dict:
+    """Decide + apply the Phase-3 egress posture for a container session, returning the egress-state
+    dict stored on the session (and consulted at teardown). Fail-closed with an audited override:
+
+      * ``enforce_egress=False`` -> no enforcement (internal callers only; the CLI never sets this).
+      * enforceable host -> provision the per-engagement network + nft allowlist; on any EgressError,
+        REFUSE (raise RuntimeError) unless ``allow_unrestricted_egress`` records an audited override.
+      * un-enforceable host (native Windows / no nft) -> REFUSE unless the audited override is set.
+
+    Records every outcome to the engagement audit trail (runtime/shell_log.jsonl), and the override
+    to runtime/egress_override.json (via toolbox_sandbox.record_egress_override)."""
+    if not enforce_egress:
+        _log_row(eng, {"ts": _now_iso(), "action": "egress", "status": "disabled",
+                       "note": "egress enforcement disabled by caller (internal)"})
+        return {"enforced": False, "override": False, "reason": "disabled by caller"}
+
+    enforceable, detail = tb.egress_enforceable()
+    net_name = tb.egress_network_name(eng.name)
+
+    def _override(reason: str, det: str) -> dict:
+        p = tb.record_egress_override(eng / "runtime", operator=operator, detail=det, reason=reason)
+        _log_row(eng, {"ts": _now_iso(), "action": "egress", "status": "override-unrestricted",
+                       "reason": reason, "detail": det, "override_record": str(p)})
+        return {"enforced": False, "override": True, "reason": reason, "detail": det,
+                "override_record": str(p)}
+
+    if not enforceable:
+        if not allow_unrestricted_egress:
+            raise RuntimeError(
+                f"toolbox egress cannot be enforced on this host ({detail}); refusing to launch an "
+                "unconstrained container broker (fail-closed). Run on a Linux/WSL2 Docker host with "
+                "nftables, or pass allow_unrestricted_egress=True to record an audited override.")
+        return _override("egress-unenforceable", detail)
+
+    provision = provisioner or tb.provision_egress_network
     try:
-        return _load_toolbox().teardown_container(name, run=True)
-    except Exception:
-        return None
+        state = provision(eng, network_name=net_name, provider_hosts=provider_hosts,
+                          subnet=egress_subnet)
+    except tb.EgressError as e:
+        if not allow_unrestricted_egress:
+            raise RuntimeError(
+                f"toolbox egress enforcement failed ({e}); refusing to launch (fail-closed). Fix the "
+                "scope/allowlist, or pass allow_unrestricted_egress=True to record an audited override.")
+        return _override("egress-apply-failed", str(e))
+    if not isinstance(state, dict):
+        state = {"enforced": True, "network": net_name}
+    state.setdefault("enforced", True)
+    state.setdefault("override", False)
+    _log_row(eng, {"ts": _now_iso(), "action": "egress", "status": "enforced",
+                   "network": state.get("network"), "subnet": state.get("subnet"),
+                   "table": state.get("table"), "allowed_count": state.get("allowed_count"),
+                   "unresolved": state.get("unresolved")})
+    return state
 
 
 def open_container_session(engagement_dir, *, session_id: str | None = None, image: str | None = None,
@@ -874,7 +952,10 @@ def open_container_session(engagement_dir, *, session_id: str | None = None, ima
                            interactive: bool = False, buf_cap: int = 0, uid: int = 1000,
                            gid: int = 1000, env_file=None, network: str = "bridge",
                            memory: str = "4g", cpus: str = "2", pids_limit: int = 512,
-                           wait_seconds: float = 40.0, egress_rules=None, launcher=None) -> dict:
+                           wait_seconds: float = 40.0, egress_rules=None, launcher=None,
+                           enforce_egress: bool = True, allow_unrestricted_egress: bool = False,
+                           provider_hosts=(), operator: str = "", egress_subnet=None,
+                           egress_provisioner=None) -> dict:
     """Launch the Phase-1 shell broker INSIDE a hardened Kali container and record a normal session
     state file so the EXISTING ``run_command`` / ``send_input`` / ``expect_output`` / ``close_session``
     drive it transparently over the published loopback port.
@@ -885,7 +966,17 @@ def open_container_session(engagement_dir, *, session_id: str | None = None, ima
     argv). ``interactive=False`` opens a pipe/marker broker (``run_command`` works); ``interactive=True``
     opens a pty broker (``send_input`` / ``expect_output`` work). ``close_session`` on the returned
     session TEARS THE CONTAINER DOWN. Fail-closed: refuses without ``runtime/scope.json``.
-    ``egress_rules`` must be ``None`` (Phase-3 seam -- see scripts/toolbox_sandbox.apply_egress)."""
+
+    PHASE 3 -- scope-derived egress enforcement (``enforce_egress=True``, default): the broker is
+    launched on a dedicated per-engagement bridge network whose subnet is default-DROPped on the
+    Docker HOST's nftables forward chain, allowing only the scope/provider destinations. This closes
+    the per-keystroke / per-tool egress blind spot (the host scope gate only sees the initial
+    command). If egress cannot be enforced here (native Windows / no ``nft``) or the allowlist is
+    empty/unresolvable or the nft apply fails, the launch is REFUSED -- unless
+    ``allow_unrestricted_egress=True`` records an audited ``runtime/egress_override.json`` and
+    proceeds UNRESTRICTED. ``egress_provisioner`` is a test seam (defaults to
+    ``toolbox_sandbox.provision_egress_network``). ``egress_rules`` is forwarded to the pure argv
+    builder for validation only (``None`` is normal)."""
     eng = _eng(engagement_dir)
     if not (eng / "runtime" / "scope.json").is_file():
         raise FileNotFoundError(
@@ -905,6 +996,15 @@ def open_container_session(engagement_dir, *, session_id: str | None = None, ima
                 return st
         except Exception:
             pass
+    # Phase-3 egress: enforce scope-derived egress on a dedicated per-engagement network (fail-closed;
+    # audited override). Done BEFORE launch so the broker joins the governed network. ``network`` is
+    # rebound to the per-engagement egress network on the enforced path.
+    egress_state = _establish_egress(
+        eng, tb, enforce_egress=enforce_egress, allow_unrestricted_egress=allow_unrestricted_egress,
+        provider_hosts=provider_hosts, operator=operator, egress_subnet=egress_subnet,
+        provisioner=egress_provisioner, base_network=network)
+    if egress_state.get("enforced") and egress_state.get("network"):
+        network = egress_state["network"]
     token = secrets.token_urlsafe(24)
     host_port = int(host_port or tb.free_loopback_port())
     cname = f"redstrike-shell-{tb._safe_name(eng.name)}-{uuid.uuid4().hex[:8]}"
@@ -922,7 +1022,7 @@ def open_container_session(engagement_dir, *, session_id: str | None = None, ima
     _BROKERS[(str(eng), sid)] = proc
     container = {"name": cname, "image": image, "host_port": int(host_port),
                  "container_port": int(container_port), "network": network,
-                 "interactive": bool(interactive)}
+                 "interactive": bool(interactive), "egress": egress_state}
     # Wait for the published port to answer a token-authenticated ping.
     probe = {"host": "127.0.0.1", "port": int(host_port), "token": token}
     deadline = time.time() + max(1.0, float(wait_seconds))

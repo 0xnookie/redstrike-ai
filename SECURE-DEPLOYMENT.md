@@ -92,6 +92,60 @@ container/network so only in-scope targets and the provider endpoints are reacha
 the allowlist if provider IPs change or scope changes. Wildcard domains are reported, not expanded
 — list concrete hosts or CIDRs for strict allowlisting.
 
+### 5a. Interactive toolbox broker — egress enforced automatically (Phase 3)
+
+The interactive toolbox (`redstrike shell open <eng> --container`, `scripts/toolbox_sandbox.py`)
+enforces the allowlist above **automatically and fail-closed**, without a manual firewall step.
+This closes a real governance gap: the host-side command scope gate only sees the *initial*
+command; once a persistent/interactive session is attached, follow-up keystrokes and whatever a
+tool does next are **not** host-gated — so the container's network egress itself must be bounded to
+scope.
+
+On launch the broker:
+
+- creates a **dedicated per-engagement bridge network** (so a rule can target its subnet), then
+- applies a uniquely tagged nftables table (`redstrike_egress_<tag>`) to the **Docker host's
+  `forward` chain**: default-**DROP** egress from that subnet, allow only the scope-derived
+  destinations + any `--provider-host`. Teardown (`shell close`, or the launcher exit) removes the
+  table and the network.
+
+Enforcement is **host-side**, so the container keeps `--cap-drop ALL` (no `NET_ADMIN`): neither the
+broker nor agent commands inside the container can alter the firewall. The network is IPv4-only
+(Docker default); IPv6 forwarding on the host is left untouched.
+
+**Requires a Linux/WSL2 Docker host with `nftables`.** Native Windows / Docker Desktop run the
+daemon in a VM, so the host `forward` chain is not controllable there — consistent with Redstrike's
+"native Windows has no OS sandbox" posture (`preflight.py`). On such a host the launch is
+**refused** by default. It is also refused if the allowlist is empty/unresolvable or the nft apply
+fails. The only escape is an explicit, audited override:
+
+```bash
+redstrike shell open <eng> --container --allow-unrestricted-egress --operator you
+```
+
+which records an append-only `runtime/egress_override.json` (mirrors
+`runtime/sandbox_override.json`) and proceeds with the container able to reach anywhere — authorized
+lab / non-production only.
+
+**Live validation (on a Linux/WSL2 Docker host).** The code ships with no-Docker unit tests; prove
+real enforcement on a capable host with:
+
+```bash
+# 1. open an enforced container session (note the network + nft table it prints)
+redstrike shell open acme-2026-10 --container --session eg --json
+sudo nft list table inet redstrike_egress_<tag>           # the table + allowed set + drop counter
+
+# 2. an IN-SCOPE destination is reachable; an OUT-OF-SCOPE one is DROPPED
+redstrike shell run acme-2026-10 --session eg --command 'curl -m5 -sS https://<in-scope-host>/ -o /dev/null -w "%{http_code}\n"'   # connects
+redstrike shell run acme-2026-10 --session eg --command 'curl -m5 -sS https://example.org/ -o /dev/null -w "%{http_code}\n"'      # times out / no route
+sudo nft list table inet redstrike_egress_<tag>           # the drop `counter` increments on the blocked attempt
+
+# 3. teardown removes the rules + network
+redstrike shell close acme-2026-10 --session eg
+sudo nft list tables | grep redstrike_egress_<tag> || echo "gone"
+docker network ls | grep redstrike-egrnet || echo "gone"
+```
+
 ## 6. Lure resistance and untrusted artifacts
 
 - CI runs `python scripts/lure_suite.py --check` (hardened policy must resist every scenario; the

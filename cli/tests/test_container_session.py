@@ -80,9 +80,18 @@ class TestContainerSessionNoDocker(unittest.TestCase):
                 return subprocess.Popen(cmd, env=e2, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+            # Phase-3 egress: inject a stand-in provisioner (no real docker/nft) so the drive path is
+            # exercised cross-platform. On an un-enforceable host (native Windows here) the override
+            # branch runs instead; allow it so the test is platform-independent.
+            def stand_in_egress(engagement_dir, *, network_name, provider_hosts, subnet):
+                return {"enforced": True, "network": network_name, "subnet": "10.244.9.0/24",
+                        "table": tb.egress_table_name(network_name), "allowed_count": 1}
+
             res = ss.open_container_session(eng, session_id=sid, host_port=host_port,
                                             interactive=False, wait_seconds=20.0,
-                                            launcher=stand_in_launch)
+                                            launcher=stand_in_launch, operator="t",
+                                            allow_unrestricted_egress=True,
+                                            egress_provisioner=stand_in_egress)
             torn = {}
             try:
                 self.assertTrue(res["ok"], res)
@@ -95,6 +104,11 @@ class TestContainerSessionNoDocker(unittest.TestCase):
                 self.assertEqual(doc["port"], host_port)
                 self.assertTrue(doc["token"])
                 self.assertTrue(doc["container"]["name"].startswith("redstrike-shell-"))
+                # Phase-3: an egress posture block is always recorded on the session (enforced on a
+                # capable host via the stand-in provisioner; audited override on an un-enforceable one)
+                egr = doc["container"].get("egress")
+                self.assertIsInstance(egr, dict)
+                self.assertTrue(egr.get("enforced") or egr.get("override"))
                 # the EXISTING run_command drives it transparently (gated client-side), and a denial
                 # still never reaches the shell
                 r = ss.run_command(eng, sid, "echo p2hello", timeout=20)
@@ -131,6 +145,78 @@ class TestContainerSessionNoDocker(unittest.TestCase):
             out = ss.close_session(eng, "loc1")
             self.assertEqual(out["status"], "closed")
             self.assertFalse((eng / "runtime" / "shells" / "loc1.json").exists())
+
+
+class TestContainerEgressGate(unittest.TestCase):
+    """Phase-3 fail-closed egress gate + audited override (host side, no Docker daemon)."""
+
+    def test_refuses_when_egress_unenforceable_without_override(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = _eng(d)
+            tb = ss._load_toolbox()
+
+            # force "un-enforceable host" regardless of the real platform
+            orig = tb.egress_enforceable
+            tb.egress_enforceable = lambda: (False, "test: no controllable forward chain")
+            try:
+                with self.assertRaises(RuntimeError) as ctx:
+                    ss.open_container_session(eng, session_id="eg1", wait_seconds=3.0)
+                self.assertIn("fail-closed", str(ctx.exception))
+            finally:
+                tb.egress_enforceable = orig
+            # NO override recorded, NO session state written (refused before launch)
+            self.assertFalse((eng / "runtime" / "egress_override.json").exists())
+            self.assertFalse((eng / "runtime" / "shells" / "eg1.json").exists())
+
+    def test_unenforceable_override_records_and_proceeds_to_launch(self):
+        # with the audited override, an un-enforceable host records egress_override.json and proceeds
+        # (we stop at the launch boundary by injecting a launcher that fails fast, so no real docker).
+        with tempfile.TemporaryDirectory() as d:
+            eng = _eng(d)
+            tb = ss._load_toolbox()
+            orig = tb.egress_enforceable
+            tb.egress_enforceable = lambda: (False, "test: no controllable forward chain")
+
+            class _Dead:
+                def poll(self):
+                    return 1   # "exited early" -> open_container_session raises RuntimeError cleanly
+
+                def kill(self):
+                    pass
+
+            try:
+                with self.assertRaises(RuntimeError):
+                    ss.open_container_session(
+                        eng, session_id="eg2", wait_seconds=2.0,
+                        allow_unrestricted_egress=True, operator="tester",
+                        launcher=lambda argv, e, env: _Dead())
+            finally:
+                tb.egress_enforceable = orig
+            # the audited override WAS recorded even though the (stubbed) launch then failed
+            ovr = eng / "runtime" / "egress_override.json"
+            self.assertTrue(ovr.exists())
+            hist = json.loads(ovr.read_text(encoding="utf-8"))
+            self.assertEqual(hist[-1]["operator"], "tester")
+            self.assertEqual(hist[-1]["egress_enforcement"], "OFF")
+
+    def test_provisioner_failure_is_fail_closed_without_override(self):
+        # a provisioner that raises EgressError on a "capable" host must refuse (no override)
+        with tempfile.TemporaryDirectory() as d:
+            eng = _eng(d)
+            tb = ss._load_toolbox()
+            orig = tb.egress_enforceable
+            tb.egress_enforceable = lambda: (True, "test: capable")
+
+            def boom(engagement_dir, *, network_name, provider_hosts, subnet):
+                raise tb.EgressError("test: nft apply failed")
+            try:
+                with self.assertRaises(RuntimeError) as ctx:
+                    ss.open_container_session(eng, session_id="eg3", wait_seconds=3.0,
+                                              egress_provisioner=boom)
+                self.assertIn("fail-closed", str(ctx.exception))
+            finally:
+                tb.egress_enforceable = orig
+            self.assertFalse((eng / "runtime" / "egress_override.json").exists())
 
 
 class TestBrokerBindGuard(unittest.TestCase):

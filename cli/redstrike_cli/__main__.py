@@ -3142,7 +3142,11 @@ def cmd_shell(args, repo: Path) -> int:
                     host_port=int(getattr(args, "host_port", 0) or 0) or None,
                     interactive=bool(getattr(args, "interactive", False)),
                     buf_cap=int(getattr(args, "buf_cap", 0) or 0),
-                    env_file=getattr(args, "env_file", None) or None)
+                    env_file=getattr(args, "env_file", None) or None,
+                    provider_hosts=list(getattr(args, "provider_host", None) or []),
+                    allow_unrestricted_egress=bool(getattr(args, "allow_unrestricted_egress", False)),
+                    egress_subnet=getattr(args, "egress_subnet", None) or None,
+                    operator=getattr(args, "operator", "") or "")
             except (FileNotFoundError, ValueError, RuntimeError, TimeoutError) as e:
                 print(ui.err(str(e)))
                 return 2
@@ -3154,6 +3158,14 @@ def cmd_shell(args, repo: Path) -> int:
                             f"(broker in container; loopback 127.0.0.1:{res.get('port')}, scope-gated)"))
                 print(ui.kv("container", str(c.get("name"))))
                 print(ui.kv("image", str(c.get("image"))))
+                egr = c.get("egress") or {}
+                if egr.get("enforced"):
+                    print(ui.kv("egress", f"ENFORCED on {egr.get('network')} "
+                                f"({egr.get('subnet')}; {egr.get('allowed_count')} allowed dests; "
+                                f"nft table {egr.get('table')})"))
+                elif egr.get("override"):
+                    print(ui.warn(f"egress NOT enforced -- audited override recorded "
+                                  f"({egr.get('reason')}); the container can egress anywhere"))
                 if bool(getattr(args, "interactive", False)):
                     print(ui.info("drive it: redstrike shell expect/send <eng> --session " +
                                   str(res["session_id"])))
@@ -4023,6 +4035,16 @@ def build_parser() -> argparse.ArgumentParser:
                      help="open --container: host loopback port to publish (default: a free port)")
     shl.add_argument("--env-file", default=None, dest="env_file",
                      help="open --container: env file with provider auth (not passed on the cmdline)")
+    shl.add_argument("--provider-host", action="append", default=[], dest="provider_host",
+                     help="open --container: extra host the toolbox may egress to (repeatable)")
+    shl.add_argument("--egress-subnet", default=None, dest="egress_subnet",
+                     help="open --container: explicit subnet for the per-engagement egress network "
+                          "(default: Docker assigns and it is read back)")
+    shl.add_argument("--allow-unrestricted-egress", action="store_true", dest="allow_unrestricted_egress",
+                     help="open --container: AUDITED OVERRIDE to launch WITHOUT scope-derived egress "
+                          "enforcement where it cannot be applied (records runtime/egress_override.json; "
+                          "authorized lab / non-prod only)")
+    shl.add_argument("--operator", default="", help="open --container: operator id recorded in an egress override")
     shl.add_argument("--pattern", help="expect: regex to wait for in the live interactive output")
     shl.add_argument("--idle-timeout", type=float, default=2.0, dest="idle_timeout",
                      help="expect: seconds of no output that counts as idle (default 2)")
