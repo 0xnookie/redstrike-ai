@@ -128,7 +128,9 @@ which records an append-only `runtime/egress_override.json` (mirrors
 lab / non-production only.
 
 **Live validation (on a Linux/WSL2 Docker host).** The code ships with no-Docker unit tests; prove
-real enforcement on a capable host with:
+real enforcement on a capable host. An automated runner — `scripts/validate_egress_live.py`, driving
+this same enforcement code with a causation control and pass/fail checks — is documented in
+[`docker/EGRESS-VALIDATION.md`](docker/EGRESS-VALIDATION.md). The equivalent manual steps:
 
 ```bash
 # 1. open an enforced container session (note the network + nft table it prints)
