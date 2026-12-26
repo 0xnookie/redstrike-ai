@@ -287,20 +287,23 @@ def _load_mcp_pin(repo_root: Path):
         return None
 
 
-def _fix_claude_dir_permissions(repo_root: Path) -> None:
-    """Ensure every subdirectory under .claude/ is world-readable so bwrap can bind-mount it."""
-    claude_dir = repo_root / ".claude"
-    if not claude_dir.is_dir():
-        return
+def _fix_claude_dir_permissions(*roots: Path) -> None:
+    """Ensure every subdirectory under .claude/ in each root is world-traversable so bwrap can
+    bind-mount it.  Claude Code creates .cc-writes/ with 0700 in the cwd's .claude/ — that blocks
+    bwrap even when the repo root's copy is fine, because exec_claude runs with cwd=eng_dir."""
     import stat
-    for dirpath, dirnames, _filenames in os.walk(claude_dir):
-        p = Path(dirpath)
-        try:
-            mode = p.stat().st_mode
-            if not (mode & stat.S_IXOTH):
-                p.chmod(mode | stat.S_IROTH | stat.S_IXOTH | stat.S_IRGRP | stat.S_IXGRP)
-        except OSError:
-            pass
+    for root in roots:
+        claude_dir = root / ".claude"
+        if not claude_dir.is_dir():
+            continue
+        for dirpath, _dirnames, _filenames in os.walk(claude_dir):
+            p = Path(dirpath)
+            try:
+                mode = p.stat().st_mode
+                if not (mode & stat.S_IXOTH):
+                    p.chmod(mode | stat.S_IROTH | stat.S_IXOTH | stat.S_IRGRP | stat.S_IXGRP)
+            except OSError:
+                pass
 
 
 def prepare_runtime(
@@ -320,11 +323,11 @@ def prepare_runtime(
     runtime = engagement_dir / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
 
-    # Preflight: Claude Code's bwrap sandbox bind-mounts the project's .claude/ directory.  If a
-    # subdirectory (e.g. .cc-writes) was created with 0700 by an earlier interactive session, bwrap
-    # fails with "Can't find source path … Permission denied" and every Bash command dies — the
-    # entire run produces nothing.  Fix up any restrictive subdirs before the engine launches.
-    _fix_claude_dir_permissions(repo_root)
+    # Preflight: Claude Code's bwrap sandbox bind-mounts .claude/ directories.  If a subdirectory
+    # (e.g. .cc-writes) was created with 0700 by an earlier interactive session, bwrap fails with
+    # "Can't find source path … Permission denied" and every Bash command dies.  Fix up both the
+    # repo root AND the engagement dir — exec_claude runs with cwd=eng_dir, so bwrap mounts both.
+    _fix_claude_dir_permissions(repo_root, engagement_dir)
 
     scope_json = runtime / "scope.json"
     proj = scopemod.derive_scope_json(scope_yaml, scope_json)  # re-derive from canonical YAML
