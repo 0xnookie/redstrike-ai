@@ -476,6 +476,15 @@ def _read_json(path):
         return None
 
 
+_STATUS_ALIASES = {"confirmed": "verified", "open-proof-gap": "open"}
+
+
+def _norm_status(raw) -> str:
+    if isinstance(raw, str):
+        return _STATUS_ALIASES.get(raw, raw)
+    return ""
+
+
 def _verdict(f: dict) -> str:
     """The reviewer's decision. `review.verdict` is the AUTHORITATIVE axis; the finding's
     `status` is derived from it (verify-base.md: accepted/blocked->verified, rejected->rejected,
@@ -485,7 +494,7 @@ def _verdict(f: dict) -> str:
     r = f.get("review") or {}
     if r.get("verdict"):
         return r["verdict"]
-    st = f.get("status")
+    st = _norm_status(f.get("status"))
     return "rejected" if st == "rejected" else "accepted" if st == "verified" else ""
 
 
@@ -526,6 +535,17 @@ def engagement_findings(eng: Path, files: dict):
     return union, False
 
 
+_SEV_ALIASES = {"P1": "critical", "P2": "high", "P3": "medium", "P4": "low", "P5": "info"}
+
+
+def _norm_severity(raw) -> str:
+    if isinstance(raw, str):
+        canon = _SEV_ALIASES.get(raw.upper())
+        if canon:
+            return canon
+    return raw if raw in ("critical", "high", "medium", "low", "info") else "info"
+
+
 def summarize(eng: Path, files: dict) -> dict:
     """Reportable-severity counts + chain count, computed server-side for the list."""
     findings, _ = engagement_findings(eng, files)
@@ -534,7 +554,7 @@ def summarize(eng: Path, files: dict) -> dict:
     for f in findings:
         if isinstance(f, dict) and _reportable(f):
             total += 1
-            sev = f.get("severity")
+            sev = _norm_severity(f.get("severity"))
             if sev in counts:
                 counts[sev] += 1
     chains = 0
@@ -554,7 +574,7 @@ def _severity_counts(findings) -> dict:
     counts = {k: 0 for k in ("critical", "high", "medium", "low", "info")}
     for f in findings:
         if isinstance(f, dict) and _reportable(f):
-            sev = f.get("severity")
+            sev = _norm_severity(f.get("severity"))
             if sev in counts:
                 counts[sev] += 1
     return counts

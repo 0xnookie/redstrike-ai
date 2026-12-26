@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ConsoleData, Engagement, Finding, AttackChain, Service, Asset, TestRun, CveFeed, CoverageLedger, CveIntel, CveIntelEntry, EngagementStatus, ApiEndpoint, JsFile, JsRecon, ContentMap, HttpHistory, TaskBoard, Notebook, Severity, Confidence, SurfaceLedger, SourceContext } from "./types";
+import type { ConsoleData, Engagement, Finding, FindingStatus, AttackChain, Service, Asset, TestRun, CveFeed, CoverageLedger, CveIntel, CveIntelEntry, EngagementStatus, ApiEndpoint, JsFile, JsRecon, ContentMap, HttpHistory, TaskBoard, Notebook, Severity, Confidence, SurfaceLedger, SourceContext } from "./types";
 import {
   emptyData, agentRoster, buildServices, buildAssets, overlayAssetFindings,
   deriveAgentStats, deriveActivity, deriveAssetsFromScope, hostRoot,
@@ -162,8 +162,22 @@ function apiEndpointsOf(host: any): ApiEndpoint[] {
  * accessors (lib/theme.ts) + the render-time ErrorBoundary are the backstop. A separate agent owns
  * the serve-time validator + the schemas; this is the CLIENT resilience half. */
 const SEVERITIES = new Set(["critical", "high", "medium", "low", "info"]);
+const SEV_ALIASES: Record<string, Severity> = { P1: "critical", P2: "high", P3: "medium", P4: "low", P5: "info" };
+const normSeverity = (s: unknown): Severity => {
+  if (typeof s === "string") {
+    if (SEVERITIES.has(s)) return s as Severity;
+    const alias = SEV_ALIASES[s.toUpperCase()];
+    if (alias) return alias;
+  }
+  return "info";
+};
 const CONFIDENCES = new Set(["confirmed", "probable", "tentative"]);
 const FEASIBILITIES = new Set(["demonstrated", "plausible", "theoretical"]);
+const STATUS_ALIASES: Record<string, FindingStatus> = { confirmed: "verified", "open-proof-gap": "open" };
+const normStatus = (s: unknown): FindingStatus | undefined => {
+  if (typeof s !== "string") return undefined;
+  return STATUS_ALIASES[s] ?? (s as FindingStatus);
+};
 
 const isObj = (v: any): boolean => !!v && typeof v === "object" && !Array.isArray(v);
 const strOr = (v: any, fallback = ""): string => (typeof v === "string" ? v : v == null ? fallback : String(v));
@@ -177,8 +191,9 @@ function normFinding(f: any): Finding | null {
     id: f.id,
     title: strOr(f.title, f.id),
     asset: strOr(f.asset),
-    severity: (SEVERITIES.has(f.severity) ? f.severity : "info") as Severity,
-    potential_severity: SEVERITIES.has(f.potential_severity) ? (f.potential_severity as Severity) : undefined,
+    severity: normSeverity(f.severity),
+    potential_severity: f.potential_severity ? normSeverity(f.potential_severity) : undefined,
+    status: normStatus(f.status),
     confidence: (CONFIDENCES.has(f.confidence) ? f.confidence : "tentative") as Confidence,
     evidence: Array.isArray(f.evidence) ? f.evidence : [],
     reproduction: Array.isArray(f.reproduction) ? f.reproduction.filter((x: any) => typeof x === "string") : [],
