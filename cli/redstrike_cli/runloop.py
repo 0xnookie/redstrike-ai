@@ -2532,13 +2532,29 @@ def _run_leg(engine, prep, repo: Path, eng_dir: Path, *, prompt: str, resume: bo
     def _crashed(res) -> bool:
         return getattr(res, "rc", 0) not in (0, None)
 
+    def _session_collision(res) -> bool:
+        s = getattr(res, "summary", None)
+        return bool(s and "already in use" in getattr(s, "non_json_sample", ""))
+
     # attempt 1 — the leg as asked (resume or fresh initial)
     res = _attempt(prompt, resume, "resume" if resume else "initial", 1)
+
+    # session-ID collision: the engine rejected a session ID another process already holds.
+    # Reseed immediately and retry once instead of burning all retries on the same stale ID.
+    if _crashed(res) and _session_collision(res) and _remaining() > BUDGET_FLOOR:
+        if _reseed_session(prep, eng_dir, note="reseeded after session-ID collision") is not None:
+            out.reseeded = True
+            res = _attempt(prompt if not resume else continue_prompt(engagement_id, eng_dir),
+                           False, "session-collision-recovery", len(out.attempts) + 1)
 
     # bounded retries with backoff, while it keeps crashing and the budget still affords one
     n = 0
     while _crashed(res) and n < crash_retries and _remaining() > BUDGET_FLOOR:
         n += 1
+        # reseed before each retry if the crash is a session-ID collision (the previous
+        # attempt registered the ID in the engine's global registry before crashing)
+        if _session_collision(res):
+            _reseed_session(prep, eng_dir, note=f"reseeded before retry {n} (session-ID collision)")
         try:
             sleep(backoff * n)
         except Exception:
