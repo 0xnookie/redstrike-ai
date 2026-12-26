@@ -197,13 +197,17 @@ def _file_has_writer(path: Path) -> bool:
     return False
 
 
-def _externally_live(eid: str) -> bool:
-    """Is engagement *eid* being written to by a process NOT in _RUNS?"""
+def _externally_live(eid: str, root: Path) -> bool:
+    """Is engagement *eid* (under engagements-root *root*) being written to by a process NOT in _RUNS?
+
+    *root* is the console's engagements target; the engagement dir is resolved the same way the
+    request handler's local helper does — `console.discover(root)` filtered by name. (console.py has
+    no module-level `engagement_dir`, so the resolution must go through discover.)"""
     now = time.time()
     cached = _EXTERNAL_CACHE.get(eid)
     if cached and now - cached[0] < _EXTERNAL_TTL:
         return cached[1]
-    eng = console.engagement_dir(eid)
+    eng = next((e for e in console.discover(root) if e.name == eid), None)
     if not eng:
         _EXTERNAL_CACHE[eid] = (now, False)
         return False
@@ -1242,7 +1246,7 @@ def make_control_handler(target: Path, token: str):
                             ended[k] = {"how": "exited", "rc": v.returncode}
                 engs = [e.name for e in console.discover(target)]
                 for eid in engs:
-                    if eid not in runs and _externally_live(eid):
+                    if eid not in runs and _externally_live(eid, target):
                         runs[eid] = -1  # sentinel pid: externally-launched run
                 return self._json(HTTPStatus.OK, {
                     "ok": True,
@@ -1738,7 +1742,7 @@ def make_control_handler(target: Path, token: str):
                     proc = _RUNS.get(eid)
                 if proc and proc.poll() is None:
                     return True
-                return _externally_live(eid)
+                return _externally_live(eid, target)
 
             f = None
             try:
