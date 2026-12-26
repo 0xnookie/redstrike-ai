@@ -26,14 +26,16 @@ import pathlib
 import sys
 import unittest
 
-# scope_gate: the launcher package is importable in the cli test env (same as test_scope_gate.py).
-from redstrike_cli.hooks import scope_gate as sg  # noqa: E402
+# Both modules must import when this file is run as a BARE SCRIPT: the cli CI job runs
+# `python cli/tests/test_*.py` BEFORE `pip install ./cli`, so `redstrike_cli` is NOT yet an installed
+# package. Set up sys.path exactly the way the sibling stdlib tests do — add cli/ (for the
+# redstrike_cli package, as test_scope_gate.py) and scripts/ (for the rs_http module, as
+# test_rs_http.py) — BEFORE importing either. (test_writegate_parity.py -> tests -> cli -> repo.)
+_HERE = pathlib.Path(__file__).resolve()
+sys.path.insert(0, str(_HERE.parents[1]))              # cli/      (so `redstrike_cli` resolves)
+sys.path.insert(0, str(_HERE.parents[2] / "scripts"))  # scripts/  (so `rs_http` resolves)
 
-# rs_http: lives in the engine payload under scripts/ — put that on the path the way test_rs_http.py
-# does (repo_root/scripts). test_writegate_parity.py -> tests -> cli -> repo, so parents[2]/scripts.
-_REPO = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS = _REPO / "scripts"
-sys.path.insert(0, str(_SCRIPTS))
+from redstrike_cli.hooks import scope_gate as sg  # noqa: E402
 import rs_http  # noqa: E402
 
 
