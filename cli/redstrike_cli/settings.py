@@ -80,6 +80,45 @@ def _host_of(entry: str) -> str:
     return (h or "").strip().lower()
 
 
+def _bwrap_works() -> bool:
+    """Test whether Claude Code's bwrap sandbox is functional on this host.
+
+    Claude Code (v2.1.x) uses bwrap with --unshare-user to create a user namespace for
+    filesystem sandboxing.  On some Linux setups (notably: running as root on Kali with
+    /etc/subuid only mapping the non-root user) bwrap's user-namespace remapping causes
+    ``stat()`` of the project's .claude/ directory to fail with EACCES — it emits
+    "Can't find source path …/.claude: Permission denied" even when the directory is 755.
+    When this happens, every Bash command the agent tries fails at sandbox setup, producing
+    a run that burns budget but does nothing.
+
+    The scope hooks (PreToolUse scope_gate + rate_gate) still enforce network boundaries
+    when the OS sandbox is disabled, so the engagement stays confined.
+    """
+    import subprocess, shutil, os
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return False
+    # Claude Code's bwrap creates a user namespace (--unshare-user).  When running as root
+    # without a subuid/subgid mapping for uid 0, the namespace remaps root to nobody and
+    # loses access to root-owned directories.  Detect this upfront.
+    if os.getuid() == 0:
+        subuid = Path("/etc/subuid")
+        if subuid.is_file():
+            text = subuid.read_text(encoding="utf-8", errors="replace")
+            if not any(line.startswith("root:") or line.startswith("0:") for line in text.splitlines()):
+                return False
+    try:
+        r = subprocess.run(
+            [bwrap, "--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid()),
+             "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+             "echo", "ok"],
+            capture_output=True, text=True, timeout=5,
+        )
+        return r.returncode == 0 and "ok" in r.stdout
+    except Exception:
+        return False
+
+
 def build_sandbox(scope: dict | None) -> dict | None:
     """Build the Claude Code OS-sandbox block from the engagement scope.
 
@@ -141,8 +180,13 @@ def build_sandbox(scope: dict | None) -> dict | None:
             _add(h)
     # Engine control-plane hosts first (always present), then the scope-derived allowlist.
     allowed_domains = _dedupe(list(_ENGINE_HOSTS) + allowed)
+    enabled = _bwrap_works()
+    if not enabled:
+        import sys
+        print("warning: bwrap sandbox broken on this host — disabling OS sandbox "
+              "(scope hooks still enforce network boundaries)", file=sys.stderr)
     return {
-        "enabled": True,
+        "enabled": enabled,
         "network": {
             "allowedDomains": allowed_domains,
             "strictAllowlist": True,

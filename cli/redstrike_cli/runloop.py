@@ -2551,15 +2551,15 @@ def _run_leg(engine, prep, repo: Path, eng_dir: Path, *, prompt: str, resume: bo
     n = 0
     while _crashed(res) and n < crash_retries and _remaining() > BUDGET_FLOOR:
         n += 1
-        # reseed before each retry if the crash is a session-ID collision (the previous
-        # attempt registered the ID in the engine's global registry before crashing)
-        if _session_collision(res):
-            _reseed_session(prep, eng_dir, note=f"reseeded before retry {n} (session-ID collision)")
+        # Always reseed before a retry: the previous attempt may have registered the session
+        # ID in the engine's global registry before crashing (even without an explicit
+        # "already in use" error — a 0-tool rc=1 crash means the session started and died).
+        _reseed_session(prep, eng_dir, note=f"reseeded before retry {n}")
         try:
             sleep(backoff * n)
         except Exception:
             pass
-        res = _attempt(prompt, resume, "retry", len(out.attempts) + 1)
+        res = _attempt(prompt, False, "retry", len(out.attempts) + 1)
 
     # resume-failure fallback: a RESUME leg still crashing → ONE fresh --session-id leg seeded by the
     # continue-prompt (state is already persisted on disk). Only for resume legs; a fresh initial leg
