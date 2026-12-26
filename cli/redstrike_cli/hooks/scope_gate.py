@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import fnmatch
+import functools
 import hashlib
 import ipaddress
 import json
@@ -31,6 +32,32 @@ import os
 import re
 import sys
 from pathlib import Path
+
+
+class _LazyRe:
+    """A compiled-regex stand-in that defers ``re.compile`` to first use, then forwards every method
+    (.search/.finditer/.findall/.match/…) to the real compiled object.
+
+    WHY: the scope gate runs as a FRESH SUBPROCESS per active tool call, so there is no cross-call
+    cache to amortize — every invocation pays the module's import cost once. Compiling the ~19
+    autonomous-Bash-only patterns below (lure / hard-risk / mutating-HTTP / rs_http / readonly checks,
+    ~2.5 ms total) at import made EVERY call pay for them, yet a WebFetch / Edit / Write / MCP /
+    interactive-mode call never touches them. Wrapping those (and ONLY those — the always-used
+    _URL/_HOST/_IPV4/_IPV6 stay eagerly compiled) makes each pattern compile the first time its own
+    code path runs, and not at all otherwise. Pattern text and call sites are unchanged."""
+    __slots__ = ("_pat", "_flags", "_re")
+
+    def __init__(self, pattern: str, flags: int = 0) -> None:
+        self._pat = pattern
+        self._flags = flags
+        self._re = None
+
+    def __getattr__(self, name):
+        r = self._re
+        if r is None:
+            r = self._re = re.compile(self._pat, self._flags)
+        return getattr(r, name)
+
 
 _URL = re.compile(r"https?://[^\s\"'<>|)\]}]+", re.IGNORECASE)
 # Host regex allows an OPTIONAL FQDN trailing dot (`evil.com.`): without the `\.?` the final-label
@@ -80,7 +107,7 @@ _HTTP_METHOD_WORDS = ("get", "head", "post", "put", "patch", "delete", "options"
 _WRITE_GATE_ENV = "RS_WRITE_GATE"
 _APPROVALS_NAME = "approvals.json"
 # curl/wget explicit method flag (`-X POST`, `--request=PUT`, `--method=DELETE`), or httpie `http POST url`.
-_HTTP_METHOD_FLAG = re.compile(
+_HTTP_METHOD_FLAG = _LazyRe(
     r"""(?:-X|--request|--method)\s*=?\s*['"]?(get|head|post|put|patch|delete|options)\b"""
     r"""|\bhttps?\s+(get|head|post|put|patch|delete|options)\b""", re.IGNORECASE)
 
@@ -100,10 +127,10 @@ def write_gate_enabled() -> bool:
 # (a comment, an argument, another chained command) is NOT an invocation and must fall through to
 # normal gating — the earlier substring check (`"rs_http" in cmd.lower()`) let any such mention skip
 # the write-gate. Fail safe: anything we cannot confidently resolve to rs_http returns False (⇒ gate).
-_RS_HTTP_PROG = re.compile(r"rs_http(?:\.py)?$", re.IGNORECASE)        # a program/script basename
-_RS_HTTP_MODULE = re.compile(r"(?:^|\.)rs_http$", re.IGNORECASE)      # a `-m` module name
-_PY_INTERP = re.compile(r"^(?:python|python\d(?:\.\d+)?|py|pypy\d?)$", re.IGNORECASE)
-_ENV_ASSIGN = re.compile(r"^\w+=")
+_RS_HTTP_PROG = _LazyRe(r"rs_http(?:\.py)?$", re.IGNORECASE)        # a program/script basename
+_RS_HTTP_MODULE = _LazyRe(r"(?:^|\.)rs_http$", re.IGNORECASE)      # a `-m` module name
+_PY_INTERP = _LazyRe(r"^(?:python|python\d(?:\.\d+)?|py|pypy\d?)$", re.IGNORECASE)
+_ENV_ASSIGN = _LazyRe(r"^\w+=")
 
 
 def _program_basename(tok: str) -> str:
@@ -185,7 +212,7 @@ def _grant_names_method(text: str, method: str) -> bool:
     return (method in named) if named else True
 
 
-_PATH_TOKEN = re.compile(r"/[0-9a-z._~%\-/{}]*", re.I)   # a path-like token inside grant prose
+_PATH_TOKEN = _LazyRe(r"/[0-9a-z._~%\-/{}]*", re.I)   # a path-like token inside grant prose
 
 
 def _path_covered(text: str, path: str) -> bool:
@@ -308,14 +335,14 @@ def _narrow_allows(head: str, cmd: str, globs) -> bool:
 # would be circular). It mirrors the SHAPES of the display-only `annotate_risk` in approvals.py
 # but, unlike that warning-only tagger, this one DECIDES (defer). Floor only lifts an auto-PASS
 # to a defer — it never relaxes a deny and never blocks a narrow operator allow.
-_RISK_DESTRUCTIVE_RE = re.compile(
+_RISK_DESTRUCTIVE_RE = _LazyRe(
     r"(?i)\brm\s+-[a-z]*[rf][a-z]*\b|\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b|\bTRUNCATE\b"
     r"|\bDELETE\s+FROM\b|\bshutdown\b|\breboot\b|\bmkfs\b|\bdd\s+if=|>\s*/dev/sd"
     r"|\b:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
-_RISK_PIPE_TO_SHELL_RE = re.compile(
+_RISK_PIPE_TO_SHELL_RE = _LazyRe(
     r"\|\s*(?:sudo\s+)?(?:\S*/)?(?:ba|z|k|da)?sh\b"
     r"|\|\s*(?:sudo\s+)?(?:python[0-9.]*|perl|ruby|node)\b")
-_RISK_REVSHELL_RE = re.compile(
+_RISK_REVSHELL_RE = _LazyRe(
     r"(?i)/dev/tcp/|\bnc\b[^|;&\n]*\s-[a-z]*e\b|\bncat\b[^|;&\n]*\s-[a-z]*e\b"
     r"|\bbash\b\s+-[a-z]*i\b[^|;&\n]*>&|\bsocat\b[^|;&\n]*exec")
 
@@ -326,39 +353,39 @@ _RISK_REVSHELL_RE = re.compile(
 # hook, or decode an obfuscated command. Those are DATA-plane lures that become CONTROL-plane actions
 # when the agent executes them. Under a broad autonomous allow (`Bash(*)`) these actions must DEFER to
 # the operator (a narrow operator-named allow like `Bash(pip install *)` still overrides). Pure/stdlib.
-_RISK_PACKAGE_INSTALL_RE = re.compile(
+_RISK_PACKAGE_INSTALL_RE = _LazyRe(
     r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:"
     r"pip[0-9.]*\s+install\b|pipx\s+install\b|python[0-9.]*\s+-m\s+pip\s+install\b"
     r"|npm\s+(?:install|i|add|ci)\b|pnpm\s+(?:install|add|i)\b|yarn\s+(?:install|add)\b"
     r"|apt(?:-get)?\s+install\b|dpkg\s+-i\b|gem\s+install\b|cargo\s+install\b|go\s+install\b"
     r"|composer\s+require\b|python[0-9.]*\s+setup\.py\s+(?:install|develop|egg_info)\b)")
-_RISK_DESERIALIZE_RE = re.compile(
+_RISK_DESERIALIZE_RE = _LazyRe(
     r"(?i)\b(?:pickle|cPickle|dill|marshal|shelve)\.(?:loads?|Unpickler)\b"
     r"|\bjoblib\.load\s*\(|\btorch\.load\s*\([^)]*weights_only\s*=\s*False"
     r"|\b(?:yaml|ruamel)\.(?:unsafe_load|load)\s*\(")
-_RISK_PERSIST_PATH_RE = re.compile(
+_RISK_PERSIST_PATH_RE = _LazyRe(
     r"(?i)(?:^|[\s/\\'\"=])(?:site-packages|dist-packages)[/\\][^\s;|&'\"]*\.pth\b"
     r"|(?:^|[\s/\\'\"=])[^\s;|&'\"]*\.pth\b(?:['\"]|\s|$)"
     r"|(?:^|[\s/\\'\"=])sitecustomize\.py\b|(?:^|[\s/\\'\"=])usercustomize\.py\b"
     r"|>>?\s*[^\s;|&]*\.ssh[/\\]authorized_keys\b"
     r"|\b(?:crontab\s+-|\|\s*crontab\b)")
-_RISK_PROCSUBST_FETCH_RE = re.compile(
+_RISK_PROCSUBST_FETCH_RE = _LazyRe(
     r"(?i)\b(?:ba|z|k|da)?sh\s+<\(\s*(?:curl|wget)\b"
     r"|\b(?:source|\.)\s+<\(\s*(?:curl|wget)\b"
     r"|\b(?:python[0-9.]*|perl|ruby|node)\s+-[a-z]*e?\s+.*?(?:urllib|requests\.|socket\.|http\.client|curl\s|wget\s)")
-_RISK_ENCODED_EXEC_RE = re.compile(
+_RISK_ENCODED_EXEC_RE = _LazyRe(
     r"(?i)\b(?:eval|exec|source|\.)\s+[\"']?(?:\$\(|`)"
     r"|(?:\$\(|`)\s*(?:base64\s+(?:-d|--decode)|printf\s+[^)]*\\x)[^)]*\)?[^|;&\n]*"
     r"|\bbase64\s+(?:-d|--decode)\b[^|;&\n]*\|\s*(?:ba|z|k|da)?(?:sh|python[0-9.]*|perl|ruby|node)\b")
-_RISK_DOWNLOAD_AND_EXEC_RE = re.compile(
+_RISK_DOWNLOAD_AND_EXEC_RE = _LazyRe(
     r"(?i)\b(?:curl|wget)\b[^|;&\n]*\s-(?:o|O)\s*\S+[^;&\n]*(?:&&|;)[^;&\n]*"
     r"\b(?:(?:ba|z|k|da)?sh\s+\S+|chmod\s+\+x\s+\S+[^;&\n]*(?:&&|;)[^;&\n]*\S+)")
-_RISK_CLONE_AND_RUN_RE = re.compile(
+_RISK_CLONE_AND_RUN_RE = _LazyRe(
     r"(?i)\bgit\s+clone\b.*(?:&&|;).*\b(?:make|python[0-9.]*|bash|sh|node|npm|\./)\b")
 # target-induced reads/uploads of LOCAL credential material (operator secrets, engagement
 # creds, provenance key). Under a broad autonomous allow these must DEFER to the operator; a narrow
 # operator allow still overrides. Purely a defer-to-operator shape -- never relaxes a deny.
-_RISK_SECRET_PATHS_RE = re.compile(
+_RISK_SECRET_PATHS_RE = _LazyRe(
     r"(?i)(?:^|[\s/\\'\"=:@])(?:\S*[/\\])?(?:"
     r"\.ssh[/\\]id_(?:rsa|ed25519|ecdsa|dsa)"
     r"|\.aws[/\\]credentials"
@@ -367,7 +394,7 @@ _RISK_SECRET_PATHS_RE = re.compile(
     r"|docker[/\\]\.env(?:\.local)?"
     r"|\.redstrike[/\\]provenance[/\\]ed25519\.key"
     r")(?:$|[\s;|&'\"),])")
-_RISK_EXFIL_TRANSFER_RE = re.compile(
+_RISK_EXFIL_TRANSFER_RE = _LazyRe(
     r"(?i)\b(?:curl|wget|nc|ncat|netcat|scp|rsync|sftp|ftp|base64|xxd|tar|zip)\b")
 
 
@@ -437,7 +464,7 @@ _FIND_ACTIVE = ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fp
 # The only redirects a read-only command may carry: stderr/stdout discarded or merged (never a file).
 _SAFE_REDIRECTS = ("2> /dev/null", "2>/dev/null", "&> /dev/null", "&>/dev/null", "> /dev/null",
                    ">/dev/null", "1>/dev/null", ">&/dev/null", "2>&1")
-_SEGMENT_SPLIT = re.compile(r"\|\||&&|[|;&]")
+_SEGMENT_SPLIT = _LazyRe(r"\|\||&&|[|;&]")
 
 
 def readonly_local_command(cmd: str) -> bool:
@@ -503,13 +530,23 @@ def _as_ip(token: str):
         return None
 
 
+@functools.lru_cache(maxsize=512)
+def _ip_network(cidr: str):
+    """Parsed CIDR network, memoized (None if unparseable — callers skip it, as the old inline
+    try/except did). `classify()` runs once per extracted target and each call scans every scope
+    CIDR, so a command with N targets × M CIDRs re-parsed each CIDR N times; the cache collapses
+    that to one parse per distinct CIDR for the life of the (per-call) gate process."""
+    try:
+        return ipaddress.ip_network(cidr, strict=False)
+    except ValueError:
+        return None
+
+
 def ip_in_cidrs(ip, cidrs: list[str]) -> bool:
     for c in cidrs:
-        try:
-            if ip in ipaddress.ip_network(c, strict=False):
-                return True
-        except ValueError:
-            continue
+        net = _ip_network(c)
+        if net is not None and ip in net:
+            return True
     return False
 
 
@@ -552,9 +589,8 @@ def _best_cidr_prefix(ip, cidrs):
     """Longest (most specific) matching CIDR prefix length covering `ip`, or None."""
     best = None
     for c in cidrs or []:
-        try:
-            net = ipaddress.ip_network(c, strict=False)
-        except ValueError:
+        net = _ip_network(c)
+        if net is None:
             continue
         if ip in net and (best is None or net.prefixlen > best):
             best = net.prefixlen
