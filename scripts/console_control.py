@@ -148,6 +148,79 @@ _FLEET_LOCK = threading.Lock()
 # Paused vs Completed instead of guessing from whether a report exists.
 _ENDED: dict[str, dict] = {}
 
+# -- external-run detection ------------------------------------------------
+# When a run is launched from the CLI (not the console), it isn't registered
+# in _RUNS.  The stream endpoint and /api/status still need to know the run
+# is live so the orchestration / agents views work.  We detect an active
+# writer on autorun.jsonl via /proc (Linux) or mtime recency (fallback).
+
+_EXTERNAL_CACHE: dict[str, tuple[float, bool]] = {}   # eid -> (checked_at, alive)
+_EXTERNAL_TTL = 3.0  # seconds — avoid hammering /proc on every SSE poll
+
+
+def _file_has_writer(path: Path) -> bool:
+    """Return True if any OTHER process holds *path* open for writing (Linux /proc)."""
+    try:
+        inode = path.stat().st_ino
+        dev = path.stat().st_dev
+    except OSError:
+        return False
+    my_pid = os.getpid()
+    try:
+        for pid_dir in Path("/proc").iterdir():
+            if not pid_dir.name.isdigit():
+                continue
+            pid = int(pid_dir.name)
+            if pid == my_pid:
+                continue
+            fd_dir = pid_dir / "fd"
+            try:
+                for fd in fd_dir.iterdir():
+                    try:
+                        st = fd.stat()
+                        if st.st_ino == inode and st.st_dev == dev:
+                            flags_path = pid_dir / "fdinfo" / fd.name
+                            try:
+                                for line in flags_path.read_text().splitlines():
+                                    if line.startswith("flags:"):
+                                        fl = int(line.split(":", 1)[1].strip(), 8)
+                                        if fl & (os.O_WRONLY | os.O_RDWR):
+                                            return True
+                            except OSError:
+                                return True
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+def _externally_live(eid: str) -> bool:
+    """Is engagement *eid* being written to by a process NOT in _RUNS?"""
+    now = time.time()
+    cached = _EXTERNAL_CACHE.get(eid)
+    if cached and now - cached[0] < _EXTERNAL_TTL:
+        return cached[1]
+    eng = console.engagement_dir(eid)
+    if not eng:
+        _EXTERNAL_CACHE[eid] = (now, False)
+        return False
+    log = eng / "runtime" / "autorun.jsonl"
+    if not log.is_file():
+        _EXTERNAL_CACHE[eid] = (now, False)
+        return False
+    alive = _file_has_writer(log)
+    if not alive:
+        try:
+            age = now - log.stat().st_mtime
+            alive = age < 10.0
+        except OSError:
+            pass
+    _EXTERNAL_CACHE[eid] = (now, alive)
+    return alive
+
 
 def _rmtree_robust(path: Path) -> None:
     """shutil.rmtree, tolerant of Windows read-only files. On Windows rmtree raises
@@ -1167,9 +1240,13 @@ def make_control_handler(target: Path, token: str):
                     for k, v in _RUNS.items():
                         if v.poll() is not None:  # finished on its own (still tracked)
                             ended[k] = {"how": "exited", "rc": v.returncode}
+                engs = [e.name for e in console.discover(target)]
+                for eid in engs:
+                    if eid not in runs and _externally_live(eid):
+                        runs[eid] = -1  # sentinel pid: externally-launched run
                 return self._json(HTTPStatus.OK, {
                     "ok": True,
-                    "engagements": [e.name for e in console.discover(target)],
+                    "engagements": engs,
                     "runs": runs,
                     "ended": ended,
                 })
@@ -1653,13 +1730,15 @@ def make_control_handler(target: Path, token: str):
                 # The autonomous run is a LOOP: one wrapper process spawns many engine
                 # invocations, so its pid stays in _RUNS for the WHOLE run (not just one
                 # invocation). Liveness therefore tracks the whole run — True between
-                # invocations, False only when the run is truly over. Unknown id → keep the
-                # legacy fixed-duration tail.
+                # invocations, False only when the run is truly over. Unknown id → check
+                # for an externally-launched run (CLI-started, not registered in _RUNS).
                 if not eid:
                     return True
                 with _RUNS_LOCK:
                     proc = _RUNS.get(eid)
-                return bool(proc and proc.poll() is None)
+                if proc and proc.poll() is None:
+                    return True
+                return _externally_live(eid)
 
             f = None
             try:
