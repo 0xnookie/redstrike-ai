@@ -844,6 +844,10 @@ _run_module_selftest("scripts/conversion_kit.py", "conversion_kit")
 # 9 — cve_prioritize self-test (KEV/EPSS/reachability/CVSS ranking logic)
 _run_module_selftest("scripts/cve_prioritize.py", "cve_prioritize")
 
+# 9b — cve_applicable self-test (deterministic version-range applicability gate: the affected/not_affected/
+# unknown range decision that feeds cve_prioritize version-matched input; fail-closed unknown=open-proof-gap)
+_run_module_selftest("scripts/cve_applicable.py", "cve_applicable")
+
 # 10 — recall-benchmark self-test (target specs valid + each category_map in sync with the routing map).
 # This is the benchmark's CI footprint: the recall RUN is an operator workflow (needs a live target), but
 # the harness + specs + mappings are guarded here. See benchmark/README.md.
