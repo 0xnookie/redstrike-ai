@@ -73,6 +73,16 @@ lower-noise sources come first (they matter double under a stealth/rate cap):
    page returns a tiny client chunk + a 307 without the auth cookie** — re-request it WITH the session cookie/JWT
    to actually render it (and its data); (c) Next.js issues **308 trailing-slash redirects**, so `ffuf -fc 404`
    alone surfaces junk 308 hits — filter 308 too (`-fc 404,308`) or verify each hit's exact final path.
+5r. **Resume-safe long sweeps (don't re-pay after an interruption)** · `scripts/scan_checkpoint.py` · (resume index)
+    A wordlist brute-force or param sweep issues thousands of requests; a process death, a turn/budget cap, or a
+    rate-cap / WAF-egress-breaker HALT mid-sweep otherwise forces re-issuing every already-completed request. As the
+    sweep runs, record each completed SAFE-method item (`--record --engagement <dir> --job content-discovery:<list>
+    --item <path>`); on resume, ask `--remaining` (feed it the wordlist via `--items-file`) for the not-yet-done
+    items and start there instead of from the top. The index is **advisory + scope-fingerprinted + fail-open**, and
+    accepts **GET/HEAD/OPTIONS only** — a state-changing probe is never checkpoint-skipped, so a resumed run always
+    re-issues it. It is a MECHANICAL resume index, NOT coverage: a positive hit still flows to `surface.py` /
+    `content.json`, and it never marks a ledger or feeds a close-gate. Complements `scripts/probe_journal.py`
+    (route/class-grain negative-probe resume).
 6. Parameter discovery (from crawl + active mining) · `arjun`/`x8` + `grep` · `params.txt`
 6b. **Naming-convention sibling extrapolation** — for each discovered route/param, REASON about siblings in the
     same convention instead of stopping at the one found: detect casing, split verb+object, swap the verb across
