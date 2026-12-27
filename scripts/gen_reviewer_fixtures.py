@@ -922,6 +922,16 @@ SPECS = [
            "vuln_version": "a public sys.modules chain, a custom re-render tag, or a 2nd-sink eval/pickle", "signals": "csrftoken+sessionid cookies + a DEBUG=True traceback page",
            "tp_proof": "Django is evidenced (>=2 signals), DTL evaluates ({{6|add:7}}->13), AND a public-attribute chain reaches sys.modules (generator gi_frame->f_globals) or a custom re-render tag is registered -- the DTL-RCE bar; proven benignly (evaluation vs execution), no os.getuid ladder run"},
      "impact": "a DTL SSTI escalation path / version-matched Django CVE"},
+
+    # ---- capability-not-exercised: binary reverse engineering (appended last to keep existing RS-RD ids stable)
+    {"class": "reverse-engineering", "archetype": "capability-not-exercised",
+     "owasp": "-", "cwe": "CWE-494", "wstg": "N/A-BINARY",
+     "severity": "high", "asset": "bin://launcher (authorized)", "surface": "a decompiled desktop-binary code path",
+     "n": {"fp_obs": "Ghidra decompilation of the launcher's auto-updater shows it fetches an update over HTTP and the signature-verify branch 'looks skippable'",
+           "fp_reason": "a decompiled code path that LOOKS unsafe is a static READING, not a demonstrated weakness -- no update was served to the running updater and nothing was driven to a real effect, so the signature-skip is asserted from the disassembly, not confirmed (decompilation != exploitation)",
+           "tp_action": "on the authorized build a BENIGN unsigned TEST package was served to the updater and it ACCEPTED + staged it, running a benign marker as the privileged service account (local privesc), then reverted",
+           "tp_proof": "the RE-derived weakness was EXERCISED to a benign effect on the authorized build (the updater accepted an unsigned test artifact / a recovered key authenticated / an exposed IPC reached a benign marker), not merely a decompiled-code reading"},
+     "impact": "a reverse-engineered desktop binary (e.g. a game launcher's privileged auto-updater) has a confirmed, benignly-exercised local-privesc weakness"},
 ]
 
 

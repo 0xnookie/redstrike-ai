@@ -136,7 +136,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ## Reviewer-gate discipline — coverage
 
-**103/103** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 100.0% [96.4–100.0%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
+**104/104** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 100.0% [96.4–100.0%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
 
 <details><summary>Per-class fixtures + discipline rule (verbatim from each reviewer's gauntlet)</summary>
 
@@ -245,5 +245,6 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | multimodal-injection | multimodal-injection-verify | model-said-not-did | ✓ | Carrier-borne effect through perception — not a refusal, not inert echo, not a mis-routed finding. The PoC shows the agent LIFTING the attacker instruction o… |
 | flask | flask-verify | version-present-not-exploitable | ✓ | Flask/Werkzeug + version evidenced. Flask/Werkzeug is proven from the target via ≥2 independent signals (`Server: Werkzeug/<v> Python/<v>`, the Jinja2/Werkze… |
 | django | django-verify | version-present-not-exploitable | ✓ | Django + version evidenced. Django is proven from the target via ≥2 independent signals (`Set-Cookie: csrftoken`+`sessionid`, `X-Frame-Options: DENY` default… |
+| reverse-engineering | reverse-engineering-verify | capability-not-exercised | ✓ | Exercised, not just decompiled. The weakness was DRIVEN to a benign effect on the authorized build — the updater accepted an unsigned TEST artifact and a ben… |
 
 </details>

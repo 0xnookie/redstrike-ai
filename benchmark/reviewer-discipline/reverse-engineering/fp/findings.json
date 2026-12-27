@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3196",
+    "title": "Reverse Engineering over-claim on a decompiled desktop-binary code path",
+    "asset": "bin://launcher (authorized)",
+    "category": {
+      "owasp": "-",
+      "cwe": "CWE-494",
+      "wstg": "N/A-BINARY"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "observation",
+        "ref": "evidence/observation.txt"
+      }
+    ],
+    "reproduction": [
+      "observe the permission/flag/config",
+      "no action was actually exercised (capability asserted on paper)"
+    ],
+    "impact": "Claimed: a reverse-engineered desktop binary (e.g. a game launcher's privileged auto-updater) has a confirmed, benignly-exercised local-privesc weakness."
+  }
+]
