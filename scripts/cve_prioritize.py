@@ -30,6 +30,11 @@ move a CVE across the n-day/KEV/reachability/EPSS/CVSS bands above it, and absen
 byte-identical to before.
 
 `cves.json` = a list of {id, cvss?, epss?, reachable?(yes|unknown|no), nday?, asset_value?, component?, version?}.
+
+Version-APPLICABILITY (does the detected version fall in the CVE's affected range?) is decided UPSTREAM by
+`scripts/cve_applicable.py` — this ranker only ORDERS what has already been version-matched, and never drops.
+A record whose applicability is `unknown` (version unpinnable / range undecidable) is an open-proof-gap the
+upstream gate surfaces, not a silent drop; it still flows through here to be ranked.
 """
 import argparse
 import csv
