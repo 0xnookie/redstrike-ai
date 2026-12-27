@@ -815,5 +815,126 @@ class TestTrafficIdentity(unittest.TestCase):
         self.assertNotIn("X-Bug-Bounty", r.request_headers)
 
 
+class TestResponseClassification(unittest.TestCase):
+    """Wire-level response classification (proxy.md §8): a proxy-error / WAF / auth page is named, never
+    silently counted as a live target, and never baselined into the egress breaker as a clean 200."""
+
+    def test_reachable_vocabulary(self):
+        # the "reachable target" set is what discovery/coverage should treat as a real endpoint — a
+        # proxy-error / WAF / transport-error is explicitly NOT reachable.
+        self.assertIn(rs_http.CLASS_LIVE, rs_http.CLASS_REACHABLE)
+        for notlive in (rs_http.CLASS_PROXY_ERROR, rs_http.CLASS_WAF_BLOCKED,
+                        rs_http.CLASS_WAF_CHALLENGE, rs_http.CLASS_TRANSPORT_ERROR):
+            self.assertNotIn(notlive, rs_http.CLASS_REACHABLE)
+
+    def test_pure_classifier_labels(self):
+        def R(status=200, headers=None, body=b"", error=None):
+            return rs_http.Response(status, headers or {}, body, "https://app.example.com/x", 1.0, error=error)
+        # transport error (no response)
+        self.assertEqual(rs_http.classify_response(R(status=None, error="timed out"))[0],
+                         rs_http.CLASS_TRANSPORT_ERROR)
+        # a proxy landing page (HTTP 200!) is proxy-error ONLY behind a proxy; direct it is target content
+        burp = R(200, {"Content-Type": "text/html"}, b"<title>Burp Suite</title> cannot connect to upstream")
+        self.assertEqual(rs_http.classify_response(burp, proxy_in_use=True)[0], rs_http.CLASS_PROXY_ERROR)
+        self.assertEqual(rs_http.classify_response(burp, proxy_in_use=False)[0], rs_http.CLASS_LIVE)
+        # WAF challenge (often 200) and WAF hard block (deny status + signature, or 429)
+        self.assertEqual(rs_http.classify_response(
+            R(200, {"cf-ray": "x"}, b"Just a moment... checking your browser"))[0], rs_http.CLASS_WAF_CHALLENGE)
+        self.assertEqual(rs_http.classify_response(
+            R(403, {"server": "cloudflare"}, b"Access denied"))[0], rs_http.CLASS_WAF_BLOCKED)
+        self.assertEqual(rs_http.classify_response(R(429, {}, b""))[0], rs_http.CLASS_WAF_BLOCKED)
+        # a bare 403 with no WAF fingerprint is a plain access-control deny, not a WAF block
+        self.assertEqual(rs_http.classify_response(R(403, {}, b"Forbidden"))[0], rs_http.CLASS_FORBIDDEN)
+        self.assertEqual(rs_http.classify_response(R(401, {}, b""))[0], rs_http.CLASS_AUTH_GATED)
+        self.assertEqual(rs_http.classify_response(R(302, {"Location": "/login"}, b""))[0],
+                         rs_http.CLASS_REDIRECT)
+        self.assertEqual(rs_http.classify_response(R(500, {}, b"oops"))[0], rs_http.CLASS_SERVER_ERROR)
+        self.assertEqual(rs_http.classify_response(R(200, {}, b"<html>welcome</html>"))[0], rs_http.CLASS_LIVE)
+        # a normal 200 whose body merely MENTIONS block wording stays live (label needs a deny status)
+        self.assertEqual(rs_http.classify_response(
+            R(200, {}, b"an article about access denied errors"))[0], rs_http.CLASS_LIVE)
+
+    def test_class_written_to_log(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        r = rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=SCOPE,
+                            opener=_FakeOpener(_FakeResp(status=200, body=b"<html>ok</html>")),
+                            clock=lambda: 10.0)
+        self.assertEqual(r.klass, rs_http.CLASS_LIVE)
+        entry = json.loads((eng / "runtime" / rs_http.LOG_NAME).read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(entry["class"], rs_http.CLASS_LIVE)
+
+    def test_proxy_error_200_not_baselined(self):
+        """The core fix: a proxy's own 'Burp Suite' 200 page must NOT refresh the breaker's known-good
+        baseline (the 'proxy error counted as live' corruption). With a proxy set, it classifies proxy-error
+        and the egress baseline stays empty."""
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        (eng / "runtime").mkdir(parents=True, exist_ok=True)
+        body = b"<html><title>Burp Suite</title>Burp Suite Professional - cannot connect</html>"
+        r = rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=SCOPE,
+                            proxy="http://127.0.0.1:8080",
+                            opener=_FakeOpener(_FakeResp(status=200, body=body)), clock=lambda: 10.0)
+        self.assertEqual(r.klass, rs_http.CLASS_PROXY_ERROR)
+        st = rs_http._load_egress_state(eng)
+        self.assertEqual(st.get("baseline") or {}, {}, "a proxy-error 200 must not baseline as known-good")
+
+    def test_live_200_still_baselines(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        (eng / "runtime").mkdir(parents=True, exist_ok=True)
+        rs_http.request("GET", "https://app.example.com/x", engagement=eng, scope=SCOPE,
+                        opener=_FakeOpener(_FakeResp(status=200, body=b"<html>real</html>")),
+                        clock=lambda: 10.0)
+        st = rs_http._load_egress_state(eng)
+        self.assertTrue(st.get("baseline"), "a genuinely-live 200 read must still baseline the breaker")
+
+
+class TestPerHostWafCooldown(unittest.TestCase):
+    """A host that repeatedly answers waf-blocked / proxy-error trips a per-host cooldown so it is not
+    re-probed each round (DeepSeek #3)."""
+
+    def test_repeated_waf_cools_host_down(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        (eng / "runtime").mkdir(parents=True, exist_ok=True)
+        waf = _FakeOpener(_FakeResp(status=403, headers={"Server": "cloudflare"}, body=b"Access denied"))
+        # two WAF-classified reads within the window (threshold 2) → the host cools down
+        rs_http.request("GET", "https://app.example.com/a", engagement=eng, scope=SCOPE,
+                        opener=waf, clock=lambda: 1.0)
+        rs_http.request("GET", "https://app.example.com/b", engagement=eng, scope=SCOPE,
+                        opener=waf, clock=lambda: 2.0)
+        with self.assertRaises(rs_http.WafCooldownError):
+            rs_http.request("GET", "https://app.example.com/c", engagement=eng, scope=SCOPE,
+                            opener=_FakeOpener(), clock=lambda: 3.0)
+
+    def test_cooldown_auto_clears_after_cooloff(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        (eng / "runtime").mkdir(parents=True, exist_ok=True)
+        waf = _FakeOpener(_FakeResp(status=429, body=b"slow down"))
+        rs_http.request("GET", "https://app.example.com/a", engagement=eng, scope=SCOPE,
+                        opener=waf, clock=lambda: 1.0)
+        rs_http.request("GET", "https://app.example.com/b", engagement=eng, scope=SCOPE,
+                        opener=waf, clock=lambda: 2.0)
+        # long after the cool-off, the next send is allowed again (a resumed, post-backoff run isn't wedged)
+        later = 2.0 + rs_http.DEFAULT_EGRESS_COOLOFF + 10.0
+        r = rs_http.request("GET", "https://app.example.com/c", engagement=eng, scope=SCOPE,
+                            opener=_FakeOpener(), clock=lambda: later)
+        self.assertEqual(r.status, 200)
+
+    def test_plain_403_does_not_cool_host(self):
+        """A bare 403 (no WAF signature) is `forbidden`, not waf-blocked, so it must NOT cool the host —
+        legitimate access-controlled endpoints are probed normally."""
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        (eng / "runtime").mkdir(parents=True, exist_ok=True)
+        forb = _FakeOpener(_FakeResp(status=403, body=b"Forbidden"))
+        for i, t in enumerate((1.0, 2.0, 3.0)):
+            r = rs_http.request("GET", f"https://app.example.com/p{i}", engagement=eng, scope=SCOPE,
+                                opener=forb, clock=lambda t=t: t)
+            self.assertEqual(r.klass, rs_http.CLASS_FORBIDDEN)  # never raises WafCooldownError
+
+
 if __name__ == "__main__":
     unittest.main()

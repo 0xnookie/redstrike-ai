@@ -32,6 +32,15 @@ It is engagement-aware, so a bespoke probe inherits the engagement's guardrails 
                the separate RoE-gated waf-bypass skill); it just STOPS, fail-safe, so one careless
                probe can't get the shared egress IP banned estate-wide and burn the whole budget
                blind. RS_EGRESS_BREAKER=0 disables it; it auto-clears after a cool-off.
+  * CLASSIFY-- names what a response ACTUALLY is at the wire (proxy.md §8): `live` /
+               `proxy-error` (the proxy answered for an upstream it couldn't reach -- NOT
+               live) / `waf-blocked` / `waf-challenge` / `auth-gated` / `forbidden` /
+               `redirect` / `server-error` / `transport-error`. Body/header aware (the
+               breaker above is status-only), so a proxy's own "Burp Suite" 200 page or a
+               WAF challenge 200 is never counted as a live target or baselined as a clean
+               200. Exposed on `Response.klass` + logged as `class`. A repeatedly waf-blocked
+               /proxy-error host trips a per-host COOLDOWN (WafCooldownError) so it isn't
+               re-probed each round; same RS_EGRESS_BREAKER kill-switch, auto-clears.
   * PROXY   -- routes through RS_PROXY / HTTPS_PROXY / HTTP_PROXY (or --proxy) so every
                request lands in the operator's Burp/Caido history; TLS tolerant by
                default (the interception proxy's CA).
@@ -125,6 +134,175 @@ EGRESS_FLIP_STATUSES = frozenset({403, 429})   # a recon-200 path flipping to on
 EGRESS_MAX_FLIPS = 256                 # bound the persisted flip log
 EGRESS_OBSERVE_METHODS = frozenset({"GET", "HEAD"})  # only a clean read is a trustworthy baseline/flip signal
 
+# --------------------------------------------------------------------------- response classification (proxy.md §8)
+# The egress breaker above is STATUS-ONLY, so a proxy's own error page or a WAF challenge that returns HTTP
+# 200 would be recorded as a healthy "known-good" baseline — the exact field failure where a host that read
+# back "200 + content" was actually unreachable (the proxy answered for it) or WAF-walled. `classify_response`
+# is the body/header-aware complement: it names what a response ACTUALLY is so discovery, the breaker, and the
+# operator never count a proxy-error / WAF / auth page as a live target. PURE (one Response in, a label out).
+CLASS_LIVE = "live"                     # a genuine target response
+CLASS_PROXY_ERROR = "proxy-error"       # the proxy answered FOR an upstream it could not reach — NOT live
+CLASS_WAF_BLOCKED = "waf-blocked"       # a WAF hard-denied (deny status + vendor/body signature, or a 429)
+CLASS_WAF_CHALLENGE = "waf-challenge"   # a WAF interstitial (JS/Captcha challenge) — frequently HTTP 200
+CLASS_AUTH_GATED = "auth-gated"         # HTTP 401 — authentication required
+CLASS_FORBIDDEN = "forbidden"           # 403/406 with NO WAF signature — a plain access-control deny
+CLASS_REDIRECT = "redirect"             # a 3xx that was not followed
+CLASS_SERVER_ERROR = "server-error"     # a 5xx from the TARGET (a proxy 5xx classifies proxy-error first)
+CLASS_TRANSPORT_ERROR = "transport-error"  # no response reached us (DNS/connect/TLS/timeout)
+# Every label a healthy, genuinely-reachable target read can take (everything else means "not a live target").
+CLASS_REACHABLE = frozenset({CLASS_LIVE, CLASS_AUTH_GATED, CLASS_FORBIDDEN, CLASS_REDIRECT, CLASS_SERVER_ERROR})
+
+# Signatures are anchored to landing/block-page WORDING (not a bare vendor mention) to keep false positives
+# low — a page that merely names Burp/Cloudflare is not itself a proxy-error / block.
+_PROXY_ERROR_BODY = re.compile(
+    r"burp suite|<title>\s*burp|caido|mitmproxy|proxy error|err_proxy_connection_failed|"
+    r"the proxy server is refusing connections|zap error|502 proxy", re.I)
+_WAF_CHALLENGE_BODY = re.compile(
+    r"just a moment|cf-browser-verification|cf[_-]?chl|checking your browser|challenge-platform|"
+    r"please (?:enable|turn on) (?:cookies|javascript) (?:and reload|to continue)|ddos protection by|"
+    r"/cdn-cgi/challenge-platform", re.I)
+_WAF_BLOCK_BODY = re.compile(
+    r"access denied|request (?:blocked|rejected|unsuccessful|denied)|attention required|"
+    r"the requested url was rejected|blocked by (?:the )?(?:web application firewall|waf)|"
+    r"this request (?:has been|was) blocked|mod_security|your (?:request|access) (?:has been|was) blocked|"
+    r"web application firewall|incident id:", re.I)
+# A WAF vendor is often betrayed by a response HEADER even when the body is generic. (name, value-regex) —
+# a value-regex of None means "presence of the header alone is the signal".
+_WAF_HEADER_HINTS = (
+    ("server", re.compile(r"cloudflare|awselb|akamaighost|big-?ip|barracuda|sucuri|fastly|imperva|mod_security", re.I)),
+    ("cf-ray", None),                 # Cloudflare
+    ("cf-mitigated", None),           # Cloudflare challenge/block
+    ("x-sucuri-id", None),            # Sucuri
+    ("x-iinfo", None),                # Imperva / Incapsula
+    ("x-cdn", re.compile(r"incapsula|imperva", re.I)),
+    ("x-amzn-waf-action", None),      # AWS WAF
+    ("x-datadome", None),             # DataDome
+)
+_WAF_DENY_STATUSES = frozenset({403, 406, 429, 503})
+_CLASS_SNIFF_BYTES = 65536            # only sniff the head of a body for a signature (bounded work)
+
+# Per-host WAF/proxy-error profile + cooldown (DeepSeek #3): a host that keeps answering waf-blocked /
+# waf-challenge / proxy-error is not re-probed until the cooldown elapses, instead of being hammered each
+# round. Shares egress_breaker.json + the RS_EGRESS_BREAKER kill-switch; a per-host threshold avoids cooling
+# a host on a single protected path.
+HOST_WAF_THRESHOLD_ENV = "RS_HOST_WAF_THRESHOLD"     # WAF/proxy-error hits within the window ⇒ host cooldown
+DEFAULT_HOST_WAF_THRESHOLD = 2
+
+
+def _waf_signature(low_headers: dict, body_head: str) -> str:
+    """Return a short WAF-vendor tag if a response HEADER or BODY betrays a WAF, else "". PURE.
+    `low_headers` is a lower-cased {name: value} map; `body_head` is the lower-cased body head."""
+    for name, rx in _WAF_HEADER_HINTS:
+        v = low_headers.get(name)
+        if v is None:
+            continue
+        if rx is None:
+            return name
+        m = rx.search(v)
+        if m:
+            return f"{name}:{m.group(0)}"
+    m = _WAF_BLOCK_BODY.search(body_head)
+    return m.group(0) if m else ""
+
+
+def classify_response(resp, *, proxy_in_use: bool = False) -> tuple:
+    """PURE: name what a Response ACTUALLY is → (label, reason). Body/header/status aware, bounded work, no
+    I/O. Precedence (first match wins): transport-error > proxy-error > waf-challenge > waf-blocked >
+    auth-gated > redirect > server-error > forbidden > live.
+
+    `proxy_in_use` gates proxy-error: only behind a proxy can a 'proxy's own page' reply mean the UPSTREAM
+    was unreachable (direct, a target page that happens to be titled 'proxy error' is the target's content).
+    A normal 2xx whose body merely contains block-page words stays `live` — the WAF-block label needs a deny
+    STATUS too, so a benign page describing an error is never misread (low false-positive by construction)."""
+    status = getattr(resp, "status", None)
+    err = getattr(resp, "error", None)
+    if err is not None or status is None:
+        return CLASS_TRANSPORT_ERROR, (f"no response ({err})" if err else "no response / no status")
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        return CLASS_LIVE, f"HTTP {status}"
+    low_headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", {}) or {}).items()}
+    body = getattr(resp, "body", b"") or b""
+    if isinstance(body, (bytes, bytearray)):
+        head = bytes(body[:_CLASS_SNIFF_BYTES]).decode("utf-8", "replace").lower()
+    else:
+        head = str(body)[:_CLASS_SNIFF_BYTES].lower()
+
+    # 1. the proxy answered FOR an upstream it could not reach (only meaningful behind a proxy, proxy.md §8)
+    if proxy_in_use and _PROXY_ERROR_BODY.search(head):
+        return CLASS_PROXY_ERROR, "response body is the proxy's own landing/error page — host unreachable, not live"
+
+    waf = _waf_signature(low_headers, head)
+
+    # 2. a WAF interstitial / challenge (frequently HTTP 200 — must NOT read as a live target)
+    if _WAF_CHALLENGE_BODY.search(head):
+        return CLASS_WAF_CHALLENGE, f"WAF interstitial/challenge page ({waf or 'challenge markers in body'})"
+
+    # 3. a WAF hard block — a 429 is a throttle regardless; other deny statuses need a vendor/body signature
+    if code == 429:
+        return CLASS_WAF_BLOCKED, f"HTTP 429 — rate-limited / throttled{(' (' + waf + ')') if waf else ''}"
+    if code in _WAF_DENY_STATUSES and waf:
+        return CLASS_WAF_BLOCKED, f"HTTP {code} WAF block ({waf})"
+
+    # 4. authentication gate
+    if code == 401:
+        return CLASS_AUTH_GATED, "HTTP 401 — authentication required"
+
+    # 5. an unfollowed redirect
+    if code in (301, 302, 303, 307, 308):
+        return CLASS_REDIRECT, f"HTTP {code} redirect -> {low_headers.get('location', '?')}"
+
+    # 6. a target server error (a proxy 5xx already classified proxy-error at step 1)
+    if 500 <= code <= 599:
+        return CLASS_SERVER_ERROR, f"HTTP {code} — target server error"
+
+    # 7. a plain access-control deny (deny status, no WAF fingerprint)
+    if code in (403, 406):
+        return CLASS_FORBIDDEN, f"HTTP {code} — access-control deny (no WAF signature)"
+
+    return CLASS_LIVE, f"HTTP {code}"
+
+
+def record_host_class(state: dict, host: str, klass: str, now: float,
+                      *, window: float = DEFAULT_EGRESS_WINDOW) -> dict:
+    """PURE: fold one WAF/proxy-error classification for `host` into the per-host profile in the egress
+    state, pruning hits older than `window`. Returns the new state. (The cooldown verdict is computed from
+    the hit list by `host_cooldown_active`, so nothing stateful needs persisting beyond the timestamps.)"""
+    st = dict(state or {})
+    hc = dict(st.get("host_class") or {})
+    h = (host or "").lower()
+    rec = dict(hc.get(h) or {})
+    hits = [t for t in (rec.get("hits") or []) if isinstance(t, (int, float)) and t >= now - window]
+    hits.append(now)
+    rec["hits"] = hits[-EGRESS_MAX_FLIPS:]
+    rec["last_class"] = klass
+    rec["last_ts"] = now
+    hc[h] = rec
+    st["host_class"] = hc
+    return st
+
+
+def host_cooldown_active(state: dict, host: str, now: float, *,
+                         window: float = DEFAULT_EGRESS_WINDOW,
+                         threshold: int = DEFAULT_HOST_WAF_THRESHOLD,
+                         cooloff: float = DEFAULT_EGRESS_COOLOFF) -> tuple:
+    """PURE: (active, reason) for a single host. Active iff >= `threshold` WAF/proxy-error hits fall within
+    `window` AND the most recent hit is within `cooloff`. Mirrors the breaker's compute-from-state style so
+    the cooldown auto-clears after the cool-off (a resumed, post-backoff run is never permanently wedged)."""
+    rec = ((state or {}).get("host_class") or {}).get((host or "").lower())
+    if not rec:
+        return False, ""
+    hits = [t for t in (rec.get("hits") or []) if isinstance(t, (int, float)) and t >= now - window]
+    if len(hits) < max(1, int(threshold)):
+        return False, ""
+    last = rec.get("last_ts")
+    if cooloff and cooloff > 0 and isinstance(last, (int, float)) and (now - last) >= cooloff:
+        return False, ""
+    return True, (f"host {str(host).lower()} in WAF cooldown — {len(hits)} {rec.get('last_class', 'waf')} "
+                  f"response(s) within {int(window)}s; not re-probing until the cool-off elapses "
+                  f"(rotate/back off — waf-egress-discipline — do NOT disguise the client)")
+
 # Request/response header names whose VALUE is a secret -> redacted in the log (lower-cased compare).
 _SECRET_HEADERS = frozenset({
     "authorization", "proxy-authorization", "authentication",
@@ -170,6 +348,13 @@ class EgressBannedError(RuntimeError):
     """Raised when the WAF-egress circuit breaker is tripped (a recon-200 path flipped to 403/429 across
     >= N hosts) — the fail-safe estate-wide HALT, the same altitude as ScopeError. DETECTION ONLY: the
     recovery is to rotate/back off (waf-egress-discipline), never to disguise the client here."""
+
+
+class WafCooldownError(RuntimeError):
+    """Raised when a single host is in a WAF/proxy-error COOLDOWN (it recently answered waf-blocked /
+    waf-challenge / proxy-error >= threshold times) — a per-host fail-safe so the engagement stops
+    re-probing a walled host each round. DETECTION ONLY, same recovery as EgressBannedError; the cooldown
+    auto-clears after the cool-off, or `--reset-egress-breaker` clears it."""
 
 
 # --------------------------------------------------------------------------- scope matching
@@ -1075,7 +1260,8 @@ def egress_observe(eng, host: str, path: str, status, *, clock=None, emit=None) 
 
 
 def reset_egress_breaker(eng) -> None:
-    """Clear a tripped breaker (operator recovery after rotating / waiting out the ban). Best-effort."""
+    """Clear a tripped breaker AND every per-host WAF cooldown (operator recovery after rotating / waiting
+    out the ban). Best-effort."""
     eng = Path(eng)
     lock = _RateLock(eng, name=EGRESS_LOCK_NAME)
     lock.acquire()
@@ -1084,9 +1270,56 @@ def reset_egress_breaker(eng) -> None:
         st["tripped"] = False
         st["tripped_at"] = None
         st["reason"] = ""
+        st["host_class"] = {}
         _save_egress_state(eng, st)
     finally:
         lock.release()
+
+
+def host_class_observe(eng, host: str, klass: str, *, clock=None) -> None:
+    """Record one WAF/proxy-error classification for `host` into the shared egress state under its lock (so
+    concurrent processes agree on the per-host cooldown). No-op when the breaker is disabled or there is no
+    runtime dir. Best-effort — never raises, never fails the request."""
+    if not egress_breaker_enabled():
+        return
+    eng = Path(eng)
+    if not (eng / "runtime").is_dir():
+        return
+    now = (clock or time.time)()
+    _threshold, window, _cooloff = _egress_cfg()
+    lock = _RateLock(eng, name=EGRESS_LOCK_NAME)
+    lock.acquire()
+    try:
+        st = _load_egress_state(eng)
+        st = record_host_class(st, host, klass, now, window=window)
+        _save_egress_state(eng, st)
+    finally:
+        lock.release()
+
+
+def _host_waf_threshold() -> int:
+    try:
+        v = os.environ.get(HOST_WAF_THRESHOLD_ENV)
+        return int(v) if v not in (None, "") else DEFAULT_HOST_WAF_THRESHOLD
+    except (TypeError, ValueError):
+        return DEFAULT_HOST_WAF_THRESHOLD
+
+
+def host_cooldown_guard(eng, host: str, *, clock=None) -> None:
+    """Raise WafCooldownError when `host` is in an active WAF/proxy-error cooldown — the per-host fail-safe
+    HALT (don't re-probe a walled host each round). Lockless read (cheap, per-request). No-op when the
+    breaker is disabled / no runtime dir / the cool-off has elapsed."""
+    if not egress_breaker_enabled():
+        return
+    eng = Path(eng)
+    if not (eng / "runtime").is_dir():
+        return
+    now = (clock or time.time)()
+    _threshold, window, cooloff = _egress_cfg()
+    active, reason = host_cooldown_active(_load_egress_state(eng), host, now,
+                                          window=window, threshold=_host_waf_threshold(), cooloff=cooloff)
+    if active:
+        raise WafCooldownError(reason)
 
 
 def _now_iso() -> str:
@@ -1151,10 +1384,11 @@ class Response:
     artifact."""
 
     __slots__ = ("status", "headers", "body", "url", "elapsed_ms", "error",
-                 "method", "request_headers", "request_body")
+                 "method", "request_headers", "request_body", "klass", "klass_reason")
 
     def __init__(self, status, headers, body, url, elapsed_ms, error=None,
-                 method=None, request_headers=None, request_body=None):
+                 method=None, request_headers=None, request_body=None,
+                 klass=None, klass_reason=None):
         self.status = status
         self.headers = headers or {}
         self.body = body or b""
@@ -1164,6 +1398,10 @@ class Response:
         self.method = method
         self.request_headers = request_headers or {}
         self.request_body = request_body
+        # wire-level classification (proxy.md §8) — `live` / `proxy-error` / `waf-blocked` / ... set by
+        # request(); None when not classified (a hand-built Response, a unit fixture).
+        self.klass = klass
+        self.klass_reason = klass_reason
 
     @property
     def text(self) -> str:
@@ -1414,6 +1652,11 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
     # rate budget or touch the wire. DETECTION ONLY — the recovery is rotate/back off, never disguise here.
     egress_check(eng, clock=clock)
 
+    # 1.3 PER-HOST WAF COOLDOWN — if THIS host just answered waf-blocked / waf-challenge / proxy-error
+    # >= threshold times within the window, do NOT re-probe it until the cool-off elapses (stop hammering a
+    # walled host each round). Per-host fail-safe; same RS_EGRESS_BREAKER kill-switch; auto-clears.
+    host_cooldown_guard(eng, host, clock=clock)
+
     # 1.5 WRITE-DISCIPLINE — a mutating method needs a covering approval grant (or a declared probe).
     # Reads are never gated. Fail-OPEN only in a clearly-safe way: with NO engagement/approvals context
     # present (no runtime dir — a bare call / unit test), mutating methods are NOT gated, so the
@@ -1510,13 +1753,35 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
         except Exception:
             pass
 
-    # 5.5 WAF-EGRESS BREAKER observation (D3) — feed this read into the estate-wide breaker: a GET/HEAD 200
-    # baselines a benign known-good path for this host; a 403/429 on a path that was 200 is a FLIP. When
-    # enough distinct hosts flip within the window the breaker trips (surfaced loudly here), so the NEXT send
-    # (this or any concurrent process) halts. Only clean reads are a trustworthy signal; best-effort.
-    if method in EGRESS_OBSERVE_METHODS and err is None:
+    resp = Response(status, resp_headers, body, url, elapsed_ms, error=err,
+                    method=method, request_headers=hdrs, request_body=body_bytes)
+
+    # 5.4 CLASSIFY the response at the wire (proxy.md §8) — name what it ACTUALLY is so a proxy-error page /
+    # WAF block / challenge / auth gate is never counted as a live target. Body-aware (the breaker below is
+    # status-only). Best-effort: a classifier bug must never fail the request.
+    proxy_in_use = bool(proxy or env_proxy())
+    try:
+        resp.klass, resp.klass_reason = classify_response(resp, proxy_in_use=proxy_in_use)
+    except Exception:
+        resp.klass, resp.klass_reason = None, None
+
+    # 5.5 WAF-EGRESS BREAKER observation (D3) — feed the estate-wide breaker, but ONLY a genuinely-reachable
+    # read: a GET/HEAD `live`/auth/forbidden/redirect 200 baselines a known-good path; a waf-blocked 403/429
+    # is the real FLIP. A proxy-error / waf-challenge body that returns HTTP 200 must NOT refresh the baseline
+    # — that is the "200 titled 'Burp Suite' counted as live" corruption (proxy.md §8). Only trustworthy
+    # reads move the breaker; best-effort.
+    if (method in EGRESS_OBSERVE_METHODS and err is None
+            and resp.klass not in (CLASS_PROXY_ERROR, CLASS_WAF_CHALLENGE)):
         try:
             egress_observe(eng, host, _req_path(url), status, clock=clock)
+        except Exception:
+            pass
+
+    # 5.6 PER-HOST WAF PROFILE — record a waf-blocked / waf-challenge / proxy-error classification so a
+    # repeatedly-walled host trips its per-host cooldown (checked at step 1.3 on the next send). Best-effort.
+    if resp.klass in (CLASS_WAF_BLOCKED, CLASS_WAF_CHALLENGE, CLASS_PROXY_ERROR):
+        try:
+            host_class_observe(eng, host, resp.klass, clock=clock)
         except Exception:
             pass
 
@@ -1528,11 +1793,12 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
             "url": redact_url(url),
             "host": host,
             "status": status,
+            "class": resp.klass,           # live / proxy-error / waf-blocked / waf-challenge / auth-gated / ...
             "elapsed_ms": elapsed_ms,
             "req_bytes": len(body_bytes or b""),
             "resp_bytes": len(body or b""),
             "rung": rung,
-            "proxied": bool(proxy or env_proxy()),
+            "proxied": proxy_in_use,
             "write_gate": w_kind,          # read / probe / approved / disabled / no-context
             "probe": bool(probe),
             "probe_basis": (probe_basis if probe else None),
@@ -1540,8 +1806,7 @@ def request(method: str, url: str, *, engagement, headers=None, data=None, cooki
             "error": err,
         })
 
-    return Response(status, resp_headers, body, url, elapsed_ms, error=err,
-                    method=method, request_headers=hdrs, request_body=body_bytes)
+    return resp
 
 
 # --------------------------------------------------------------------------- selftest (CI, no network)
@@ -1728,8 +1993,57 @@ def selftest() -> int:
         reset_egress_breaker(_eng2)
         assert _load_egress_state(_eng2).get("tripped") is False
 
+    # response classification (proxy.md §8) — pure, body/header/status aware
+    def _R(status=200, headers=None, body=b"", error=None):
+        return Response(status, headers or {}, body, "https://app.example.com/x", 1.0, error=error)
+    assert classify_response(_R(error="timed out", status=None))[0] == CLASS_TRANSPORT_ERROR
+    # a proxy-error page (HTTP 200!) is only proxy-error behind a proxy — else it is the target's content
+    burp = _R(200, {"Content-Type": "text/html"}, b"<html><title>Burp Suite</title>Cannot connect</html>")
+    assert classify_response(burp, proxy_in_use=True)[0] == CLASS_PROXY_ERROR, "a proxy landing page is NOT live"
+    assert classify_response(burp, proxy_in_use=False)[0] == CLASS_LIVE, "direct, that body is target content"
+    # a WAF challenge is frequently 200 and must not read as live
+    chal = _R(200, {"cf-ray": "abc"}, b"<html>Just a moment... checking your browser</html>")
+    assert classify_response(chal)[0] == CLASS_WAF_CHALLENGE
+    # a WAF hard block: deny status + a vendor/body signature; a 429 is a block regardless of body
+    assert classify_response(_R(403, {"server": "cloudflare"}, b"Access denied"))[0] == CLASS_WAF_BLOCKED
+    assert classify_response(_R(429, {}, b"slow down"))[0] == CLASS_WAF_BLOCKED
+    # a bare 403 with no WAF fingerprint is a plain access-control deny, NOT a WAF block (low false-positive)
+    assert classify_response(_R(403, {}, b"Forbidden"))[0] == CLASS_FORBIDDEN
+    assert classify_response(_R(401, {}, b""))[0] == CLASS_AUTH_GATED
+    assert classify_response(_R(302, {"Location": "/login"}, b""))[0] == CLASS_REDIRECT
+    assert classify_response(_R(503, {}, b"maintenance"))[0] == CLASS_SERVER_ERROR  # 503, no WAF sig
+    assert classify_response(_R(200, {}, b"<html>welcome</html>"))[0] == CLASS_LIVE
+    # a normal 200 whose body merely mentions block-page words stays live (the WAF label needs a deny status)
+    assert classify_response(_R(200, {}, b"this article explains access denied errors"))[0] == CLASS_LIVE
+
+    # per-host WAF cooldown (pure fold + verdict): >= threshold hits in-window ⇒ active; auto-clears after cool-off
+    hs = {}
+    hs = record_host_class(hs, "waf.example.com", CLASS_WAF_BLOCKED, 0.0, window=300.0)
+    assert host_cooldown_active(hs, "waf.example.com", 1.0, window=300.0, threshold=2, cooloff=900.0)[0] is False
+    hs = record_host_class(hs, "waf.example.com", CLASS_WAF_BLOCKED, 2.0, window=300.0)
+    assert host_cooldown_active(hs, "waf.example.com", 3.0, window=300.0, threshold=2, cooloff=900.0)[0] is True
+    # the cool-off auto-clears the host cooldown (a resumed, post-backoff run is not wedged)
+    assert host_cooldown_active(hs, "waf.example.com", 2.0 + 901.0, window=300.0, threshold=2, cooloff=900.0)[0] is False
+    # an unrelated host is unaffected; host_cooldown_guard raises only when active
+    assert host_cooldown_active(hs, "other.example.com", 3.0, threshold=2)[0] is False
+    with _tf.TemporaryDirectory() as _td3:
+        _eng3 = Path(_td3)
+        (_eng3 / "runtime").mkdir()
+        host_cooldown_guard(_eng3, "waf.example.com", clock=lambda: 10.0)   # no state → no raise
+        host_class_observe(_eng3, "waf.example.com", CLASS_WAF_BLOCKED, clock=lambda: 10.0)
+        host_class_observe(_eng3, "waf.example.com", CLASS_WAF_BLOCKED, clock=lambda: 11.0)
+        raised3 = False
+        try:
+            host_cooldown_guard(_eng3, "waf.example.com", clock=lambda: 12.0)
+        except WafCooldownError:
+            raised3 = True
+        assert raised3, "two WAF hits on a host within the window must cool it down"
+        reset_egress_breaker(_eng3)
+        host_cooldown_guard(_eng3, "waf.example.com", clock=lambda: 13.0)   # reset cleared it → no raise
+
     print("rs_http.py selftest: OK (scope matching, global rps slot-reservation, redaction, write-gate, "
-          "request_response evidence capture + execution receipt, WAF-egress circuit breaker)")
+          "request_response evidence capture + execution receipt, WAF-egress circuit breaker, "
+          "response classification + per-host WAF cooldown)")
     return 0
 
 
@@ -1800,9 +2114,19 @@ def main(argv=None) -> int:
             print(f"egress circuit breaker reset -> {eng / 'runtime' / EGRESS_STATE_NAME}", file=sys.stderr)
             return 0
         st = _load_egress_state(eng)
-        active, reason = breaker_active(st, time.time(), cooloff=_egress_cfg()[2])
+        _now = time.time()
+        _thr, _win, _cool = _egress_cfg()
+        active, reason = breaker_active(st, _now, cooloff=_cool)
+        host_cooldowns = []
+        for h in sorted((st.get("host_class") or {})):
+            hactive, hreason = host_cooldown_active(st, h, _now, window=_win,
+                                                    threshold=_host_waf_threshold(), cooloff=_cool)
+            rec = (st.get("host_class") or {}).get(h) or {}
+            host_cooldowns.append({"host": h, "active": hactive, "last_class": rec.get("last_class"),
+                                   "hits": len(rec.get("hits") or []), "reason": hreason})
         print(json.dumps({"tripped": bool(st.get("tripped")), "active": active, "reason": reason,
-                          "flips": st.get("flips", []), "baselined_paths": len(st.get("baseline") or {})},
+                          "flips": st.get("flips", []), "baselined_paths": len(st.get("baseline") or {}),
+                          "host_cooldowns": host_cooldowns},
                          indent=2))
         return 0
     if not args.engagement or not args.method or not args.url:
@@ -1836,6 +2160,15 @@ def main(argv=None) -> int:
               "`rs_http.py --engagement <dir> --reset-egress-breaker`. Do NOT disguise/rotate the client "
               "here (that is the separate RoE-gated waf-bypass skill).", file=sys.stderr)
         return 3
+    except WafCooldownError as e:
+        # Per-host fail-safe: this host just answered waf-blocked/challenge/proxy-error repeatedly. Framed as
+        # engagement policy so the agent moves on / backs off rather than hammering it; auto-clears after the
+        # cool-off, or `--reset-egress-breaker` clears it.
+        print(f"[!] {e}", file=sys.stderr)
+        print("[i] per-host WAF cooldown (DETECTION only): move to another host or wait out the cool-off; "
+              "`--reset-egress-breaker` clears it. Do NOT disguise the client (that is the separate RoE-gated "
+              "waf-bypass skill).", file=sys.stderr)
+        return 3
     except WriteGateError as e:
         # Same altitude as a scope refusal: framed as engagement/RoE policy so the agent re-plans
         # (record a covering grant, or declare a probe) instead of trying to bypass it.
@@ -1846,14 +2179,25 @@ def main(argv=None) -> int:
         return 2
 
     summary = (f"{r.status if r.status is not None else 'ERR'} {args.method} {args.url}  "
-               f"{r.elapsed_ms}ms  {len(r.body)}B  [rung={args.rung}]")
+               f"{r.elapsed_ms}ms  {len(r.body)}B  [rung={args.rung}]"
+               f"{(' [class=' + r.klass + ']') if r.klass else ''}")
     print(summary, file=sys.stderr)
     if r.error:
         print(f"[!] transport error: {r.error}", file=sys.stderr)
+    # A proxy-error reply is the proxy answering for an upstream it could not reach — the host is NOT live
+    # (proxy.md §8). Surface it loudly and FAIL-CLOSED (non-zero) so a caller never records it as 200+content.
+    if r.klass == CLASS_PROXY_ERROR:
+        print(f"[!] NOT LIVE: {r.klass_reason}. Cross-check this host DIRECT (no proxy); if direct also "
+              f"fails the host is internal/blocked — record it as such, do not treat the 200 as content.",
+              file=sys.stderr)
+    elif r.klass in (CLASS_WAF_BLOCKED, CLASS_WAF_CHALLENGE):
+        print(f"[i] {r.klass}: {r.klass_reason}", file=sys.stderr)
     if args.include:
         for k, v in r.headers.items():
             print(f"{k}: {v}", file=sys.stderr)
     sys.stdout.buffer.write(r.body if isinstance(r.body, (bytes, bytearray)) else str(r.body).encode())
+    if r.klass == CLASS_PROXY_ERROR:
+        return 4
     return 0 if (r.status is not None and not r.error) else 1
 
 
