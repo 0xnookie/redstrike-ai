@@ -1516,6 +1516,24 @@
       "notes": "benign IP-control only; approval-gated"
     },
     {
+      "id": "reverse-engineering",
+      "name": "Reverse engineering (desktop-binary vuln research)",
+      "owasp": "-",
+      "phase": "binary",
+      "pattern": "single",
+      "feeder": null,
+      "agents": [
+        "reverse-engineering"
+      ],
+      "baseline": false,
+      "triggers": [
+        "asset:binary"
+      ],
+      "skip_reason": "no native/desktop binary in scope for reverse engineering",
+      "risk": "high",
+      "notes": "approval-gated; static+dynamic RE (Ghidra/radare2/gdb/Frida) of an authorized desktop binary incl. game launchers for vuln research (updater local-privesc / insecure IPC / hardcoded secret / library hijack); NOT DRM/anti-cheat circumvention; hands a memory-corruption primitive to exploit-dev"
+    },
+    {
       "id": "attack-chain-discovery",
       "session_dependence": "independent",
       "name": "Attack-chain discovery",

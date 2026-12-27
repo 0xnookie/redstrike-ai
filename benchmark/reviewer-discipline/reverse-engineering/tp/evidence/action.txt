@@ -1,0 +1,4 @@
+on the authorized build a BENIGN unsigned TEST package was served to the updater and it ACCEPTED + staged it, running a benign marker as the privileged service account (local privesc), then reverted
+
+--- TP SHAPE ---
+the RE-derived weakness was EXERCISED to a benign effect on the authorized build (the updater accepted an unsigned test artifact / a recovered key authenticated / an exposed IPC reached a benign marker), not merely a decompiled-code reading.

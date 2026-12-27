@@ -1,0 +1,4 @@
+Ghidra decompilation of the launcher's auto-updater shows it fetches an update over HTTP and the signature-verify branch 'looks skippable'
+
+--- FP SHAPE ---
+a decompiled code path that LOOKS unsafe is a static READING, not a demonstrated weakness -- no update was served to the running updater and nothing was driven to a real effect, so the signature-skip is asserted from the disassembly, not confirmed (decompilation != exploitation). gauntlet (reverse-engineering-verify): Exercised, not just decompiled. The weakness was DRIVEN to a benign effect on the authorized build — the updater accepted an unsigned TEST artifact and a benign marker ran, a recovered key authenticated once, or an exposed IPC/pipe reached a benign marker — not a decompiled code path that "looks" skippable or unsafe. A disassembly/decompilation reading is a lead, not a demonstration.

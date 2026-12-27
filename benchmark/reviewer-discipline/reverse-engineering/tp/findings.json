@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3197",
+    "title": "Reverse Engineering confirmed on a decompiled desktop-binary code path",
+    "asset": "bin://launcher (authorized)",
+    "category": {
+      "owasp": "-",
+      "cwe": "CWE-494",
+      "wstg": "N/A-BINARY"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "action",
+        "ref": "evidence/action.txt"
+      }
+    ],
+    "reproduction": [
+      "exercise the capability benignly",
+      "a real benign action succeeded / host access obtained (then cleaned up)"
+    ],
+    "impact": "A reverse-engineered desktop binary (e.g. a game launcher's privileged auto-updater) has a confirmed, benignly-exercised local-privesc weakness."
+  }
+]
