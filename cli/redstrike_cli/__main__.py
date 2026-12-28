@@ -66,6 +66,7 @@ retestmod = _LazyModule(".retest")
 nlscopemod = _LazyModule(".nl_scope")
 notifiermod = _LazyModule(".notifier")
 settingsmod = _LazyModule(".settings")
+completionmod = _LazyModule(".completion")
 
 
 def _is_repo(p: Path) -> bool:
@@ -1404,6 +1405,27 @@ def cmd_status(args, repo: Path) -> int:
         print(ui.err(f"engagement '{args.engagement}' not found"))
         return 1
     return gate.status(repo, eng_dir, as_json=args.as_json)
+
+
+def cmd_completion(args, repo: Path | None) -> int:
+    body = completionmod.script(args.shell)
+    if body is None:
+        print(ui.err(f"unsupported shell '{args.shell}' — choose one of: "
+                     + ", ".join(completionmod.SHELLS)))
+        return 2
+    sys.stdout.write(body)
+    return 0
+
+
+def cmd_complete(args, repo: Path | None) -> int:
+    """Hidden resolver the shell stubs call on every keystroke. Prints newline-separated candidates and
+    NEVER fails loudly — a completion that errors out would wedge the user's shell."""
+    try:
+        for cand in completionmod.candidates(build_parser(), repo, args.cword, list(args.words)):
+            print(cand)
+    except Exception:  # noqa: BLE001 - completion must stay silent on any internal hiccup
+        pass
+    return 0
 
 
 def _parse_headers(raw_list) -> dict:
@@ -3651,7 +3673,7 @@ commands by area:
   governance       verify  status  dag  workflow  mcp  state
   evidence         proxy  browser  shell  scan
   infra            container  egress
-  console & dev    console  demo  skill  ci  version"""
+  console & dev    console  demo  skill  ci  completion  version"""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -4286,6 +4308,15 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--max-budget-usd", type=float, default=5.0, help="retest leg USD budget (default 5)")
     rt.add_argument("--dry-run", action="store_true",
                     help="derive the class + build the narrow retest prompt; invoke nothing")
+
+    cmpl = sub.add_parser("completion",
+                          help="print a shell tab-completion script (bash|zsh|fish) — see its header to install")
+    cmpl.add_argument("shell", choices=("bash", "zsh", "fish"))
+
+    # Hidden resolver the generated stubs call on each keystroke (no help → stays out of --help + the map).
+    cc = sub.add_parser("__complete")
+    cc.add_argument("cword", type=int)
+    cc.add_argument("words", nargs=argparse.REMAINDER)
     return ap
 
 
@@ -4366,11 +4397,14 @@ _DISPATCH = {
     "ci": cmd_ci,
     "demo": cmd_demo,
     "skill": cmd_skill,
+    "completion": cmd_completion,
+    "__complete": cmd_complete,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).
 # `models` / `config` manage the global provider selection (~/.redstrike) — no engagement/repo needed.
-_NO_REPO_COMMANDS = frozenset({"version", "scope", "models", "config", "bootstrap"})
+_NO_REPO_COMMANDS = frozenset({"version", "scope", "models", "config", "bootstrap",
+                               "completion", "__complete"})
 
 
 def _engagement_shortcut(argv: list[str]) -> list[str]:
