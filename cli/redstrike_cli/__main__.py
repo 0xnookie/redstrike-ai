@@ -611,30 +611,45 @@ def _read_runtime_scope(eng_dir: Path) -> dict:
 
 def _warn_no_sandbox() -> None:
     """Promote the 'no OS sandbox / network confinement OFF' check to a visible banner on the run
-    path (not just buried in `doctor`): without the OS sandbox, the scope gate is the only boundary."""
+    path (not just buried in `doctor`): without the OS sandbox, the scope gate is the only boundary.
+    Platform-aware remediation — on a non-Linux host (e.g. native Windows) the fix is the hardened Kali
+    Docker image (no WSL2/Linux setup needed); on a Linux host it is installing bwrap + socat."""
     ok, detail = preflight.sandbox_status()
     if not ok:
         print()
         print(ui.rule("network confinement"))
         print(ui.warn(detail))
+        if not preflight.on_linux():
+            print(ui.warn("fix: autonomous runs auto-route into the hardened Kali Docker image "
+                          "(redstrike-ai:latest) when Docker Desktop is available — build it once with "
+                          "`docker compose -f docker/docker-compose.yml build`. Pass --no-container to run "
+                          "locally unconfined instead."))
+        else:
+            print(ui.warn("fix: install the OS sandbox deps (bwrap + socat) to confine the run."))
         print()
 
 
-def _enforce_require_sandbox(args, eng_dir: Path, scope: dict) -> int | None:
-    """Fail-closed containment preflight for an AUTONOMOUS run (T1.5). `preflight.sandbox_status()` only
-    WARNS (`_warn_no_sandbox`); this makes sandbox-absence FAIL CLOSED when the engagement opts in
-    (`rules.require_confinement` / `REDSTRIKE_REQUIRE_SANDBOX=1`). Returns a non-zero exit code to REFUSE
-    the launch, or None to proceed. Only the autonomous path calls this, so INTERACTIVE runs and the
-    DEFAULT (no require flag) stay warn-only — byte-identical to before. The ONLY escape is an explicit
-    `--allow-no-sandbox`, which records a timestamped, audited override into runtime/ before proceeding."""
+def _containment_preflight(args, repo: Path, eng_dir: Path, scope: dict) -> int | None:
+    """3-tier launch containment for an AUTONOMOUS run: live OS sandbox → hardened Kali Docker container →
+    warn+run (`containment.plan_launch`). Returns a terminal exit code to STOP `cmd_run` (a fail-closed
+    refusal, or the routed container's exit code), or None to proceed with the LOCAL launch. INTERACTIVE
+    runs and sandboxed Linux hosts are unchanged; a `require_confinement` engagement still fails closed
+    unless `--allow-no-sandbox` records an audited override. On a non-Linux host with no OS sandbox the
+    run AUTO-routes into the Docker image (so a Windows operator needs only Docker Desktop) unless
+    `--no-container` forces a local unconfined run."""
     sandbox_ok, sandbox_detail = preflight.sandbox_status()
-    decision = containment.evaluate(
+    # Only probe Docker when a route could actually happen: never on a dry run, with --no-container, on a
+    # live sandbox, or on a Linux host — this keeps `docker info` off the common paths (and out of tests).
+    probe = not (getattr(args, "no_container", False) or getattr(args, "dry_run", False)
+                 or sandbox_ok or preflight.on_linux())
+    docker_ok = preflight.docker_available() if probe else False
+    decision = containment.plan_launch(
         scope, autonomous=True, sandbox_ok=sandbox_ok, sandbox_detail=sandbox_detail,
+        on_linux=preflight.on_linux(), docker_ok=docker_ok, in_container=preflight.in_container(),
         allow_no_sandbox=getattr(args, "allow_no_sandbox", False),
-        native_windows=preflight.is_windows(),
         dry_run=bool(getattr(args, "dry_run", False)),
     )
-    if decision.action == "refuse":
+    if decision.action == containment.REFUSE:
         print()
         print(ui.rule("containment preflight (fail-closed)"))
         print(ui.err(decision.message))
@@ -642,7 +657,7 @@ def _enforce_require_sandbox(args, eng_dir: Path, scope: dict) -> int | None:
                      "(bwrap + socat) live, or record an explicit, audited override by re-running with "
                      "--allow-no-sandbox."))
         return 2
-    if decision.action == "override":
+    if decision.action == containment.OVERRIDE:
         path = containment.record_override(
             eng_dir / "runtime", operator=_operator(), sandbox_detail=sandbox_detail,
             source=decision.source or containment.require_source(scope))
@@ -652,7 +667,61 @@ def _enforce_require_sandbox(args, eng_dir: Path, scope: dict) -> int | None:
                       "under an explicit operator override (--allow-no-sandbox); the scope gate is the "
                       "only boundary."))
         print(ui.warn(f"override recorded on the engagement record: {path}"))
+        return None
+    if decision.action == containment.ROUTE_CONTAINER:
+        return _route_to_container(args, repo, eng_dir, sandbox_detail)
     return None
+
+
+def _route_to_container(args, repo: Path, eng_dir: Path, sandbox_detail: str) -> int | None:
+    """No OS sandbox on a non-Linux host (e.g. native Windows): run the AUTONOMOUS engagement in the
+    hardened Kali Docker container (redstrike-ai:latest) — the full tool roster + the engine are baked in,
+    so the operator needs only Docker Desktop, not a WSL2/Linux install. Returns the container's exit
+    code, or None to FALL BACK to a local (unconfined) run when the container can't be built/started."""
+    ec = _load_repo_script(repo, "scripts/engage_container.py", "rs_cli_engage_container")
+    if ec is None:
+        print(ui.warn("engage_container.py not found — running locally UNCONFINED (scope gate only)."))
+        return None
+    image = getattr(args, "image", None) or ec.DEFAULT_IMAGE
+    env_file = (getattr(args, "container_env_file", "") or
+                os.environ.get("REDSTRIKE_CONTAINER_ENV_FILE", "") or "")
+    if not env_file:
+        cand = repo / "docker" / ".env"
+        env_file = str(cand) if cand.is_file() else ""
+    # Carry the operator's run flags through to the inner autonomous launch.
+    inner: list[str] = []
+    if getattr(args, "resume", False):
+        inner.append("--resume")
+    if getattr(args, "model", None):
+        inner += ["--model", str(args.model)]
+    if getattr(args, "max_turns", None):
+        inner += ["--max-turns", str(args.max_turns)]
+    if getattr(args, "max_budget_usd", None) is not None:
+        inner += ["--max-budget-usd", str(args.max_budget_usd)]
+    try:
+        argv = ec.build_run_argv(
+            eng_dir, image=image, env_file=env_file or None, extra_command=inner,
+            extra_env={"REDSTRIKE_IN_CONTAINER": "1"})
+    except Exception as exc:  # noqa: BLE001
+        print(ui.err(f"could not build the container launch ({exc}) — running locally UNCONFINED."))
+        return None
+    print()
+    print(ui.rule("containment: routing into the hardened Kali container"))
+    print(ui.info(f"no OS sandbox on this host; running the engagement in Docker ({image}). "
+                  f"Pass --no-container to run locally (unconfined) instead."))
+    if not env_file:
+        print(ui.warn("no provider env-file found (docker/.env or --container-env-file) — the container "
+                      "may lack engine auth; see docker/README.md (claude login / ANTHROPIC_API_KEY)."))
+    print("  " + shlex.join(argv))
+    try:
+        rc = subprocess.run(argv, check=False).returncode
+    except FileNotFoundError:
+        print(ui.warn("docker not found at launch — running locally UNCONFINED (scope gate only)."))
+        return None
+    if rc != 0:
+        print(ui.warn(f"container exited {rc}. If the image is missing, build it once: "
+                      f"docker compose -f docker/docker-compose.yml build  (see docker/README.md)."))
+    return rc
 
 
 def _prelaunch_artifacts(eng_dir: Path, repo: Path) -> None:
@@ -986,12 +1055,13 @@ def _run_autonomous(args, repo: Path, eng_dir: Path, engine) -> int:
                      "parallel per-model pool -- pick one"))
         return 2
 
-    # T1.5 fail-closed containment preflight: when the engagement opts into require_confinement and the
-    # OS network boundary is NOT live, REFUSE this autonomous launch unless an explicit --allow-no-sandbox
-    # override is recorded. No-ops for a default (warn-only) run, so behavior is unchanged there.
-    refusal = _enforce_require_sandbox(args, eng_dir, prep.scope)
-    if refusal is not None:
-        return refusal
+    # 3-tier containment preflight (live OS sandbox → hardened Kali Docker container → warn+run): a
+    # require_confinement engagement still FAILS CLOSED without --allow-no-sandbox; a default autonomous
+    # run with no OS sandbox on a non-Linux host AUTO-routes into the Docker image (unless --no-container).
+    # Returns a terminal rc (refusal, or the routed container's exit code) to stop here, else None.
+    gate_rc = _containment_preflight(args, repo, eng_dir, prep.scope)
+    if gate_rc is not None:
+        return gate_rc
 
     for line in scopemod.summary_lines(prep.scope):
         print(f"  {line}")
@@ -3833,6 +3903,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--allow-no-sandbox", action="store_true",
                    help="autonomous: record an explicit, audited override to proceed when OS network "
                         "confinement is REQUIRED (require_confinement) but not live on this host")
+    r.add_argument("--no-container", action="store_true",
+                   help="autonomous: do NOT auto-route into the hardened Kali Docker container when there "
+                        "is no OS sandbox on a non-Linux host — run locally, UNCONFINED (scope gate only)")
+    r.add_argument("--container-env-file", metavar="PATH", default="",
+                   help="autonomous: env-file passed to the auto-routed Docker container for engine auth "
+                        "(default: docker/.env if present; see docker/README.md)")
     r.add_argument("--model", metavar="MODEL",
                    help="engine model for this run: a Claude slug, or an opencode model id such as "
                         "opencode/deepseek-v4.1-flash-free (opencode ids auto-select the opencode engine). "

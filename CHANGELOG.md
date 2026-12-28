@@ -8,6 +8,21 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Auto-containment for autonomous runs on hosts without an OS sandbox (3-tier launch policy).** An
+  autonomous `redstrike run` now follows: **(1)** a live OS sandbox (WSL2/Linux with bwrap + socat) runs
+  the engagement locally, confined, as before; **(2)** on a host with no OS sandbox that is *not* Linux
+  (e.g. native Windows / macOS), the run **auto-routes into the hardened Kali Docker image**
+  (`redstrike-ai:latest`) — the full tool roster and the engine are baked in, so a Windows operator needs
+  only Docker Desktop, not a WSL2/Linux install; **(3)** if Docker is unavailable, the run proceeds
+  locally **unconfined** with a loud warning (the scope gate is the only boundary). Native Windows
+  autonomous runs are therefore no longer fail-closed-refused by default. A `require_confinement`
+  engagement is unchanged — it still refuses unless `--allow-no-sandbox` records an audited override
+  (Docker does not substitute for the required OS network boundary). New flags: `--no-container` (opt out
+  of the auto-route; run locally unconfined) and `--container-env-file PATH` (engine auth for the routed
+  container; defaults to `docker/.env` if present). The routed container is stamped
+  `REDSTRIKE_IN_CONTAINER=1` so it never nests a second container. New preflight probes:
+  `preflight.on_linux()`, `preflight.docker_available()` (a read-only `docker info` check), and
+  `preflight.in_container()`.
 - Interactive **console** for the home screen (bare `redstrike` on a TTY), modeled on a chat-style
   TUI: a **slash-command palette** (type `/` for a live, filterable list — `/open /new /status
   /verify /doctor /models /onboard /console /refresh /help /quit`; `/doctor`, `/status <id>`,

@@ -58,6 +58,18 @@ class TestEngageContainerArgv(unittest.TestCase):
             self.assertNotIn("ANTHROPIC_API_KEY=secret", s)
             self.assertIn(str(envf.resolve()), s)
 
+    def test_extra_env_and_extra_command(self):
+        # extra_env adds -e K=V flags (the in-container marker); extra_command is appended after --autonomous.
+        with tempfile.TemporaryDirectory() as d:
+            eng = self._eng(d)
+            argv = ec.build_run_argv(
+                eng, env_file=None, extra_env={"REDSTRIKE_IN_CONTAINER": "1"},
+                extra_command=["--resume", "--max-turns", "20"])
+            s = " ".join(argv)
+            self.assertIn("-e REDSTRIKE_IN_CONTAINER=1", s)
+            self.assertEqual(argv[-9:], ["redstrike", "--no-banner", "--no-color", "run",
+                                         "acme-2026-12", "--autonomous", "--resume", "--max-turns", "20"])
+
     def test_cli_dry_run_json_and_extra_args(self):
         with tempfile.TemporaryDirectory() as d:
             eng = self._eng(d)

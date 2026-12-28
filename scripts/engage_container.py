@@ -93,8 +93,12 @@ def build_run_argv(
     cpus: str = "2",
     pids_limit: int = 512,
     extra_command: list[str] | None = None,
+    extra_env: dict | None = None,
 ) -> list[str]:
-    """Build the hardened `docker run` argv for ONE disposable per-engagement container. Pure."""
+    """Build the hardened `docker run` argv for ONE disposable per-engagement container. Pure.
+
+    ``extra_env`` adds ``-e KEY=VALUE`` flags (e.g. ``REDSTRIKE_IN_CONTAINER=1`` so the inner launcher
+    never tries to nest a second container)."""
     eng = Path(engagement_dir).resolve()
     eng_id = eng.name
     cname = name or f"redstrike-{_safe_name(eng_id)}-{uuid.uuid4().hex[:8]}"
@@ -104,6 +108,8 @@ def build_run_argv(
     argv = ["docker", "run", "--rm", "--name", cname]
     argv += hardened_flags(uid=uid, gid=gid, memory=memory, cpus=cpus,
                            pids_limit=pids_limit, network=network)
+    for k, v in (extra_env or {}).items():
+        argv += ["-e", f"{k}={v}"]
     if env_file:
         argv += ["--env-file", str(Path(env_file).resolve())]
     argv += [
