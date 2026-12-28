@@ -266,6 +266,12 @@ lab work, `redstrike isolated-net create|rm|ls` stands up an **egress-blocked** 
 --internal`) per-engagement network so a compromised lab target has no route off the host — blast-radius
 containment that reuses the hardened-runner posture (no docker socket, no `--privileged`, no host net).
 
+On top of that network, a **governed range/workload control plane**
+(`redstrike range list|plan|up|down|status|teardown`) manages opt-in, allowlisted, hardened lab
+fixtures (`web-fixture`, `redis-fixture`) on the isolated network — dry-run by default, scope-gated,
+audited to `runtime/range_control.jsonl`, and ownership-checked before any container is removed. See
+[`RANGE-CONTROL.md`](RANGE-CONTROL.md).
+
 ## Turnkey demo, scoped MCP server, and Agent Skills
 
 See [`DEMO-AND-AGENT.md`](DEMO-AND-AGENT.md) for `redstrike demo` (offline fixture engagement + sample

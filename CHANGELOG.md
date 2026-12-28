@@ -25,6 +25,14 @@ and extracts the matching section below for GitHub Release notes.
   so a compromised target has no route off the host. Reuses the hardened-runner posture (no docker
   socket, no `--privileged`, no host networking); dry-run by default, `--run` to execute, scope-gated
   (`scripts/isolated_net.py`).
+- **Governed range / workload control plane (`redstrike range`).** A scope-bound, allowlisted,
+  audited lifecycle manager for opt-in hardened lab fixtures on an engagement's egress-blocked
+  network: `list`, `plan`, `up`, `down`, `status`, `teardown`. Fixed in-code catalog
+  (`web-fixture`, `redis-fixture`) only; every container runs read-only, `--cap-drop ALL`,
+  `no-new-privileges`, non-root, tmpfs-only, with CPU/memory/PID caps and no host ports/bind mounts/
+  docker socket; dry-run by default (`--run` executes docker); ownership-checked teardown; audit log
+  at `runtime/range_control.jsonl` and state at `runtime/range_state.json`. Explicitly not a C2 or
+  attack-execution orchestrator (`scripts/range_control.py`, `cli/RANGE-CONTROL.md`).
 
 ## [0.2.0] - 2026-12-28
 

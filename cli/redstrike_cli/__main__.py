@@ -3919,6 +3919,35 @@ def cmd_isolated_net(args, repo: Path) -> int:
     return inet.main(sub_argv)
 
 
+def cmd_range(args, repo: Path) -> int:
+    """`range list|plan|up|down|status|teardown` -- governed workload/range lifecycle control plane
+    (scope-bound, allowlisted, audited lab workloads on the isolated network; dry-run unless --run)."""
+    rc = _load_repo_script(repo, "scripts/range_control.py", "rs_cli_range_control")
+    if rc is None:
+        print(ui.err(f"range_control.py not found at {repo / 'scripts' / 'range_control.py'}"))
+        return 2
+    action = args.action
+    sub_argv = [action]
+    if action != "list":
+        if not getattr(args, "engagement", None):
+            print(ui.err(f"usage: redstrike range {action} <eng> "
+                         + ("--workload NAME [...] " if action in ("plan", "up", "down") else "")
+                         + "[--run]"))
+            return 2
+        eng_dir = resolve_engagement(repo, args.engagement)
+        if not eng_dir:
+            print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+            return 1
+        sub_argv += ["--engagement", str(eng_dir)]
+    for w in (getattr(args, "workloads", None) or []):
+        sub_argv += ["--workload", w]
+    if getattr(args, "run", False):
+        sub_argv.append("--run")
+    if getattr(args, "as_json", False):
+        sub_argv.append("--json")
+    return rc.main(sub_argv)
+
+
 # --- parser ----------------------------------------------------------------
 # A grouped quick-map of the subcommands for `--help` (argparse can't group subparsers natively).
 # A literal only — never reference a _LazyModule here; build_parser runs on every invocation.
@@ -3929,7 +3958,7 @@ commands by area:
   engine & models  models  config
   governance       verify  status  dag  kill-chain  workflow  mcp  state
   evidence         proxy  browser  shell  scan
-  infra            container  egress  isolated-net
+  infra            container  egress  isolated-net  range
   console & dev    console  demo  skill  ci  completion  version"""
 
 
@@ -4511,6 +4540,19 @@ def build_parser() -> argparse.ArgumentParser:
     isn.add_argument("--run", action="store_true", help="execute docker (default: print the argv only)")
     isn.add_argument("--json", action="store_true", dest="as_json")
 
+    rng = sub.add_parser(
+        "range",
+        help="governed workload/range lifecycle control plane: allowlisted, hardened lab fixtures on "
+             "the isolated network (scope-bound, audited; dry-run unless --run)")
+    rng.add_argument("action", choices=["list", "plan", "up", "down", "status", "teardown"])
+    rng.add_argument("engagement", nargs="?", default=None,
+                     help="engagement id or path (required except for `list`)")
+    rng.add_argument("--workload", action="append", default=[], dest="workloads",
+                     help="allowlisted workload name (repeatable; see `range list`)")
+    rng.add_argument("--run", action="store_true",
+                     help="execute docker / query docker (default: dry-run plan)")
+    rng.add_argument("--json", action="store_true", dest="as_json")
+
     scn = sub.add_parser(
         "scan",
         help="import a STATIC offline scanner run (nmap -oX / nuclei -jsonl / httpx -json / ffuf JSON) into "
@@ -4695,6 +4737,7 @@ _DISPATCH = {
     "container": cmd_container,
     "egress": cmd_egress,
     "isolated-net": cmd_isolated_net,
+    "range": cmd_range,
     "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
