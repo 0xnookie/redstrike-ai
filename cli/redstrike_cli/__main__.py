@@ -1403,7 +1403,7 @@ def cmd_status(args, repo: Path) -> int:
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found"))
         return 1
-    return gate.status(repo, eng_dir)
+    return gate.status(repo, eng_dir, as_json=args.as_json)
 
 
 def _parse_headers(raw_list) -> dict:
@@ -3641,14 +3641,39 @@ def cmd_egress(args, repo: Path) -> int:
 
 
 # --- parser ----------------------------------------------------------------
+# A grouped quick-map of the subcommands for `--help` (argparse can't group subparsers natively).
+# A literal only — never reference a _LazyModule here; build_parser runs on every invocation.
+_COMMANDS_BY_AREA = """\
+commands by area:
+  setup & scope    init  audit  scope  program-intel  doctor  install  bootstrap  accounts
+  run & steer      run  approve  preauth  steer  retest  session  fleet
+  engine & models  models  config
+  governance       verify  status  dag  workflow  mcp  state
+  evidence         proxy  browser  shell  scan
+  infra            container  egress
+  console & dev    console  demo  skill  ci  version"""
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="redstrike", description="Run Claude Code as a scoped pentest engine.")
+    ap = argparse.ArgumentParser(
+        prog="redstrike",
+        description="Run Claude Code as a scoped pentest engine.\n\n" + _COMMANDS_BY_AREA,
+        epilog="run `redstrike <command> -h` for a command's options.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--repo", help="path to the redstrike-ai repo (default: autodetect / $REDSTRIKE_REPO)")
     ap.add_argument("--engine", help="engine backend id: claude-code (default) or opencode "
                                      "(default: $REDSTRIKE_ENGINE, saved config, or an opencode model id)")
     ap.add_argument("--no-color", action="store_true", help="disable ANSI colour")
     ap.add_argument("--no-banner", action="store_true", help="suppress the REDSTRIKE banner")
-    sub = ap.add_subparsers(dest="command")
+    ap.add_argument("--version", "-V", action="version", version=f"redstrike {__version__}",
+                    help="show the launcher version and exit")
+    ap.add_argument("--debug", action="store_true",
+                    help="on an unexpected error, print the full traceback instead of a one-line message "
+                         "(or set REDSTRIKE_DEBUG=1)")
+    # metavar collapses the otherwise-unreadable {version,doctor,…,retest} brace dump in usage + the
+    # positional header; the per-command list (with help) still renders, and the epilog groups them by area.
+    sub = ap.add_subparsers(dest="command", title="commands", metavar="<command>")
 
     sub.add_parser("version", help="show versions")
 
@@ -3874,6 +3899,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("status", help="summarize findings + scope")
     s.add_argument("engagement")
+    s.add_argument("--json", action="store_true", dest="as_json",
+                   help="emit the scope + findings summary as JSON")
 
     stt = sub.add_parser("state",
                          help="optional shared SQLite cross-engagement target-knowledge store: "
@@ -4426,7 +4453,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.command not in _NO_REPO_COMMANDS and repo is None:
         print(ui.err("could not locate the redstrike-ai repo — pass --repo <path> or set REDSTRIKE_REPO"))
         return 2
-    return _DISPATCH[args.command](args, repo)
+    # A clean boundary around command handlers: Ctrl-C and unexpected errors become a short message
+    # + a conventional exit code instead of a raw traceback dumped at the operator mid-engagement.
+    # SystemExit (argparse / explicit handler exits) is BaseException, not Exception — it propagates.
+    try:
+        return _DISPATCH[args.command](args, repo)
+    except KeyboardInterrupt:
+        print()
+        print(ui.warn("interrupted"))
+        return 130
+    except Exception as e:  # noqa: BLE001
+        if args.debug or os.environ.get("REDSTRIKE_DEBUG", "").strip().lower() not in ("", "0", "false", "no"):
+            raise
+        print(ui.err(f"{args.command}: {type(e).__name__}: {e}"))
+        print(ui.info("re-run with --debug (or REDSTRIKE_DEBUG=1) for the full traceback"))
+        return 1
 
 
 if __name__ == "__main__":
