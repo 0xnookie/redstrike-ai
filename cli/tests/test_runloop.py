@@ -247,17 +247,40 @@ class TestDriveBreakers(unittest.TestCase):
         with _Eng() as eng:
             _write_ledger(eng, [{"id": "xss", "status": "pending"}])
 
-            def defer(e):
+            def advance_and_defer(e):
+                # leg 1 ADVANCED the ledger (a finding) AND deferred an exploit → real progress, keep going
+                _write_ledger(e, [{"id": "xss", "status": "pending", "findings_count": 1}])
                 (pathlib.Path(e) / "runtime" / "approvals_pending.json").write_text(
                     json.dumps([{"fingerprint": "abc123", "summary": "Bash(sqlmap ...)"}]),
                     encoding="utf-8")
 
-            legs = [_Leg(cost=0.1, tool_calls=5, side_effect=defer),  # did work + deferred
-                    _Leg(cost=0.1, tool_calls=0)]                      # then only waiting
+            legs = [_Leg(cost=0.1, tool_calls=5, side_effect=advance_and_defer),  # advanced + deferred
+                    _Leg(cost=0.1, tool_calls=0)]                                  # then only waiting
             engine = _FakeEngine(legs)
             res = _drive(engine, eng, gate=_gate([2]), max_budget_usd=1000.0)
             self.assertEqual(res.reason, runloop.BLOCKED_ON_APPROVAL)
             self.assertEqual(res.invocations, 2)
+            self.assertIn("await operator approval", res.stop_detail)
+
+    def test_deferral_only_legs_park_not_loop(self):
+        # Regression (the autonomous money-burn loop): an engine that defers a DIFFERENT command every
+        # leg — so the pending-approvals queue climbs — must PARK on BLOCKED_ON_APPROVAL after a single
+        # non-advancing leg, NOT treat the growing queue as progress and resume until the budget is gone.
+        with _Eng() as eng:
+            _write_ledger(eng, [{"id": "xss", "status": "pending"}])
+            seen = {"n": 0}
+
+            def defer_a_new_command(e):
+                seen["n"] += 1   # a new fingerprint each leg (engine phrased the deferred command differently)
+                pend = [{"fingerprint": f"fp{i}", "summary": f"dig variant {i}"} for i in range(seen["n"])]
+                (pathlib.Path(e) / "runtime" / "approvals_pending.json").write_text(
+                    json.dumps(pend), encoding="utf-8")
+
+            legs = [_Leg(cost=0.5, tool_calls=3, side_effect=defer_a_new_command) for _ in range(6)]
+            engine = _FakeEngine(legs)
+            res = _drive(engine, eng, gate=_gate([2]), max_budget_usd=1000.0)
+            self.assertEqual(res.reason, runloop.BLOCKED_ON_APPROVAL)
+            self.assertLessEqual(res.invocations, 2)   # parks fast — does NOT burn through all 6 legs
             self.assertIn("await operator approval", res.stop_detail)
 
     def test_gate_exception_does_not_crash(self):
@@ -284,12 +307,14 @@ class TestPureHelpers(unittest.TestCase):
 
     def test_made_progress_first_leg(self):
         # CORRECTED (ledger-advancement redefinition): progress is LEDGER advancement, not raw tool calls.
-        # On the first leg (no baseline) only a CONCRETE OUTPUT the leg produced counts — a finding or a
-        # newly-deferred approval; tool calls alone (busy-but-unproductive) do NOT, and cumulative-state
-        # counts (covered/surface_tested) are not attributable to this leg without a baseline.
+        # On the first leg (no baseline) only a CONCRETE OUTPUT the leg produced counts — a finding; tool
+        # calls alone (busy-but-unproductive) do NOT, and cumulative-state counts (covered/surface_tested)
+        # are not attributable to this leg without a baseline.
         self.assertFalse(runloop.made_progress(None, runloop.Snapshot(tool_calls=5)))   # tool work != progress
         self.assertTrue(runloop.made_progress(None, runloop.Snapshot(findings=1)))
-        self.assertTrue(runloop.made_progress(None, runloop.Snapshot(approvals=1)))     # a deferred action
+        # a newly-deferred approval is NOT progress — it is pending work + the signal to PARK for the
+        # operator, never forward motion (else a defer-every-leg engine burns the whole budget).
+        self.assertFalse(runloop.made_progress(None, runloop.Snapshot(approvals=1)))
         self.assertFalse(runloop.made_progress(None, runloop.Snapshot(tool_calls=0, findings=0)))
 
     def test_made_progress_vs_prev(self):
@@ -312,8 +337,9 @@ class TestPureHelpers(unittest.TestCase):
         self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "covered": 2})))
         # a deepened escalation ladder on a producing class is progress
         self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "escalation_depth": 2})))
-        # a newly-deferred approval is progress (the leg found work to defer)
-        self.assertTrue(runloop.made_progress(prev, runloop.Snapshot(**{**same, "approvals": 1})))
+        # a newly-deferred approval with NO other ledger delta is NOT progress — it is pending work that
+        # parks the run for the operator; counting it let a defer-every-leg engine burn the whole budget.
+        self.assertFalse(runloop.made_progress(prev, runloop.Snapshot(**{**same, "approvals": 1})))
 
     def test_continue_prompt_names_outstanding(self):
         with _Eng() as eng:

@@ -766,8 +766,9 @@ class Snapshot:
                                   # moved off pending/blocked (incl. blocked->attempted, which `pending` misses)
     escalation_depth: int = 0     # total escalation-ladder steps on PRODUCING classes (findings_count>0) — a
                                   # deep single-class leg that deepens a producing ladder IS progress
-    approvals: int = 0            # deferred actions queued for operator approval — a NEWLY-deferred action is
-                                  # forward motion (the leg found something to do), distinct from idle waiting
+    approvals: int = 0            # deferred actions queued for operator approval — recorded for the
+                                  # BLOCKED_ON_APPROVAL park decision + diagnostics, NOT a progress signal
+                                  # (see made_progress: a deferral is pending work, not advancement)
 
 
 def _surface_tested_count(eng_dir: Path) -> int:
@@ -832,20 +833,22 @@ def made_progress(prev: Snapshot | None, cur: Snapshot,
       * landed a new accepted finding (``findings`` up), OR
       * tested a new surface element (``surface_tested`` up), OR
       * moved a category to a terminal/covered state (``covered`` up) or changed the pending set, OR
-      * deepened the escalation ladder on a PRODUCING class (``escalation_depth`` up), OR
-      * queued a NEW action for operator approval (``approvals`` up — the leg found work to defer).
-    On the first leg (no baseline) only a CONCRETE OUTPUT the leg itself produced counts — a finding or a
-    newly-deferred approval — NOT the cumulative-state counts (covered / surface_tested), which may be
-    pre-existing from a resumed ledger and can't be attributed to this leg without a baseline; ``tool_calls``
-    never counts. ``tool_threshold`` is retained for signature back-compat but is intentionally unused."""
+      * deepened the escalation ladder on a PRODUCING class (``escalation_depth`` up).
+    A NEWLY-DEFERRED APPROVAL IS NOT PROGRESS — it is PENDING work the run can't action unattended, and
+    the signal to PARK for the operator (``_decide_stop`` → BLOCKED_ON_APPROVAL), not to keep resuming.
+    Counting it as progress let an over-cautious engine that defers a (slightly different) command every
+    leg masquerade as advancing forever, defeating the no-progress + approval breakers and burning the
+    whole budget deferring actions it never ran. On the first leg (no baseline) only a CONCRETE OUTPUT the
+    leg itself produced counts — a finding — NOT the cumulative-state counts (covered / surface_tested),
+    which may be pre-existing from a resumed ledger and can't be attributed to this leg without a baseline;
+    ``tool_calls`` never counts. ``tool_threshold`` is retained for signature back-compat but is unused."""
     if prev is None:
-        return bool(cur.findings > 0 or cur.approvals > 0)
+        return bool(cur.findings > 0)
     return bool(
         cur.findings > prev.findings
         or cur.surface_tested > prev.surface_tested
         or cur.covered > prev.covered
         or cur.escalation_depth > prev.escalation_depth
-        or cur.approvals > prev.approvals
         or cur.pending != prev.pending
     )
 
