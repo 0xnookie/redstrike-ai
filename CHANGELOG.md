@@ -6,6 +6,26 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Governed kill-chain / attack-path recorder (`redstrike kill-chain`).** During an authorized
+  engagement, record post-exploitation progression as an append-only, **secret-redacted**
+  `runtime/kill_chain.jsonl` and **project it onto the objective DAG** as a chain of nodes — so a
+  multi-step compromise (recon → privesc → lateral-movement → … ) becomes an auditable attack path
+  tied to confirmed findings. Subcommands: `record` / `list` / `summary` / `project`; phases follow
+  the ATT&CK enterprise tactic order; every entry point refuses without a signed `scope.yaml`. Adds
+  `kill-chain` as a first-class objective-DAG node kind (`scripts/kill_chain.py`,
+  `scripts/objective_dag.py`).
+- **Console kill-chain panel (data layer).** The read-only console serves a new
+  `/e/<id>/kill_chain.json` route (summary + redacted steps) via `console.kill_chain_report(...)`,
+  ready for the front-end panel. *(The React bundle under `console/` still needs a `npm run build`
+  to render the panel visually; the data endpoint is live now.)*
+- **Isolated lab-network containment (`redstrike isolated-net`).** Create/list/remove an
+  **egress-blocked** (`docker network --internal`) per-engagement network for authorized lab targets,
+  so a compromised target has no route off the host. Reuses the hardened-runner posture (no docker
+  socket, no `--privileged`, no host networking); dry-run by default, `--run` to execute, scope-gated
+  (`scripts/isolated_net.py`).
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
