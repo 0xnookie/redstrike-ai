@@ -3676,6 +3676,80 @@ def cmd_dag(args, repo: Path) -> int:
     return 2
 
 
+def cmd_kill_chain(args, repo: Path) -> int:
+    """`kill-chain record|list|summary|project <eng>` -- governed, append-only kill-chain /
+    attack-path recorder (secret-redacted); projects the chain onto the objective DAG."""
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    if not (eng_dir / "scope.yaml").is_file():
+        print(ui.err(f"{eng_dir / 'scope.yaml'} missing -- initialize/sign the engagement first"))
+        return 2
+    kc = _load_repo_script(repo, "scripts/kill_chain.py", "rs_cli_kill_chain")
+    if kc is None:
+        print(ui.err(f"kill_chain.py not found at {repo / 'scripts' / 'kill_chain.py'}"))
+        return 2
+    action = args.action
+    try:
+        if action == "record":
+            if not getattr(args, "phase", None):
+                print(ui.err("usage: redstrike kill-chain record <eng> --phase PHASE "
+                             "[--technique T --host H --status S --evidence-ref REF --finding-id ID]"))
+                return 2
+            res = kc.record_step(
+                eng_dir, phase=args.phase, technique=getattr(args, "technique", "") or "",
+                host=getattr(args, "host", "") or "",
+                status=getattr(args, "status", "attempted") or "attempted",
+                evidence_ref=getattr(args, "evidence_ref", None),
+                finding_id=getattr(args, "finding_id", None),
+                note=getattr(args, "note", "") or "", dag=not getattr(args, "no_dag", False),
+            )
+            if getattr(args, "as_json", False):
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                d = res.get("dag", {})
+                dag_state = "skipped" if not d.get("enabled") else ("ok" if d.get("ok") else "failed")
+                print(ui.ok(f"recorded [{res['phase']}] {res['technique'] or '-'} @ "
+                            f"{res['host'] or '-'} ({res['status']}); dag={dag_state}"))
+            return 0
+        if action == "list":
+            steps = kc.load_steps(eng_dir)
+            if getattr(args, "as_json", False):
+                print(json.dumps(steps, indent=2, sort_keys=True))
+            elif not steps:
+                print(ui.info("(no kill-chain steps recorded)"))
+            else:
+                print(ui.rule(f"kill chain -- {eng_dir.name}"))
+                for i, s in enumerate(steps, 1):
+                    print(f"{i:3d}. [{s.get('phase')}] {s.get('technique') or '-'} @ "
+                          f"{s.get('host') or '-'} ({s.get('status')})")
+            return 0
+        if action == "summary":
+            sm = kc.summary(eng_dir)
+            if getattr(args, "as_json", False):
+                print(json.dumps(sm, indent=2, sort_keys=True))
+            else:
+                print(ui.rule(f"kill chain -- {eng_dir.name}"))
+                print(ui.kv("steps", str(sm.get("step_count"))))
+                print(ui.kv("phases reached", ", ".join(sm.get("phases_reached") or []) or "none"))
+                print(ui.kv("hosts", ", ".join(sm.get("hosts") or []) or "none"))
+            return 0
+        if action == "project":
+            res = kc.to_dag(eng_dir)
+            if getattr(args, "as_json", False):
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                print(ui.ok(f"projected onto DAG: created={res.get('created')} "
+                            f"skipped={res.get('skipped')} errors={len(res.get('errors', []))}"
+                            + ("" if res.get("enabled") else f" ({res.get('reason')})")))
+            return 0 if not res.get("errors") else 2
+    except (ValueError, KeyError, OSError) as e:
+        print(ui.err(f"kill-chain {action} failed: {e}"))
+        return 2
+    return 2
+
+
 def cmd_workflow(args, repo: Path) -> int:
     """`workflow pin|verify <eng>` -- engagement-start skills/agents/policy SHA pin."""
     eng_dir = resolve_engagement(repo, args.engagement)
@@ -3818,6 +3892,33 @@ def cmd_egress(args, repo: Path) -> int:
     return 0
 
 
+def cmd_isolated_net(args, repo: Path) -> int:
+    """`isolated-net create|rm|ls <eng>` -- an EGRESS-BLOCKED docker network for authorized lab
+    targets (blast-radius containment). Delegates to scripts/isolated_net.py (dry-run unless --run)."""
+    inet = _load_repo_script(repo, "scripts/isolated_net.py", "rs_cli_isolated_net")
+    if inet is None:
+        print(ui.err(f"isolated_net.py not found at {repo / 'scripts' / 'isolated_net.py'}"))
+        return 2
+    action = args.action
+    sub_argv = [action]
+    if action in ("create", "rm"):
+        if not args.engagement:
+            print(ui.err(f"usage: redstrike isolated-net {action} <eng> [--run]"))
+            return 2
+        eng_dir = resolve_engagement(repo, args.engagement)
+        if not eng_dir:
+            print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+            return 1
+        sub_argv += ["--engagement", str(eng_dir)]
+        if action == "create" and getattr(args, "allow_egress", False):
+            sub_argv.append("--allow-egress")
+    if getattr(args, "as_json", False):
+        sub_argv.append("--json")
+    if getattr(args, "run", False):
+        sub_argv.append("--run")
+    return inet.main(sub_argv)
+
+
 # --- parser ----------------------------------------------------------------
 # A grouped quick-map of the subcommands for `--help` (argparse can't group subparsers natively).
 # A literal only — never reference a _LazyModule here; build_parser runs on every invocation.
@@ -3826,9 +3927,9 @@ commands by area:
   setup & scope    onboard  init  audit  scope  program-intel  doctor  install  bootstrap  accounts
   run & steer      run  approve  preauth  steer  retest  session  fleet
   engine & models  models  config
-  governance       verify  status  dag  workflow  mcp  state
+  governance       verify  status  dag  kill-chain  workflow  mcp  state
   evidence         proxy  browser  shell  scan
-  infra            container  egress
+  infra            container  egress  isolated-net
   console & dev    console  demo  skill  ci  completion  version"""
 
 
@@ -4321,7 +4422,7 @@ def build_parser() -> argparse.ArgumentParser:
     dg.add_argument("engagement", help="engagement id or path")
     dg.add_argument("--id", dest="node_id", help="node id (e.g. OBJ-1 / FACT-1)")
     dg.add_argument("--kind", choices=["objective", "fact", "hypothesis", "evidence", "finding",
-                                       "conclusion", "task"])
+                                       "conclusion", "task", "kill-chain"])
     dg.add_argument("--claim", help="the node's claim/question")
     dg.add_argument("--status", choices=["open", "supported", "refuted", "blocked", "achieved", "revoked"])
     dg.add_argument("--requires", help="comma-separated prerequisite ids (AND)")
@@ -4335,6 +4436,30 @@ def build_parser() -> argparse.ArgumentParser:
     dg.add_argument("--reason", default="", help="revoke: why the fact is no longer available")
     dg.add_argument("--actor", help="optional actor recorded on the node")
     dg.add_argument("--json", action="store_true", dest="as_json")
+
+    kcp = sub.add_parser(
+        "kill-chain",
+        help="governed, append-only kill-chain / attack-path recorder (secret-redacted): record a "
+             "post-ex step, list/summarize the chain, or (re)project it onto the objective DAG")
+    kcp.add_argument("action", choices=["record", "list", "summary", "project"])
+    kcp.add_argument("engagement", help="engagement id or path")
+    kcp.add_argument("--phase", choices=["recon", "initial-access", "execution", "privilege-escalation",
+                                         "defense-evasion", "credential-access", "discovery",
+                                         "lateral-movement", "collection", "command-and-control",
+                                         "exfiltration", "impact"],
+                     help="record: the ATT&CK tactic this step belongs to")
+    kcp.add_argument("--technique", default="", help="record: what was done (secrets are redacted on disk)")
+    kcp.add_argument("--host", default="", help="record: the in-scope host/target the step touched")
+    kcp.add_argument("--status", default="attempted",
+                     help="record: attempted / succeeded / failed / blocked (default: attempted)")
+    kcp.add_argument("--evidence-ref", dest="evidence_ref", default=None,
+                     help="record: engagement-relative evidence file to link on the DAG node")
+    kcp.add_argument("--finding-id", dest="finding_id", default=None,
+                     help="record: id of the confirmed finding this step ties to")
+    kcp.add_argument("--note", default="", help="record: free-text note (secrets are redacted on disk)")
+    kcp.add_argument("--no-dag", action="store_true", dest="no_dag",
+                     help="record: do NOT project the step onto the objective DAG")
+    kcp.add_argument("--json", action="store_true", dest="as_json")
 
     wf = sub.add_parser(
         "workflow",
@@ -4374,6 +4499,17 @@ def build_parser() -> argparse.ArgumentParser:
                      help="extra host to allow (repeatable; e.g. api.anthropic.com, claude.ai)")
     egr.add_argument("--format", choices=("list", "nft", "json"), default="list")
     egr.add_argument("--output", default="", help="write to a file instead of stdout")
+
+    isn = sub.add_parser(
+        "isolated-net",
+        help="EGRESS-BLOCKED docker network for authorized lab targets (blast-radius containment): "
+             "create/rm an engagement's internal network or ls them; dry-run unless --run")
+    isn.add_argument("action", choices=["create", "rm", "ls"])
+    isn.add_argument("engagement", nargs="?", default=None, help="engagement id or path (create/rm)")
+    isn.add_argument("--allow-egress", action="store_true", dest="allow_egress",
+                     help="create: opt OUT of isolation (a normal bridge network); isolation is the default")
+    isn.add_argument("--run", action="store_true", help="execute docker (default: print the argv only)")
+    isn.add_argument("--json", action="store_true", dest="as_json")
 
     scn = sub.add_parser(
         "scan",
@@ -4554,9 +4690,11 @@ _DISPATCH = {
     "shell": cmd_shell,
     "mcp": cmd_mcp,
     "dag": cmd_dag,
+    "kill-chain": cmd_kill_chain,
     "workflow": cmd_workflow,
     "container": cmd_container,
     "egress": cmd_egress,
+    "isolated-net": cmd_isolated_net,
     "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,

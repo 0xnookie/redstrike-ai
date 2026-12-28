@@ -915,6 +915,26 @@ def retest_report(engagement: Path) -> dict:
     }
 
 
+def kill_chain_report(engagement: Path) -> dict:
+    """Read-only projection of the engagement's kill-chain for the console's Kill-chain panel.
+
+    Reuses scripts/kill_chain.py (single source of truth) to read the append-only, secret-REDACTED
+    runtime/kill_chain.jsonl and summarize it. A missing log / unavailable module yields an empty
+    section; never raises. Returns {phases_reached, step_count, by_phase, hosts, latest, steps}."""
+    empty = {"phases_reached": [], "step_count": 0, "by_phase": {}, "hosts": [], "latest": None,
+             "steps": []}
+    try:
+        import kill_chain as _kc  # sibling in scripts/ (already on sys.path); import of objective_dag is guarded
+    except Exception:  # noqa: BLE001 - the panel is strictly best-effort
+        return empty
+    try:
+        sm = _kc.summary(engagement)
+        sm["steps"] = _kc.load_steps(engagement)
+        return sm
+    except Exception:  # noqa: BLE001
+        return empty
+
+
 def make_handler(target: Path):
     def resolve(clean: str):
         """Return ('json', bytes) | ('file', Path) | None for a dynamic route."""
@@ -967,6 +987,8 @@ def make_handler(target: Path):
                 return ("json", _json_bytes(deliverables_manifest(eng)))
             if name == "retest.json":
                 return ("json", _json_bytes(retest_report(eng)))
+            if name == "kill_chain.json":
+                return ("json", _json_bytes(kill_chain_report(eng)))
             if name in _DELIVERABLES:
                 cands, ctype = _DELIVERABLES[name]
                 hit = _deliverable_path(eng, cands)

@@ -250,13 +250,21 @@ contract (positive PoC + equivalent negative control + expected-vs-observed + co
 vector), engagement-start workflow/skill/agent SHA pinning (`redstrike workflow pin|verify`), and
 tightened provenance bindings including per-finding same-vendor verification for High/Critical findings.
 
+A **governed kill-chain recorder** (`redstrike kill-chain record|list|summary|project`) captures
+post-exploitation progression as an append-only, **secret-redacted** log and projects it onto that
+same DAG as a chain of `kill-chain` nodes — turning a multi-step compromise into an auditable attack
+path tied to confirmed findings (scope-gated like every other engagement write).
+
 ## Security-boundary hardening
 
 See [`SECURITY-BOUNDARY.md`](SECURITY-BOUNDARY.md) for `redstrike doctor --security` (sandbox,
 container posture, loopback binds, secret exposure, engagement pins/provenance/MCP), MCP server
 config + tool-descriptor pinning with explicit re-approval (`redstrike mcp pin|approve`), the
 loopback-only control-plane bind guard (`--allow-non-loopback`), first-class `redstrike container` /
-`redstrike egress` wrappers, and the expanded 27-scenario lure + secret-exfil guard.
+`redstrike egress` wrappers, and the expanded 27-scenario lure + secret-exfil guard. For authorized
+lab work, `redstrike isolated-net create|rm|ls` stands up an **egress-blocked** (`docker network
+--internal`) per-engagement network so a compromised lab target has no route off the host — blast-radius
+containment that reuses the hardened-runner posture (no docker socket, no `--privileged`, no host net).
 
 ## Turnkey demo, scoped MCP server, and Agent Skills
 

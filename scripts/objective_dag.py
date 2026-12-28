@@ -39,7 +39,8 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 DAG_REL = "runtime/objective_dag.json"
-NODE_KINDS = ("objective", "fact", "hypothesis", "evidence", "finding", "conclusion", "task")
+NODE_KINDS = ("objective", "fact", "hypothesis", "evidence", "finding", "conclusion", "task",
+              "kill-chain")
 NODE_STATUSES = ("open", "supported", "refuted", "blocked", "achieved", "revoked")
 SUPPORTED_STATUSES = frozenset({"supported", "achieved"})
 UNAVAILABLE_STATUSES = frozenset({"revoked", "blocked", "refuted"})
