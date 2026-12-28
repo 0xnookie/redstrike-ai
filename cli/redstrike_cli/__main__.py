@@ -682,21 +682,52 @@ def _containment_preflight(args, repo: Path, eng_dir: Path, scope: dict) -> int 
     return None
 
 
+# Host env vars auto-forwarded (by NAME, never by value) into the auto-routed container, so it reuses
+# whatever engine auth the operator already has — no hand-edited docker/.env needed.
+_CONTAINER_AUTH_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                       "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL")
+
+
+def _build_kali_image(repo: Path) -> int:
+    """`docker compose build` the hardened Kali image (redstrike-ai:latest). Returns the build's exit
+    code (127 if docker/compose file is unavailable). This is a heavy, local operation — callers get the
+    operator's consent (an explicit `container build`, or a y/N prompt on the auto-route) before calling."""
+    compose = repo / "docker" / "docker-compose.yml"
+    if not compose.is_file():
+        print(ui.err(f"docker-compose.yml not found at {compose}"))
+        return 2
+    if not shutil.which("docker"):
+        print(ui.err("docker not found on PATH — install Docker Desktop first."))
+        return 127
+    cmd = ["docker", "compose", "-f", str(compose), "build"]
+    print(ui.info("building the hardened Kali image (redstrike-ai:latest) — first build takes minutes "
+                  "(a few GB; the default --core tool roster)."))
+    print("  " + shlex.join(cmd))
+    return preflight.exec_live(cmd, cwd=str(repo))
+
+
 def _route_to_container(args, repo: Path, eng_dir: Path, sandbox_detail: str) -> int | None:
     """No OS sandbox on a non-Linux host (e.g. native Windows): run the AUTONOMOUS engagement in the
     hardened Kali Docker container (redstrike-ai:latest) — the full tool roster + the engine are baked in,
-    so the operator needs only Docker Desktop, not a WSL2/Linux install. Returns the container's exit
-    code, or None to FALL BACK to a local (unconfined) run when the container can't be built/started."""
+    so the operator needs only Docker Desktop, not a WSL2/Linux install. Reuses the operator's existing
+    engine auth (host env tokens forwarded by name) and offers to build the image when it is missing.
+    Returns the container's exit code, or None to FALL BACK to a local (unconfined) run when the container
+    can't be built/started."""
     ec = _load_repo_script(repo, "scripts/engage_container.py", "rs_cli_engage_container")
     if ec is None:
         print(ui.warn("engage_container.py not found — running locally UNCONFINED (scope gate only)."))
         return None
     image = getattr(args, "image", None) or ec.DEFAULT_IMAGE
+
+    # Auth made easy: forward whatever engine auth the host already has, by NAME (value stays out of the
+    # argv / printed plan). An explicit --container-env-file / docker/.env still works alongside it.
+    passthrough = [k for k in _CONTAINER_AUTH_ENV if os.environ.get(k)]
     env_file = (getattr(args, "container_env_file", "") or
                 os.environ.get("REDSTRIKE_CONTAINER_ENV_FILE", "") or "")
     if not env_file:
         cand = repo / "docker" / ".env"
         env_file = str(cand) if cand.is_file() else ""
+
     # Carry the operator's run flags through to the inner autonomous launch.
     inner: list[str] = []
     if getattr(args, "resume", False):
@@ -710,17 +741,37 @@ def _route_to_container(args, repo: Path, eng_dir: Path, sandbox_detail: str) ->
     try:
         argv = ec.build_run_argv(
             eng_dir, image=image, env_file=env_file or None, extra_command=inner,
-            extra_env={"REDSTRIKE_IN_CONTAINER": "1"})
+            extra_env={"REDSTRIKE_IN_CONTAINER": "1"}, passthrough_env=passthrough)
     except Exception as exc:  # noqa: BLE001
         print(ui.err(f"could not build the container launch ({exc}) — running locally UNCONFINED."))
         return None
+
     print()
     print(ui.rule("containment: routing into the hardened Kali container"))
     print(ui.info(f"no OS sandbox on this host; running the engagement in Docker ({image}). "
                   f"Pass --no-container to run locally (unconfined) instead."))
-    if not env_file:
-        print(ui.warn("no provider env-file found (docker/.env or --container-env-file) — the container "
-                      "may lack engine auth; see docker/README.md (claude login / ANTHROPIC_API_KEY)."))
+
+    # Easier: build the image here if it isn't present yet (with consent), instead of failing cryptically.
+    if not preflight.docker_image_present(image):
+        if _confirm_build(image):
+            rc = _build_kali_image(repo)
+            if rc != 0:
+                print(ui.err(f"image build failed (exit {rc}); not launching the container."))
+                return rc
+        else:
+            print(ui.warn(f"image {image} is not built. Build it, then re-run:"))
+            print("  redstrike container build      # or: docker compose -f docker/docker-compose.yml build")
+            return 2
+
+    # Auth status line (after any build): reassure or guide, but never print a token.
+    if passthrough:
+        print(ui.ok(f"engine auth: forwarding host {', '.join(passthrough)} into the container."))
+    elif env_file:
+        print(ui.ok(f"engine auth: using env-file {env_file}."))
+    else:
+        print(ui.warn("engine auth: none detected for the container — set CLAUDE_CODE_OAUTH_TOKEN or "
+                      "ANTHROPIC_API_KEY in this shell (auto-forwarded), or docker/.env; see docker/README.md."))
+
     print("  " + shlex.join(argv))
     try:
         rc = subprocess.run(argv, check=False).returncode
@@ -728,9 +779,22 @@ def _route_to_container(args, repo: Path, eng_dir: Path, sandbox_detail: str) ->
         print(ui.warn("docker not found at launch — running locally UNCONFINED (scope gate only)."))
         return None
     if rc != 0:
-        print(ui.warn(f"container exited {rc}. If the image is missing, build it once: "
-                      f"docker compose -f docker/docker-compose.yml build  (see docker/README.md)."))
+        print(ui.warn(f"container exited {rc}. Rebuild the image with `redstrike container build` if it is "
+                      f"stale/missing, or check engine auth (docker/README.md)."))
     return rc
+
+
+def _confirm_build(image: str) -> bool:
+    """Ask (interactive TTY only) whether to build the missing container image now. Building is a heavy,
+    long local operation, so never do it silently: on a non-interactive/headless run return False (the
+    caller then prints the one-line build command and stops) rather than blocking on a prompt."""
+    try:
+        if not sys.stdin.isatty():
+            return False
+        ans = input(ui.warn(f"image {image} is not built. Build it now? (minutes) [y/N] "))
+        return ans.strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
 
 
 def _prelaunch_artifacts(eng_dir: Path, repo: Path) -> None:
@@ -3656,7 +3720,13 @@ def cmd_workflow(args, repo: Path) -> int:
 
 
 def cmd_container(args, repo: Path) -> int:
-    """`container <eng>` -- plan/run the hardened disposable per-engagement container (CLI)."""
+    """`container <eng>` -- plan/run the hardened disposable per-engagement container (CLI).
+    `container build` (or `container --build`) builds the Kali image (redstrike-ai:latest)."""
+    if getattr(args, "build", False) or args.engagement == "build":
+        return _build_kali_image(repo)
+    if not args.engagement:
+        print(ui.err("usage: redstrike container <eng> [--run]   (or: redstrike container build)"))
+        return 2
     eng_dir = resolve_engagement(repo, args.engagement)
     if not eng_dir:
         print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
@@ -4278,8 +4348,11 @@ def build_parser() -> argparse.ArgumentParser:
     ctr = sub.add_parser(
         "container",
         help="hardened disposable per-engagement container: print the docker argv (dry-run) "
-             "or execute it with --run; pair with `redstrike egress <eng>`")
-    ctr.add_argument("engagement", help="engagement id or path")
+             "or execute it with --run; `container build` builds the Kali image; pair with `redstrike egress <eng>`")
+    ctr.add_argument("engagement", nargs="?", default=None,
+                     help="engagement id or path (omit for `container build`)")
+    ctr.add_argument("--build", action="store_true",
+                     help="build the hardened Kali image (redstrike-ai:latest) via docker compose")
     ctr.add_argument("--image", default="redstrike-ai:latest")
     ctr.add_argument("--uid", type=int, default=1000)
     ctr.add_argument("--gid", type=int, default=1000)

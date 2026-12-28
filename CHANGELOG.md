@@ -8,6 +8,15 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Zero-config Windows/macOS Docker path.** When an autonomous run auto-routes into the Kali image, it
+  now (a) **offers to build the image** if it isn't present yet — a y/N prompt on an interactive run, or
+  a one-line build hint on a headless one (never a silent heavy build) — and adds **`redstrike container
+  build`** (wraps `docker compose -f docker/docker-compose.yml build`); and (b) **reuses the engine auth
+  you already have** — any `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` /
+  `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` in your shell is forwarded into the container **by name**
+  (Docker inherits the value at runtime; the secret never appears in the argv, process list, or printed
+  plan), so `docker/.env` is optional. A Linux/Kali host still needs none of this — it runs locally. New
+  probe `preflight.docker_image_present()`; `engage_container.build_run_argv(passthrough_env=…)`.
 - **Auto-containment for autonomous runs on hosts without an OS sandbox (3-tier launch policy).** An
   autonomous `redstrike run` now follows: **(1)** a live OS sandbox (WSL2/Linux with bwrap + socat) runs
   the engagement locally, confined, as before; **(2)** on a host with no OS sandbox that is *not* Linux

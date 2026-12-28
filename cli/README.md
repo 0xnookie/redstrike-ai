@@ -198,10 +198,13 @@ claude "<begin prompt>" --add-dir <repo> --append-system-prompt-file runtime/roe
   WSL2/Linux → run locally, confined; **(2)** no OS sandbox on a *non-Linux* host (native Windows /
   macOS) with Docker Desktop → **auto-route into the hardened Kali image** (`redstrike-ai:latest`;
   stamped `REDSTRIKE_IN_CONTAINER=1` so it never nests); **(3)** no Docker → run locally **unconfined**
-  (scope gate only, loud warning). `--no-container` forces a local unconfined run; `--container-env-file
-  PATH` supplies the container's engine auth (default `docker/.env`). A `require_confinement` engagement
-  is stricter — it still refuses without `--allow-no-sandbox` (Docker is not the required OS network
-  boundary). Interactive runs stay warn-only.
+  (scope gate only, loud warning). On the Docker path it **offers to build the image** if it's missing
+  (or run `redstrike container build`) and **reuses your host engine auth** — any `CLAUDE_CODE_OAUTH_TOKEN`
+  / `ANTHROPIC_API_KEY` in your shell is forwarded into the container by name (value never inlined), so
+  `docker/.env` is optional. `--no-container` forces a local unconfined run; `--container-env-file PATH`
+  points auth at a file. A `require_confinement` engagement is stricter — it still refuses without
+  `--allow-no-sandbox` (Docker is not the required OS network boundary). A **Linux/Kali host never needs
+  the image** (it runs locally); interactive runs stay warn-only.
 - **Auth:** personal use via `claude login` (subscription) or `CLAUDE_CODE_OAUTH_TOKEN`.
   `ANTHROPIC_API_KEY`, if set, overrides and bills the key. A product distributed to others must
   use API keys per Anthropic's terms.

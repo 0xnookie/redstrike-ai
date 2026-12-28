@@ -10,13 +10,24 @@ scope, and run.
 > deny-by-default allowlist and audit trail are all enforced by the `redstrike` launcher inside
 > the container — the console does not bypass them.
 
-> **Windows, no WSL2 needed.** If you drive the native `redstrike` CLI on Windows (instead of the
-> console), an **autonomous** run auto-routes into *this* image when there is no OS sandbox on the
-> host and Docker Desktop is available — so you get a confined Kali runtime with the full toolchain
-> without installing WSL2/Ubuntu. Build the image once (step 2 below), make sure `docker/.env` has your
-> engine auth, then `redstrike run <eng> --autonomous`. Opt out with `--no-container` (runs locally,
-> unconfined — scope gate only); point auth elsewhere with `--container-env-file PATH`. On a WSL2/Linux
-> host the run stays local and is confined by the OS sandbox (bwrap + socat) instead.
+> **Windows / macOS, no WSL2 needed.** If you drive the native `redstrike` CLI (instead of the console),
+> an **autonomous** run auto-routes into *this* image when there is no OS sandbox on the host and Docker
+> Desktop is available — a confined Kali runtime with the full toolchain, no WSL2/Ubuntu install. The
+> easy path:
+>
+> 1. install Docker Desktop;
+> 2. make sure you're logged in to the engine on the host (`claude login`, or a `CLAUDE_CODE_OAUTH_TOKEN`
+>    / `ANTHROPIC_API_KEY` in your shell);
+> 3. `redstrike run <eng> --autonomous`.
+>
+> On first use it offers to **build the image for you** (or run `redstrike container build` yourself), and
+> it **reuses the auth you already have** — any `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` in your
+> shell is forwarded into the container *by name* (the value never appears in the command line), so you
+> usually don't need to hand-edit `docker/.env`. Opt out of the container with `--no-container` (runs
+> locally, unconfined — scope gate only); point auth at a file with `--container-env-file PATH`.
+>
+> A **Linux/Kali host does not need this image at all** — there the run stays local and is confined by
+> the OS sandbox (bwrap + socat). Building is only for Windows / macOS.
 
 ---
 

@@ -167,6 +167,19 @@ def docker_available(timeout: float = 6.0) -> bool:
         return False
 
 
+def docker_image_present(image: str, timeout: float = 10.0) -> bool:
+    """Is a local Docker image built/pulled? `docker image inspect <image>` rc 0. Fail-safe (never
+    raises): no docker binary / daemon down / timeout / absent image → False."""
+    if not shutil.which("docker"):
+        return False
+    try:
+        r = subprocess.run(["docker", "image", "inspect", image],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def sandbox_deps() -> tuple[bool, list[str]]:
     missing = [t for t in ("bwrap", "socat") if not shutil.which(t)]
     return (not missing), missing
