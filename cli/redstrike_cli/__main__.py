@@ -1428,6 +1428,13 @@ def cmd_complete(args, repo: Path | None) -> int:
     return 0
 
 
+def cmd_onboard(args, repo: Path) -> int:
+    if not args.no_banner:
+        ui.print_banner(f"authorized offensive security  ·  v{__version__}", hero=True)
+    return homemod.onboard(repo, homemod._ask_stdin, run_cli=_home_run_cli(args, repo),
+                           engine=args.engine)
+
+
 def _parse_headers(raw_list) -> dict:
     out: dict = {}
     for h in raw_list or []:
@@ -3667,7 +3674,7 @@ def cmd_egress(args, repo: Path) -> int:
 # A literal only — never reference a _LazyModule here; build_parser runs on every invocation.
 _COMMANDS_BY_AREA = """\
 commands by area:
-  setup & scope    init  audit  scope  program-intel  doctor  install  bootstrap  accounts
+  setup & scope    onboard  init  audit  scope  program-intel  doctor  install  bootstrap  accounts
   run & steer      run  approve  preauth  steer  retest  session  fleet
   engine & models  models  config
   governance       verify  status  dag  workflow  mcp  state
@@ -4317,6 +4324,9 @@ def build_parser() -> argparse.ArgumentParser:
     cc = sub.add_parser("__complete")
     cc.add_argument("cword", type=int)
     cc.add_argument("words", nargs=argparse.REMAINDER)
+
+    sub.add_parser("onboard",
+                   help="guided first-run setup: pick the engine, verify auth (doctor), set a default model")
     return ap
 
 
@@ -4399,6 +4409,7 @@ _DISPATCH = {
     "skill": cmd_skill,
     "completion": cmd_completion,
     "__complete": cmd_complete,
+    "onboard": cmd_onboard,
 }
 
 # Commands that do not require locating the redstrike-ai repo (they operate standalone).
@@ -4454,6 +4465,21 @@ def _home_launch(args, repo: Path):
     return launch
 
 
+def _home_run_cli(args, repo: Path):
+    """The home console's hand-off for `/doctor`, `/status <id>`, `/models`, `/verify <id>`, `/console`
+    and onboarding steps: re-dispatch a subcommand in-process with the same global flags (banner off),
+    so each keeps its own gating and output exactly as a typed command."""
+    def run(tail: list) -> int:
+        argv = ["--no-banner"]
+        if args.engine:
+            argv += ["--engine", args.engine]
+        if args.no_color:
+            argv.append("--no-color")
+        parsed = build_parser().parse_args(argv + list(tail))
+        return _DISPATCH[parsed.command](parsed, repo)
+    return run
+
+
 def main(argv: list[str] | None = None) -> int:
     _force_utf8()
     ap = build_parser()
@@ -4479,7 +4505,8 @@ def main(argv: list[str] | None = None) -> int:
         # scripts and pipes never block on input.
         if repo is not None and sys.stdin.isatty() and sys.stdout.isatty():
             return homemod.run_home(repo, launch=_home_launch(args, repo), operator=_operator(),
-                                    banner=not args.no_banner, engine=args.engine)
+                                    banner=not args.no_banner, engine=args.engine,
+                                    run_cli=_home_run_cli(args, repo))
         if not args.no_banner:
             ui.print_banner(f"authorized offensive security  ·  engine: Claude Code  ·  v{__version__}")
         ap.print_help()

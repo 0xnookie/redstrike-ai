@@ -23,7 +23,9 @@ from typing import Callable, Optional
 
 from . import __version__
 from . import engagement
+from . import keyreader as _k
 from . import nl_scope as nlscopemod
+from . import palette as palettemod
 from . import ui
 from . import yamlio
 
@@ -186,6 +188,116 @@ _HELP = [
     "  redstrike --help                   every subcommand",
 ]
 
+RunCli = Callable[[list], int]
+
+# The slash-command palette (type `/` at the prompt). `name` has no leading slash; the display adds
+# it. `open`/`new`/`onboard`/`help`/`quit`/`refresh` are handled in-console; the rest hand off to the
+# CLI via the injected `run_cli` callback, so `/doctor` is exactly `redstrike doctor`.
+PALETTE_COMMANDS = [
+    {"name": "open", "aliases": ["o"], "desc": "open an engagement — /open <id>, or pick from the list"},
+    {"name": "new", "aliases": ["n"], "desc": "set up a new engagement"},
+    {"name": "status", "aliases": ["s"], "desc": "findings + scope — /status <id>"},
+    {"name": "verify", "aliases": [], "desc": "run the completion gate — /verify <id>"},
+    {"name": "doctor", "aliases": ["dr"], "desc": "preflight: engine, auth, platform, tools"},
+    {"name": "models", "aliases": ["model"], "desc": "list / select engine models + profiles"},
+    {"name": "onboard", "aliases": [], "desc": "guided first-run setup: engine, auth, model"},
+    {"name": "console", "aliases": [], "desc": "open the web console over engagements/"},
+    {"name": "refresh", "aliases": ["r"], "desc": "re-scan the engagements list"},
+    {"name": "help", "aliases": ["h", "?"], "desc": "what you can do here"},
+    {"name": "quit", "aliases": ["q", "exit"], "desc": "leave redstrike"},
+]
+
+_HANDOFF = {"status", "verify", "doctor", "models", "console"}  # map to `redstrike <name> …` via run_cli
+
+
+def _resolve_command(token: str) -> Optional[str]:
+    """A typed `/token` (or its alias/prefix) → the canonical command name, or None if unknown."""
+    t = token.strip().lower().lstrip("/")
+    if not t:
+        return None
+    for c in PALETTE_COMMANDS:
+        if t in [c["name"], *c.get("aliases", [])]:
+            return c["name"]
+    hits = [c["name"] for c in PALETTE_COMMANDS
+            if any(n.startswith(t) for n in [c["name"], *c.get("aliases", [])])]
+    return hits[0] if len(hits) == 1 else None
+
+
+# --- status footer ----------------------------------------------------------
+def footer_line(repo: Path, *, engine=None, n_engagements: Optional[int] = None, stream=None) -> str:
+    """The persistent console status strip: brand · engagements · engine · default model.
+
+    Pure + side-effect-free so it is unit-testable; the loop prints it under the list and after each
+    action, echoing the in-session status line's spirit (engagement/scope/findings/model/cost) at the
+    home-screen altitude, where no single engagement is in focus yet."""
+    sep = ui.style(" · ", ui.DIM, stream=stream)
+    parts = [ui.style("redstrike", ui.BOLD, ui.BRIGHT_RED, stream=stream)]
+    if n_engagements is not None:
+        parts.append(f"{n_engagements} engagement{'' if n_engagements == 1 else 's'}")
+    engine_name, cfg = _engine_state(engine)
+    parts.append(ui.style("opencode" if engine_name == "opencode" else "Claude Code", ui.DIM, stream=stream))
+    model = _opencode_default(cfg) if engine_name == "opencode" else native_models()[0]
+    if model:
+        parts.append(ui.style(model, ui.DIM, stream=stream))
+    return "  " + sep.join(parts)
+
+
+# --- onboarding wizard ------------------------------------------------------
+def onboard(repo: Path, ask: Ask, *, stream=None, run_cli: Optional[RunCli] = None, engine=None) -> int:
+    """Guided first-run setup, à la `decepticon onboard`: confirm the engine + auth are ready (via the
+    `doctor` preflight), then pick and persist a default model. Returns 0. Never writes a scope — that
+    stays the per-engagement authorization gate."""
+    def say(line: str = "") -> None:
+        print(line, file=stream)
+
+    say()
+    say(ui.rule("onboarding — get redstrike ready", stream=stream))
+    say(ui.info("This checks your engine + auth and sets a default model. It does NOT authorize any "
+                "test — every engagement still needs its own signed scope.", stream=stream))
+    say()
+
+    engine_name, _cfg = _engine_state(engine)
+    say(ui.kv("engine", "opencode" if engine_name == "opencode" else "Claude Code (native Anthropic)",
+              stream=stream))
+    raw = ask("  Switch engine? [Enter] keep · o opencode · c claude-code: ")
+    choice = (raw or "").strip().lower()[:1]
+    if choice == "o":
+        engine = "opencode"                       # re-point the model picker + persistence below
+        if run_cli is not None:
+            run_cli(["models", "use", "opencode"])
+    elif choice == "c":
+        engine = "claude-code"
+        if run_cli is not None:
+            run_cli(["models", "use", "anthropic"])
+
+    say()
+    say(ui.style("  Step 1 — preflight (engine · auth · platform · tools)", ui.BOLD, stream=stream))
+    if run_cli is not None:
+        run_cli(["doctor"])
+    else:
+        say(ui.info("run `redstrike doctor` to verify your engine + auth.", stream=stream))
+
+    say()
+    say(ui.style("  Step 2 — default model", ui.BOLD, stream=stream))
+    model = _pick_model(ask, stream, "interactive", engine=engine)
+    if model is _BACK:
+        model = None
+    if model and run_cli is not None:
+        if str(model).startswith("opencode/"):
+            run_cli(["models", "use", "opencode", "--model", str(model)])
+        else:
+            run_cli(["models", "use", "anthropic", "--model", str(model)])
+        say(ui.ok(f"default model set: {model}", stream=stream))
+    elif model:
+        say(ui.info(f"to persist it: redstrike models use anthropic --model {model}", stream=stream))
+    else:
+        say(ui.info("kept the engine default model.", stream=stream))
+
+    say()
+    say(ui.ok("onboarding complete — type /new to set up an engagement, or pick one from the list.",
+              stream=stream))
+    return 0
+
 
 # --- new-engagement wizard --------------------------------------------------
 def _default_client(parsed: dict) -> str:
@@ -250,6 +362,7 @@ def new_engagement(repo: Path, ask: Ask, *, operator: str, text: Optional[str] =
 
     start, end = engagement.default_window(14)
     say()
+    say(ui.rule("scope preview", stream=stream))
     say(ui.kv("in scope", ", ".join(parsed["domains"] + parsed["urls"] + parsed["cidrs"]),
               stream=stream))
     if parsed["exclude_domains"]:
@@ -409,37 +522,224 @@ def _pick_model(ask: Ask, stream, mode: str = "interactive", engine=None):
         return _BACK
     return val                           # a custom model slug, used as typed
 
+def _dispatch_command(name, args, *, repo, ask, stream, operator, run_cli, engine, engs, by_id):
+    """Run an in-console slash command, or hand it off to the CLI. Returns an action for the loop:
+    ("open", eid) | ("new", text_or_None) | ("refresh", None) | ("quit", None) | ("noop", None)."""
+    def say(line: str = "") -> None:
+        print(line, file=stream)
+
+    args = (args or "").strip()
+    if name == "quit":
+        return ("quit", None)
+    if name == "help":
+        say()
+        for line in _HELP:
+            say(f"  {line}" if line else "")
+        say()
+        return ("noop", None)
+    if name == "refresh":
+        return ("refresh", None)
+    if name == "new":
+        return ("new", args or None)
+    if name == "onboard":
+        onboard(repo, ask, stream=stream, run_cli=run_cli, engine=engine)
+        return ("refresh", None)
+    if name == "open":
+        if not args:
+            say(ui.info("type the engagement id or number: /open <id>  (or just type the number).",
+                        stream=stream))
+            return ("refresh", None)
+        if args.isdigit() and 1 <= int(args) <= min(len(engs), MAX_ROWS):
+            return ("open", engs[int(args) - 1].id)
+        if args in by_id:
+            return ("open", args)
+        say(ui.warn(f"no engagement '{args}' — type /refresh to see the list.", stream=stream))
+        return ("noop", None)
+    if name in _HANDOFF:
+        argv = [name]
+        if name in ("status", "verify"):
+            if not args:
+                say(ui.info(f"which engagement? /{name} <id>", stream=stream))
+                return ("noop", None)
+            argv.append(args)
+        if run_cli is None:
+            say(ui.info("run: redstrike " + " ".join(argv), stream=stream))
+        else:
+            say()
+            run_cli(argv)
+            say()
+        return ("noop", None)
+    return ("noop", None)
+
+
+def _run_palette_raw(stream, *, commands):
+    """Drive the live slash palette in raw mode. Returns (name, args) on a selection, or None if
+    cancelled. Reprints the palette block below the prompt on each key. Best-effort rendering; the
+    caller wraps this so any terminal hiccup falls back to line mode."""
+    import sys
+    out = stream or sys.stdout
+    pal = palettemod.Palette(commands)
+    drawn = 0
+
+    def clear_block():
+        nonlocal drawn
+        if drawn:
+            out.write(f"\033[{drawn}A")   # up to the first palette line
+        out.write("\r\033[J")             # erase from here down
+        drawn = 0
+
+    def repaint():
+        nonlocal drawn
+        clear_block()
+        lines = pal.render_lines(stream=out)
+        out.write("\n" + "\n".join(lines))
+        drawn = len(lines)
+        out.flush()
+
+    repaint()
+    while True:
+        key = _k.read_key(stream)
+        if key is None:
+            continue
+        if key == _k.CTRL_C:
+            clear_block()
+            out.flush()
+            return None
+        action, cname, cargs = pal.feed(key)
+        if action == "cancel":
+            clear_block()
+            out.flush()
+            return None
+        if action == "run":
+            clear_block()
+            out.flush()
+            return (cname, cargs)
+        repaint()
+
+
+def _read_prompt_raw(stream, *, commands, history):
+    """Raw-mode prompt: a minimal editable line (Up/Down recall history) that opens the live slash
+    palette when `/` is pressed on an empty line. Returns ("eof",_,_) | ("cmd",name,args) | ("line",text,_)."""
+    import sys
+    out = stream or sys.stdout
+    prompt = "  " + ui.style("›", ui.BRIGHT_RED, ui.BOLD, stream=out) + " "
+    buf = ""
+    hist = list(history)
+    hi = len(hist)
+
+    def repaint():
+        out.write("\r\033[2K" + prompt + buf)
+        out.flush()
+
+    repaint()
+    while True:
+        key = _k.read_key(stream)
+        if key is None:
+            continue
+        if key == _k.CTRL_C or (key == _k.CTRL_D and not buf):
+            out.write("\n")
+            return ("eof", None, None)
+        if key == _k.ENTER:
+            out.write("\n")
+            return ("line", buf.strip(), None)
+        if key == "/" and not buf:
+            res = _run_palette_raw(stream, commands=commands)
+            out.write("\n")
+            if res is None:
+                buf = ""
+                repaint()
+                continue
+            return ("cmd", res[0], res[1])
+        if key == _k.BACKSPACE:
+            buf = buf[:-1]
+            repaint()
+            continue
+        if key == _k.CTRL_U:
+            buf = ""
+            repaint()
+            continue
+        if key in (_k.UP, _k.DOWN) and hist:
+            hi = max(0, min(hi + (-1 if key == _k.UP else 1), len(hist)))
+            buf = hist[hi] if hi < len(hist) else ""
+            repaint()
+            continue
+        if isinstance(key, str) and len(key) == 1 and key >= " ":
+            buf += key
+            repaint()
+            continue
+
+
+def _read_prompt(ask, stream, *, commands, history, raw_ok):
+    """One prompt turn. Returns ("eof",_,_) | ("cmd",name,args) | ("line",text,_). Raw mode (a real tty,
+    not a scripted/piped `ask`) gets the live palette; any raw hiccup falls back to line mode."""
+    if raw_ok:
+        try:
+            return _read_prompt_raw(stream, commands=commands, history=history)
+        except Exception:
+            pass  # a terminal that misbehaves in raw mode must never wedge the console
+    raw = ask(ui.style("  › ", ui.BRIGHT_RED, ui.BOLD, stream=stream))
+    if raw is None:
+        return ("eof", None, None)
+    text = raw.strip()
+    if text == "/":
+        name, cargs = palettemod.line_menu(commands, ask, stream=stream)
+        return ("cmd", name, cargs) if name else ("line", "", None)
+    if text.startswith("/"):
+        tok, _, rest = text[1:].partition(" ")
+        name = _resolve_command(tok)
+        if name:
+            return ("cmd", name, rest.strip())
+        print(ui.warn(f"unknown command: /{tok}  (type / for the list)", stream=stream), file=stream)
+        return ("line", "", None)
+    return ("line", text, None)
+
+
 def run_home(repo: Path, *, launch: Launch, operator: str, ask: Ask = _ask_stdin, stream=None,
-             banner: bool = True, engine=None) -> int:
+             banner: bool = True, engine=None, run_cli: Optional[RunCli] = None) -> int:
     """The interactive front door. Returns the launched session's exit code, or 0 on quit."""
     try:
         return _loop(repo, launch=launch, operator=operator, ask=ask, stream=stream, banner=banner,
-                     engine=engine)
+                     engine=engine, run_cli=run_cli)
     except KeyboardInterrupt:
         print(file=stream)
         return 130
 
 
 def _loop(repo: Path, *, launch: Launch, operator: str, ask: Ask, stream, banner: bool,
-          engine=None) -> int:
+          engine=None, run_cli: Optional[RunCli] = None) -> int:
     def say(line: str = "") -> None:
         print(line, file=stream)
+
+    # Raw mode (live palette + editable prompt) only on a REAL tty with the default stdin reader — a
+    # scripted/piped `ask` (tests, non-interactive) keeps the line-based flow unchanged.
+    raw_ok = (ask is _ask_stdin) and _k.supported()
 
     if banner:
         engine_name, _cfg = _engine_state(engine)
         engine_label = "opencode" if engine_name == "opencode" else "Claude Code"
         ui.print_banner(f"authorized offensive security  -  engine: {engine_label}  -  v{__version__}",
                         stream=stream, hero=True)
-    engs = list_engagements(repo)
-    if engs:
-        for line in render_list(engs, stream=stream):
-            say(line)
-        say()
-    else:
-        say(ui.info("No engagements yet — describe what you want to test to set one up.", stream=stream))
-    say(ui.style(f"  {_HINT}", ui.DIM, stream=stream))
 
+    engs = list_engagements(repo)
     by_id = {e.id: e for e in engs}
+
+    def relist() -> None:
+        nonlocal engs, by_id
+        engs = list_engagements(repo)
+        by_id = {e.id: e for e in engs}
+        if engs:
+            for line in render_list(engs, stream=stream):
+                say(line)
+            say()
+        else:
+            say(ui.info("No engagements yet — describe what you want to test, or /new to set one up.",
+                        stream=stream))
+        say(ui.style(f"  {_HINT}", ui.DIM, stream=stream))
+        say(footer_line(repo, engine=engine, n_engagements=len(engs), stream=stream))
+
+    relist()
+
+    history: list = []
     pending_text: Optional[str] = None
     first = not engs
     while True:
@@ -450,35 +750,58 @@ def _loop(repo: Path, *, launch: Launch, operator: str, ask: Ask, stream, banner
             if eid is None:
                 say()
                 continue
-            engs = list_engagements(repo)  # include the new one if the operator backs out to the list
+            engs = list_engagements(repo)  # refresh data (no reprint) before the mode/model pickers
             by_id = {e.id: e for e in engs}
         else:
-            raw = ask(ui.style("  › ", ui.BRIGHT_RED, ui.BOLD, stream=stream))
-            if raw is None:
+            kind, a, b = _read_prompt(ask, stream, commands=PALETTE_COMMANDS, history=history,
+                                      raw_ok=raw_ok)
+            if kind == "eof":
                 say()
                 return 0
-            cmd = raw.strip()
-            low = cmd.lower()
-            if not cmd:
-                continue
-            if low in ("q", "quit", "exit"):
-                return 0
-            if low in ("h", "help", "?"):
-                say()
-                for line in _HELP:
-                    say(f"  {line}" if line else "")
-                say()
-                continue
-            if low in ("n", "new"):
-                first = True
-                continue
-            if cmd.isdigit() and 1 <= int(cmd) <= min(len(engs), MAX_ROWS):
-                eid = engs[int(cmd) - 1].id
-            elif cmd in by_id:
-                eid = cmd
-            else:
-                pending_text = cmd  # a plain-language description of a new test
-                continue
+            if kind == "cmd":
+                action, payload = _dispatch_command(a, b, repo=repo, ask=ask, stream=stream,
+                                                     operator=operator, run_cli=run_cli, engine=engine,
+                                                     engs=engs, by_id=by_id)
+                if action == "quit":
+                    return 0
+                if action == "new":
+                    if payload is None:
+                        first = True
+                    else:
+                        pending_text = payload
+                    continue
+                if action == "refresh":
+                    say()
+                    relist()
+                    continue
+                if action == "open":
+                    eid = payload
+                else:  # noop
+                    continue
+            else:  # a typed line — the existing number / id / n / h / q / plain-text handling
+                cmd = (a or "").strip()
+                low = cmd.lower()
+                if not cmd:
+                    continue
+                history.append(cmd)
+                if low in ("q", "quit", "exit"):
+                    return 0
+                if low in ("h", "help", "?"):
+                    say()
+                    for line in _HELP:
+                        say(f"  {line}" if line else "")
+                    say()
+                    continue
+                if low in ("n", "new"):
+                    first = True
+                    continue
+                if cmd.isdigit() and 1 <= int(cmd) <= min(len(engs), MAX_ROWS):
+                    eid = engs[int(cmd) - 1].id
+                elif cmd in by_id:
+                    eid = cmd
+                else:
+                    pending_text = cmd  # a plain-language description of a new test
+                    continue
 
         mode = _pick_mode(ask, stream)
         if mode is None:

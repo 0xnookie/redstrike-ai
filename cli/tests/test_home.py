@@ -54,10 +54,11 @@ class HomeTestCase(unittest.TestCase):
         ui.set_color(None)
         self._tmp.cleanup()
 
-    def home(self, ask, launch=None):
+    def home(self, ask, launch=None, run_cli=None):
         launch = launch or _Launch()
         out = io.StringIO()
-        rc = home.run_home(self.repo, launch=launch, operator="t", ask=ask, stream=out, banner=False)
+        rc = home.run_home(self.repo, launch=launch, operator="t", ask=ask, stream=out, banner=False,
+                           run_cli=run_cli)
         return rc, launch, out.getvalue()
 
 
@@ -236,6 +237,102 @@ class TestNewEngagement(HomeTestCase):
         rc, launch, out = self.home(_script("test api.acme.com", "", "sec", "y", "", "", "q"))
         self.assertEqual(launch.calls, [])
         self.assertIn("already exists", out)
+
+
+class _RunCli:
+    """A fake `run_cli` hand-off that records each argv the console dispatches to the CLI."""
+    def __init__(self, rc=0):
+        self.calls, self.rc = [], rc
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        return self.rc
+
+
+class TestConsolePalette(HomeTestCase):
+    def test_slash_handoff_commands(self):
+        _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        rc = _RunCli()
+        self.home(_script("/doctor", "/models", "q"), run_cli=rc)
+        self.assertEqual(rc.calls, [["doctor"], ["models"]])
+
+    def test_slash_status_passes_engagement_arg(self):
+        eng = _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        rc = _RunCli()
+        self.home(_script(f"/status {eng.name}", "q"), run_cli=rc)
+        self.assertEqual(rc.calls, [["status", eng.name]])
+
+    def test_slash_status_without_arg_asks(self):
+        _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        rc = _RunCli()
+        _, _, out = self.home(_script("/status", "q"), run_cli=rc)
+        self.assertEqual(rc.calls, [])                       # no id → nothing dispatched
+        self.assertIn("which engagement", out.lower())
+
+    def test_slash_handoff_without_run_cli_prints_hint(self):
+        _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        _, _, out = self.home(_script("/doctor", "q"))       # run_cli is None
+        self.assertIn("redstrike doctor", out)
+
+    def test_slash_open_launches(self):
+        eng = _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        _, launch, _ = self.home(_script(f"/open {eng.name}", "", ""))   # open · interactive · default
+        self.assertEqual(launch.calls, [(eng.name, "interactive", None)])
+
+    def test_slash_open_unknown_id_is_reported(self):
+        _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        _, launch, out = self.home(_script("/open nope", "q"))
+        self.assertEqual(launch.calls, [])
+        self.assertIn("no engagement", out.lower())
+
+    def test_slash_quit(self):
+        _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        rc, launch, _ = self.home(_script("/quit"))
+        self.assertEqual((rc, launch.calls), (0, []))
+
+    def test_slash_new_seeds_description(self):
+        _scaffold(self.repo, "Other", domains=["other.example.com"])
+        # /new <desc> → new_engagement runs with that description; decline authorization → back to prompt → quit
+        _, launch, out = self.home(_script("/new test api.acme.com", "", "sec@acme / SOW-1", "n", "q"))
+        self.assertEqual(launch.calls, [])
+        self.assertIn("nothing was written", out)
+
+    def test_unknown_slash_command_warns(self):
+        _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        _, _, out = self.home(_script("/bogus", "q"))
+        self.assertIn("unknown command", out.lower())
+
+    def test_footer_line_is_shown(self):
+        _scaffold(self.repo, "Acme", domains=["*.acme.com"])
+        _, _, out = self.home(_script("q"))
+        self.assertIn("redstrike", out)
+        self.assertIn("1 engagement", out)                   # singular, one engagement
+
+    def test_footer_line_pure(self):
+        for _ in range(3):
+            _scaffold(self.repo, f"c{_}", domains=[f"c{_}.example.com"])
+        line = home.footer_line(self.repo, n_engagements=3)
+        self.assertIn("3 engagements", line)
+        self.assertIn("redstrike", line)
+
+
+class TestOnboard(HomeTestCase):
+    def test_onboard_runs_doctor_and_persists_model(self):
+        rc = _RunCli()
+        default, models = home.native_models()
+        out = io.StringIO()
+        # keep engine · doctor · pick first catalogued model (persist)
+        home.onboard(self.repo, _script("", "1"), stream=out, run_cli=rc)
+        self.assertIn(["doctor"], rc.calls)
+        self.assertIn(["models", "use", "anthropic", "--model", models[0]], rc.calls)
+        self.assertIn("onboarding complete", out.getvalue())
+
+    def test_onboard_switch_to_opencode(self):
+        rc = _RunCli()
+        out = io.StringIO()
+        home.onboard(self.repo, _script("o", ""), stream=out, run_cli=rc)   # switch engine, keep model default
+        self.assertIn(["models", "use", "opencode"], rc.calls)
+        self.assertIn(["doctor"], rc.calls)
 
 
 class TestMainWiring(HomeTestCase):
