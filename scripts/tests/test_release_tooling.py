@@ -34,13 +34,19 @@ class TestSemver(unittest.TestCase):
                 R.parse_semver(bad)
 
     def test_check_tag_against_repo_version(self):
-        ok = R.check_tag(REPO, "v0.1.0")
+        # Read the REAL package version so this never breaks on a version bump.
+        ver = R.read_version(REPO / "cli" / "redstrike_cli" / "__init__.py")
+        ok = R.check_tag(REPO, f"v{ver}")
         self.assertTrue(ok["ok"], ok)
-        self.assertEqual(ok["version"], R.read_version(REPO / "cli" / "redstrike_cli" / "__init__.py"))
-        bad = R.check_tag(REPO, "v0.1.1")
+        self.assertEqual(ok["version"], ver)
+        # a well-formed tag that does NOT match the package version is rejected
+        major, minor, patch = ver.split(".")[:3]
+        mismatch = f"v{major}.{minor}.{int(patch) + 1}"
+        bad = R.check_tag(REPO, mismatch)
         self.assertFalse(bad["ok"])
         self.assertTrue(any("does not match" in e for e in bad["errors"]))
-        invalid = R.check_tag(REPO, "0.1.0")
+        # a bare version with no leading 'v' is not a valid release tag
+        invalid = R.check_tag(REPO, ver)
         self.assertFalse(invalid["ok"])
 
     def test_check_tag_with_custom_version_file(self):
@@ -94,8 +100,11 @@ class TestChangelogNotes(unittest.TestCase):
     def test_notes_from_real_changelog_for_package_version(self):
         version = R.read_version(REPO / "cli" / "redstrike_cli" / "__init__.py")
         notes = R.build_notes(REPO, "v" + version)
+        # The current package version has a real, non-empty CHANGELOG section (don't pin
+        # release-specific prose — that couples the test to one version's notes).
         self.assertEqual(notes["source"], "changelog")
-        self.assertIn("Scoped, gated engagement launcher", notes["markdown"])
+        self.assertTrue(notes["markdown"].strip())
+        self.assertNotIn("Unreleased", notes["markdown"])
 
     def test_git_commits_reads_local_history(self):
         if not shutil.which("git"):
