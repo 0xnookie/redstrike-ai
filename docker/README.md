@@ -10,6 +10,14 @@ scope, and run.
 > deny-by-default allowlist and audit trail are all enforced by the `redstrike` launcher inside
 > the container — the console does not bypass them.
 
+> **Windows, no WSL2 needed.** If you drive the native `redstrike` CLI on Windows (instead of the
+> console), an **autonomous** run auto-routes into *this* image when there is no OS sandbox on the
+> host and Docker Desktop is available — so you get a confined Kali runtime with the full toolchain
+> without installing WSL2/Ubuntu. Build the image once (step 2 below), make sure `docker/.env` has your
+> engine auth, then `redstrike run <eng> --autonomous`. Opt out with `--no-container` (runs locally,
+> unconfined — scope gate only); point auth elsewhere with `--container-env-file PATH`. On a WSL2/Linux
+> host the run stays local and is confined by the OS sandbox (bwrap + socat) instead.
+
 ---
 
 ## What you get

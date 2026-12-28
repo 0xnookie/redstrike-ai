@@ -11,6 +11,8 @@ import io
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -62,46 +64,55 @@ class TestRequireConfinement(unittest.TestCase):
                              "scope.rules.require_confinement")
 
 
-class TestEvaluate(unittest.TestCase):
+class TestPlanLaunchRequire(unittest.TestCase):
+    """The require_confinement (strong opt-in) path of the 3-tier launch policy — unchanged behavior:
+    a require engagement with no live OS sandbox REFUSES unless --allow-no-sandbox records an override.
+    Docker does NOT substitute for the required OS network boundary, so a require engagement never routes."""
     REQ = {"rules": {"require_confinement": True}}
+
+    def _plan(self, scope, **kw):
+        base = dict(autonomous=True, sandbox_ok=False, on_linux=True, docker_ok=False,
+                    in_container=False, allow_no_sandbox=False, sandbox_detail="x")
+        base.update(kw)
+        return containment.plan_launch(scope, **base)
 
     def test_interactive_always_proceeds(self):
         with _no_env():
-            d = containment.evaluate(self.REQ, autonomous=False, sandbox_ok=False,
-                                     sandbox_detail="x", allow_no_sandbox=False)
-        self.assertEqual(d.action, "proceed")
+            d = self._plan(self.REQ, autonomous=False)
+        self.assertEqual(d.action, containment.PROCEED)
 
     def test_require_off_proceeds(self):
         with _no_env():
-            d = containment.evaluate({}, autonomous=True, sandbox_ok=False,
-                                     sandbox_detail="x", allow_no_sandbox=False)
-        self.assertEqual(d.action, "proceed")
+            d = self._plan({})
+        self.assertEqual(d.action, containment.PROCEED)
 
     def test_sandbox_live_proceeds(self):
         with _no_env():
-            d = containment.evaluate(self.REQ, autonomous=True, sandbox_ok=True,
-                                     sandbox_detail="ok", allow_no_sandbox=False)
-        self.assertEqual(d.action, "proceed")
+            d = self._plan(self.REQ, sandbox_ok=True)
+        self.assertEqual(d.action, containment.PROCEED)
 
     def test_require_on_absent_no_override_refuses(self):
         with _no_env():
-            d = containment.evaluate(self.REQ, autonomous=True, sandbox_ok=False,
-                                     sandbox_detail="bwrap, socat missing", allow_no_sandbox=False)
-        self.assertEqual(d.action, "refuse")
+            d = self._plan(self.REQ, sandbox_detail="bwrap, socat missing")
+        self.assertEqual(d.action, containment.REFUSE)
         self.assertIn("bwrap, socat missing", d.message)   # names what's missing
 
     def test_require_on_absent_with_override(self):
         with _no_env():
-            d = containment.evaluate(self.REQ, autonomous=True, sandbox_ok=False,
-                                     sandbox_detail="x", allow_no_sandbox=True)
-        self.assertEqual(d.action, "override")
+            d = self._plan(self.REQ, allow_no_sandbox=True)
+        self.assertEqual(d.action, containment.OVERRIDE)
+
+    def test_require_on_absent_with_docker_still_refuses(self):
+        # Docker availability does NOT satisfy the required OS network boundary — still refuse, not route.
+        with _no_env():
+            d = self._plan(self.REQ, on_linux=False, docker_ok=True)
+        self.assertEqual(d.action, containment.REFUSE)
 
     def test_override_never_granted_without_flag(self):
         # The safety invariant: the gate NEVER auto-approves — "override" requires the explicit flag.
         with _no_env():
-            d = containment.evaluate(self.REQ, autonomous=True, sandbox_ok=False,
-                                     sandbox_detail="x", allow_no_sandbox=False)
-        self.assertNotEqual(d.action, "override")
+            d = self._plan(self.REQ)
+        self.assertNotEqual(d.action, containment.OVERRIDE)
 
 
 class TestRecordOverride(unittest.TestCase):
@@ -242,59 +253,170 @@ class TestRequireSandboxE2E(_E2EBase):
             self.assertFalse(self._override_path(repo, eid).exists())
 
 
-# --- Native-Windows default fail-closed (no OS sandbox) --------------------------------------
-class TestNativeWindowsDefault(unittest.TestCase):
-    """Native Windows has no OS sandbox; a real (non-dry-run) autonomous launch fails closed unless the
-    operator records an explicit --allow-no-sandbox override. Dry-run and sandboxed hosts are unchanged."""
+# --- 3-tier policy: no OS sandbox on a non-Linux host (e.g. native Windows) ------------------
+class TestPlanLaunchThreeTier(unittest.TestCase):
+    """The DEFAULT (no require_confinement) path when the OS sandbox is NOT live: live sandbox → Docker →
+    warn+run. On a non-Linux host (native Windows / macOS) with Docker, the run ROUTES into the container;
+    without Docker it proceeds unconfined (warn); on a Linux host it proceeds locally (install bwrap)."""
 
-    def test_windows_absent_without_override_refuses(self):
-        with _no_env():
-            d = containment.evaluate({}, autonomous=True, sandbox_ok=False, sandbox_detail="native Windows",
-                                     allow_no_sandbox=False, native_windows=True, dry_run=False)
-        self.assertEqual(d.action, "refuse")
-        self.assertIn("native Windows", d.message)
-        self.assertIn("--allow-no-sandbox", d.message)
-        self.assertEqual(d.source, "native-windows:no-os-sandbox")
+    def _plan(self, **kw):
+        base = dict(autonomous=True, sandbox_ok=False, on_linux=False, docker_ok=False,
+                    in_container=False, allow_no_sandbox=False, dry_run=False, sandbox_detail="x")
+        base.update(kw)
+        return containment.plan_launch({}, **base)
 
-    def test_windows_absent_with_override_proceeds_and_names_source(self):
+    def test_windows_with_docker_routes_to_container(self):
         with _no_env():
-            d = containment.evaluate({}, autonomous=True, sandbox_ok=False, sandbox_detail="native Windows",
-                                     allow_no_sandbox=True, native_windows=True, dry_run=False)
-        self.assertEqual(d.action, "override")
-        self.assertEqual(d.source, "native-windows:no-os-sandbox")
+            d = self._plan(docker_ok=True)
+        self.assertEqual(d.action, containment.ROUTE_CONTAINER)
+        self.assertEqual(d.source, "no-os-sandbox:route-docker")
 
-    def test_windows_dry_run_is_exempt(self):
+    def test_windows_no_docker_proceeds_unconfined(self):
         with _no_env():
-            d = containment.evaluate({}, autonomous=True, sandbox_ok=False, sandbox_detail="native Windows",
-                                     allow_no_sandbox=False, native_windows=True, dry_run=True)
-        self.assertEqual(d.action, "proceed")
+            d = self._plan(docker_ok=False)
+        self.assertEqual(d.action, containment.PROCEED)
+        self.assertEqual(d.source, "no-os-sandbox:unconfined")
 
-    def test_windows_with_sandbox_live_proceeds(self):
+    def test_linux_without_sandbox_runs_locally_not_container(self):
+        # On a Linux host the fix is bwrap+socat, not a nested container — proceed locally even if Docker.
         with _no_env():
-            d = containment.evaluate({}, autonomous=True, sandbox_ok=True, sandbox_detail="ok",
-                                     allow_no_sandbox=False, native_windows=True, dry_run=False)
-        self.assertEqual(d.action, "proceed")
+            d = self._plan(on_linux=True, docker_ok=True)
+        self.assertEqual(d.action, containment.PROCEED)
+        self.assertEqual(d.source, "linux:no-os-sandbox")
+
+    def test_already_in_container_never_nests(self):
+        with _no_env():
+            d = self._plan(on_linux=False, docker_ok=True, in_container=True)
+        self.assertEqual(d.action, containment.PROCEED)
+        self.assertEqual(d.source, "in-container")
+
+    def test_dry_run_never_routes(self):
+        with _no_env():
+            d = self._plan(docker_ok=True, dry_run=True)
+        self.assertEqual(d.action, containment.PROCEED)
+
+    def test_windows_sandbox_live_proceeds(self):
+        with _no_env():
+            d = self._plan(sandbox_ok=True, docker_ok=True)
+        self.assertEqual(d.action, containment.PROCEED)
 
     def test_windows_interactive_stays_warn_only(self):
         with _no_env():
-            d = containment.evaluate({}, autonomous=False, sandbox_ok=False, sandbox_detail="native Windows",
-                                     allow_no_sandbox=False, native_windows=True, dry_run=False)
-        self.assertEqual(d.action, "proceed")
+            d = self._plan(autonomous=False, docker_ok=True)
+        self.assertEqual(d.action, containment.PROCEED)
 
 
 class TestNativeWindowsE2E(_E2EBase):
-    def test_windows_real_autonomous_launch_refused_without_override(self):
+    def test_windows_real_autonomous_no_docker_runs_unconfined_not_refused(self):
+        # New policy: native Windows + no OS sandbox + no Docker -> proceeds UNCONFINED (loud warning),
+        # NOT a fail-closed refusal. The engine isn't on PATH in the test env, so the launch prints the
+        # plan and exits 127 — the assertion is that containment did NOT refuse.
         with tempfile.TemporaryDirectory() as d, _no_env(), mock.patch(_SB, return_value=_ABSENT), \
-                mock.patch("redstrike_cli.preflight.is_windows", return_value=True):
+                mock.patch("redstrike_cli.preflight.is_windows", return_value=True), \
+                mock.patch("redstrike_cli.preflight.on_linux", return_value=False), \
+                mock.patch("redstrike_cli.preflight.docker_available", return_value=False), \
+                mock.patch("redstrike_cli.engines.ClaudeCodeEngine.is_available", return_value=False):
             repo = pathlib.Path(d)
             eid = self._init(repo)
             rc, out = self._run(["--repo", str(repo), "--no-color", "--no-banner",
                                  "run", eid, "--autonomous"])
-            self.assertNotEqual(rc, 0, out)
-            self.assertIn("REFUSED", out)
-            self.assertIn("native Windows", out)
-            self.assertIn("--allow-no-sandbox", out)
+            self.assertNotIn("REFUSED", out)
+            self.assertNotEqual(rc, 2, out)                 # not the fail-closed refusal code
             self.assertFalse(self._override_path(repo, eid).exists())
+
+    def test_windows_real_autonomous_with_docker_routes_to_container(self):
+        # native Windows + no OS sandbox + Docker available -> AUTO-route into redstrike-ai:latest.
+        # The docker run is faked so no container actually launches.
+        captured = {}
+        _real_run = subprocess.run
+
+        def _fake_run(argv, *a, **kw):
+            # Capture + fake ONLY the container launch; let the real pre-launch subprocess calls run.
+            if isinstance(argv, (list, tuple)) and list(argv[:2]) == ["docker", "run"]:
+                captured["argv"] = list(argv)
+                return subprocess.CompletedProcess(list(argv), 0)
+            return _real_run(argv, *a, **kw)
+
+        with tempfile.TemporaryDirectory() as d, _no_env(), mock.patch(_SB, return_value=_ABSENT), \
+                mock.patch("redstrike_cli.preflight.is_windows", return_value=True), \
+                mock.patch("redstrike_cli.preflight.on_linux", return_value=False), \
+                mock.patch("redstrike_cli.preflight.in_container", return_value=False), \
+                mock.patch("redstrike_cli.preflight.docker_available", return_value=True), \
+                mock.patch("redstrike_cli.engines.ClaudeCodeEngine.is_available", return_value=False), \
+                mock.patch("redstrike_cli.__main__.subprocess.run", side_effect=_fake_run):
+            repo = pathlib.Path(d)
+            eid = self._init(repo)
+            # the auto-route loads scripts/engage_container.py from the repo — provide the real one
+            (repo / "scripts").mkdir(exist_ok=True)
+            src = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "engage_container.py"
+            shutil.copy(src, repo / "scripts" / "engage_container.py")
+            rc, out = self._run(["--repo", str(repo), "--no-color", "--no-banner",
+                                 "run", eid, "--autonomous"])
+            self.assertEqual(rc, 0, out)
+            self.assertIn("routing into the hardened Kali container", out)
+            argv = captured.get("argv", [])
+            self.assertEqual(argv[:2], ["docker", "run"])
+            self.assertIn("redstrike-ai:latest", argv)
+            self.assertIn("REDSTRIKE_IN_CONTAINER=1", argv)
+            # the inner command re-runs this engagement autonomously
+            self.assertIn(eid, argv)
+            self.assertIn("--autonomous", argv)
+
+    def test_windows_no_container_flag_forces_local_run(self):
+        # --no-container opts out of the auto-route even with Docker present -> local unconfined run.
+        with tempfile.TemporaryDirectory() as d, _no_env(), mock.patch(_SB, return_value=_ABSENT), \
+                mock.patch("redstrike_cli.preflight.is_windows", return_value=True), \
+                mock.patch("redstrike_cli.preflight.on_linux", return_value=False), \
+                mock.patch("redstrike_cli.engines.ClaudeCodeEngine.is_available", return_value=False), \
+                mock.patch("redstrike_cli.preflight.docker_available", return_value=True) as dav:
+            repo = pathlib.Path(d)
+            eid = self._init(repo)
+            rc, out = self._run(["--repo", str(repo), "--no-color", "--no-banner",
+                                 "run", eid, "--autonomous", "--no-container"])
+            self.assertNotIn("routing into the hardened Kali container", out)
+            self.assertNotIn("REFUSED", out)
+            dav.assert_not_called()                          # --no-container skips the docker probe
+
+
+# --- platform probes feeding the 3-tier policy ----------------------------------------------
+class TestPreflightProbes(unittest.TestCase):
+    def test_on_linux_matches_platform(self):
+        from redstrike_cli import preflight
+        self.assertEqual(preflight.on_linux(), sys.platform == "linux")
+
+    def test_in_container_env_marker(self):
+        from redstrike_cli import preflight
+        with mock.patch.dict(os.environ, {"REDSTRIKE_IN_CONTAINER": "1"}, clear=False):
+            self.assertTrue(preflight.in_container())
+        # cleared marker -> falls back to /.dockerenv; just assert it returns a bool without raising
+        with mock.patch.dict(os.environ, {"REDSTRIKE_IN_CONTAINER": ""}, clear=False):
+            self.assertIsInstance(preflight.in_container(), bool)
+
+    def test_docker_available_no_binary(self):
+        from redstrike_cli import preflight
+        with mock.patch("redstrike_cli.preflight.shutil.which", return_value=None):
+            self.assertFalse(preflight.docker_available())
+
+    def test_docker_available_daemon_down(self):
+        from redstrike_cli import preflight
+        with mock.patch("redstrike_cli.preflight.shutil.which", return_value="/usr/bin/docker"), \
+                mock.patch("redstrike_cli.preflight.subprocess.run",
+                           return_value=subprocess.CompletedProcess([], 1)):
+            self.assertFalse(preflight.docker_available())
+
+    def test_docker_available_ok(self):
+        from redstrike_cli import preflight
+        with mock.patch("redstrike_cli.preflight.shutil.which", return_value="/usr/bin/docker"), \
+                mock.patch("redstrike_cli.preflight.subprocess.run",
+                           return_value=subprocess.CompletedProcess([], 0, stdout="27.0.0\n")):
+            self.assertTrue(preflight.docker_available())
+
+    def test_docker_available_fail_safe_on_timeout(self):
+        from redstrike_cli import preflight
+        with mock.patch("redstrike_cli.preflight.shutil.which", return_value="/usr/bin/docker"), \
+                mock.patch("redstrike_cli.preflight.subprocess.run",
+                           side_effect=subprocess.TimeoutExpired(cmd="docker", timeout=6)):
+            self.assertFalse(preflight.docker_available())
 
 
 if __name__ == "__main__":

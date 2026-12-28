@@ -31,8 +31,11 @@ installer says so. Also needs the **`claude`** CLI (Claude Code) on `PATH` + `cl
 
 Alternatives: `pipx install ./cli`, or run in place without installing: `PYTHONPATH=cli python3 -m redstrike_cli --help`.
 
-Stdlib-only (PyYAML used if present, else a bundled reader). Engagements run on **WSL2/Linux**
-(the OS sandbox the scope gate leans on is Linux-only; native Windows has no sandbox).
+Stdlib-only (PyYAML used if present, else a bundled reader). Engagements run confined on **WSL2/Linux**
+(the OS sandbox the scope gate leans on is Linux-only). On **native Windows / macOS** there is no OS
+sandbox, so an autonomous run **auto-routes into the hardened Kali Docker image** (`redstrike-ai:latest`)
+when Docker Desktop is available — no WSL2/Ubuntu install needed; if Docker is absent it runs locally,
+unconfined, with a loud warning (`--no-container` forces that). See the 3-tier policy under *Sandbox* below.
 
 ## Quickstart
 ```bash
@@ -190,9 +193,15 @@ claude "<begin prompt>" --add-dir <repo> --append-system-prompt-file runtime/roe
   the OS sandbox allowlist (`settings.sandbox.network`), which the launcher now generates from the
   in-scope domains/cidrs/urls and enforces on WSL2/Linux. Bash permission rules are pattern-based,
   not a boundary either.
-- **Native Windows has no OS sandbox** — run engagements in WSL2/Linux. The `run` path prints a
-  **network-confinement banner** when the OS sandbox is OFF or its deps are missing, since the scope
-  gate is then the only boundary.
+- **No OS sandbox → 3-tier containment (autonomous runs).** The `run` path prints a
+  **network-confinement banner** when the OS sandbox is OFF, then: **(1)** live OS sandbox on
+  WSL2/Linux → run locally, confined; **(2)** no OS sandbox on a *non-Linux* host (native Windows /
+  macOS) with Docker Desktop → **auto-route into the hardened Kali image** (`redstrike-ai:latest`;
+  stamped `REDSTRIKE_IN_CONTAINER=1` so it never nests); **(3)** no Docker → run locally **unconfined**
+  (scope gate only, loud warning). `--no-container` forces a local unconfined run; `--container-env-file
+  PATH` supplies the container's engine auth (default `docker/.env`). A `require_confinement` engagement
+  is stricter — it still refuses without `--allow-no-sandbox` (Docker is not the required OS network
+  boundary). Interactive runs stay warn-only.
 - **Auth:** personal use via `claude login` (subscription) or `CLAUDE_CODE_OAUTH_TOKEN`.
   `ANTHROPIC_API_KEY`, if set, overrides and bills the key. A product distributed to others must
   use API keys per Anthropic's terms.

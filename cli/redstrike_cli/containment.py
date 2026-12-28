@@ -52,57 +52,67 @@ def require_source(scope) -> str:
     return "scope.rules.require_confinement"
 
 
+# Launch actions. ROUTE_CONTAINER = run the engagement in the hardened Kali Docker container (the
+# auto-isolation path when there is no live OS sandbox and the host is not Linux, e.g. native Windows).
+PROCEED = "proceed"
+REFUSE = "refuse"
+OVERRIDE = "override"
+ROUTE_CONTAINER = "route_container"
+
+
 @dataclass
 class ContainmentDecision:
-    action: str          # "proceed" | "refuse" | "override"
+    action: str          # PROCEED | REFUSE | OVERRIDE | ROUTE_CONTAINER
     message: str = ""
-    source: str = ""     # which requirement forced this decision (for the audit override record)
+    source: str = ""     # which requirement/tier drove this decision (for the audit override record)
 
 
-def evaluate(scope, *, autonomous: bool, sandbox_ok: bool, sandbox_detail: str,
-             allow_no_sandbox: bool, native_windows: bool = False,
-             dry_run: bool = False) -> ContainmentDecision:
-    """The fail-closed containment decision.
+def plan_launch(scope, *, autonomous: bool, sandbox_ok: bool, on_linux: bool, docker_ok: bool,
+                in_container: bool, allow_no_sandbox: bool, dry_run: bool = False,
+                sandbox_detail: str = "") -> ContainmentDecision:
+    """The launch-containment decision — a 3-tier isolation policy: live OS sandbox → Docker → warn+run.
 
-    Explicit requirement path (unchanged): an autonomous run that requires confinement
-    (``scope.rules.require_confinement`` / ``REDSTRIKE_REQUIRE_SANDBOX=1``) on a host where OS network
-    confinement is NOT live is REFUSED unless the operator passes ``--allow-no-sandbox`` (which records a
-    timestamped override and proceeds).
+    Order (pure apart from ``require_confinement``'s env read):
+      1. INTERACTIVE → PROCEED (warn-only, unchanged — the native prompt loop owns approvals).
+      2. require_confinement (scope opt-in / ``REDSTRIKE_REQUIRE_SANDBOX=1``) + OS sandbox NOT live →
+         REFUSE unless ``--allow-no-sandbox`` (→ OVERRIDE). This STRONG opt-in is unchanged: the hardened
+         Docker container does not substitute for the required OS network-confinement boundary (its egress
+         is a host-firewall concern), so a require_confinement engagement still refuses rather than routing.
+      3. OS sandbox LIVE (WSL2/Linux with bwrap+socat) → PROCEED (confined).
+      4. ``--dry-run`` → PROCEED (print the local plan; never launch a container for a dry run).
+      5. already INSIDE the container → PROCEED (the container is the boundary; the warning still prints).
+      6. on a Linux host (WSL2 or native Linux) → PROCEED (run locally; the fix is to install bwrap+socat
+         for the OS sandbox, not to nest a container).
+      7. NOT Linux (native Windows / macOS) with Docker available → ROUTE_CONTAINER (run the engagement in
+         the hardened Kali image — so a Windows operator needs only Docker Desktop, not a WSL2/Linux setup).
+      8. NOT Linux, no Docker → PROCEED (run unconfined; the caller prints a LOUD warning — the scope gate
+         is the only boundary).
 
-    Native-Windows default: native Windows has NO OS sandbox at all. A REAL autonomous launch
-    (not ``--dry-run``) on native Windows therefore fails closed by default even without the opt-in
-    require flag -- run in WSL2/Linux or the hardened Docker image, or pass ``--allow-no-sandbox`` to
-    record an audited override. Dry-run and interactive stay unchanged.
-
-    Pure apart from ``require_confinement``'s env read. Never returns ``override`` without the operator
-    having passed ``--allow-no-sandbox`` -- the gate only ADDS safety, never auto-approves."""
+    Never returns OVERRIDE without the operator having passed ``--allow-no-sandbox`` — the gate only ever
+    ADDS safety and never auto-approves."""
     if not autonomous:
-        return ContainmentDecision("proceed")           # interactive stays warn-only
-    if require_confinement(scope):
+        return ContainmentDecision(PROCEED)                      # interactive stays warn-only
+    if require_confinement(scope) and not sandbox_ok:            # strong opt-in, NOT dry-run-exempt
         src = require_source(scope)
-        if sandbox_ok:
-            return ContainmentDecision("proceed")       # confinement live -- nothing to enforce
         if allow_no_sandbox:
-            return ContainmentDecision("override", source=src)
+            return ContainmentDecision(OVERRIDE, source=src)
         return ContainmentDecision(
-            "refuse",
+            REFUSE,
             "OS network confinement is REQUIRED for this engagement (require_confinement) but is NOT live "
             f"on this host: {sandbox_detail}",
             source=src,
         )
-    # Native Windows: native Windows has no OS sandbox. Fail closed on a real (non-dry-run) autonomous launch.
-    if native_windows and not sandbox_ok and not dry_run:
-        src = "native-windows:no-os-sandbox"
-        if allow_no_sandbox:
-            return ContainmentDecision("override", source=src)
-        return ContainmentDecision(
-            "refuse",
-            "native Windows has NO OS sandbox (no network confinement boundary); autonomous runs execute "
-            "unconfined here unless you run in WSL2/Linux or the hardened Docker container, or pass "
-            f"--allow-no-sandbox to record an audited override. Detail: {sandbox_detail}",
-            source=src,
-        )
-    return ContainmentDecision("proceed")               # default on sandboxed hosts -- unchanged
+    if sandbox_ok:
+        return ContainmentDecision(PROCEED)                      # tier 1: confined on WSL2/Linux
+    if dry_run:
+        return ContainmentDecision(PROCEED)                      # a dry run prints the local plan, never routes
+    if in_container:
+        return ContainmentDecision(PROCEED, source="in-container")
+    if on_linux:
+        return ContainmentDecision(PROCEED, source="linux:no-os-sandbox")   # install bwrap+socat
+    if docker_ok:
+        return ContainmentDecision(ROUTE_CONTAINER, source="no-os-sandbox:route-docker")
+    return ContainmentDecision(PROCEED, source="no-os-sandbox:unconfined")  # tier 3: warn + run
 
 
 def record_override(runtime_dir, *, operator: str = "", sandbox_detail: str = "",

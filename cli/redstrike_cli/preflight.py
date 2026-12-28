@@ -135,6 +135,38 @@ def is_wsl() -> bool:
         return False
 
 
+def on_linux() -> bool:
+    """A Linux host (WSL2 or native Linux) — where the OS sandbox lives and engagements run locally.
+    The 3-tier launch policy routes into the Docker container only when this is False (Windows/macOS)."""
+    return sys.platform == "linux"
+
+
+def in_container() -> bool:
+    """Are we already running inside a container? (So the launch policy never nests a second one.)
+    The hardened runner stamps ``REDSTRIKE_IN_CONTAINER=1``; ``/.dockerenv`` is the belt-and-suspenders
+    fallback. Fail-safe (never raises)."""
+    if os.environ.get("REDSTRIKE_IN_CONTAINER", "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    try:
+        return Path("/.dockerenv").exists()
+    except Exception:
+        return False
+
+
+def docker_available(timeout: float = 6.0) -> bool:
+    """Is a usable Docker daemon reachable? ``docker`` on PATH AND ``docker info`` succeeds within the
+    timeout (so a stopped Docker Desktop reports unavailable rather than hanging the launch). Fail-safe:
+    any error / timeout / missing binary ⇒ False. A pure READ — it never starts a daemon or a container."""
+    if not shutil.which("docker"):
+        return False
+    try:
+        r = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def sandbox_deps() -> tuple[bool, list[str]]:
     missing = [t for t in ("bwrap", "socat") if not shutil.which(t)]
     return (not missing), missing
