@@ -71,14 +71,28 @@ localhost-only `/api/*` routes that shell out to this same `redstrike` CLI (so e
 applies). See `scripts/CONSOLE_CONTROL.md`.
 
 ## Home screen (bare `redstrike`)
-On a terminal, `redstrike` with no subcommand opens an **interactive home screen** (off a TTY — pipes,
+On a terminal, `redstrike` with no subcommand opens an **interactive console** (off a TTY — pipes,
 CI — it prints `--help` instead, so scripts never block). From it you can:
 
 - **Open an engagement** — pick it by number from the list, or type its id.
 - **Set one up in plain words** — type what you want to test (e.g. `test *.acme.com and api.acme.com,
-  exclude admin.acme.com`); the description seeds the **targets only**. It then asks who authorized the
-  test and for an explicit written-authorization confirmation — the **same gate as `redstrike init`** —
-  before anything is written. There is no unscoped prompt: every session is bound to a signed `scope.yaml`.
+  exclude admin.acme.com`); the description seeds the **targets only**. It then shows a **scope preview**,
+  asks who authorized the test and for an explicit written-authorization confirmation — the **same gate as
+  `redstrike init`** — before anything is written. There is no unscoped prompt: every session is bound to a
+  signed `scope.yaml`.
+
+**Slash-command palette.** Type `/` at the prompt for a live, filterable command list — `/open`, `/new`,
+`/status <id>`, `/verify <id>`, `/doctor`, `/models`, `/onboard`, `/console`, `/refresh`, `/help`, `/quit`
+(↑/↓ to select, Tab to complete, Enter to run, Esc to close). `/doctor`, `/status`, `/verify`, `/models`
+and `/console` run the matching subcommand in-process without leaving the console. A persistent **status
+footer** (`redstrike · N engagements · engine · model`) sits under the list, and ↑/↓ recall your recent
+input. The live raw-key palette is used only on a real terminal; where that isn't available (or with
+`REDSTRIKE_NO_RAW=1`) it falls back to a numbered menu, and you can always just type a command
+(`/doctor`↵).
+
+**First-run setup.** `redstrike onboard` (or `/onboard`) walks you through picking the engine, running the
+`doctor` preflight (engine · auth · platform · tools), and choosing + persisting a default model. It never
+authorizes a test — scoping stays per-engagement.
 
 After you pick an engagement it asks two things, then hands off to the **same gated session** `redstrike run`
 launches:
