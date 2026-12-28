@@ -8,6 +8,9 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- `redstrike completion <bash|zsh|fish>` — shell tab-completion. A thin stub delegates to a hidden
+  `__complete` resolver that introspects the parser for subcommand names, per-command flags, and
+  positional `choices`, and completes live engagement ids from `engagements/`.
 - `redstrike --version` / `-V` (root alias; the rich `version` subcommand stays).
 - `redstrike status --json` — machine-readable scope + findings summary (mirrors the human view).
 - Global `--debug` flag (and `REDSTRIKE_DEBUG=1`): print the full traceback on an unexpected error.

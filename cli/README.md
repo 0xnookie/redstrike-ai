@@ -54,6 +54,10 @@ redstrike console                      # open the web console over ALL engagemen
 redstrike console acme-corp-<date>     # …or just one engagement
 ```
 
+**Shell completion.** `redstrike completion <bash|zsh|fish>` prints a completion stub — eval it
+(`eval "$(redstrike completion bash)"`) or save it per the instructions in its header. It completes
+subcommands, each command's flags, and live engagement ids under `engagements/`.
+
 `--console` (or `REDSTRIKE_CONSOLE=1`) brings up the web console (`scripts/console.py`) when a
 run finishes. It's **idempotent** — if a console is already serving the port it just opens the
 browser instead of stacking a second server — and the console re-scans `engagements/` on every
