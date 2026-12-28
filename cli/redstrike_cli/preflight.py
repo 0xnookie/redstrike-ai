@@ -38,7 +38,8 @@ def _run(cmd: list[str], timeout: int = 20, cwd: str | None = None,
          env: dict | None = None) -> tuple[int, str, str]:
     try:
         p = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, check=False, env=env
+            cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, check=False, env=env,
+            encoding="utf-8", errors="replace",
         )
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
     except FileNotFoundError:

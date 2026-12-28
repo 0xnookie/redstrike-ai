@@ -6,6 +6,23 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- `redstrike --version` / `-V` (root alias; the rich `version` subcommand stays).
+- `redstrike status --json` — machine-readable scope + findings summary (mirrors the human view).
+- Global `--debug` flag (and `REDSTRIKE_DEBUG=1`): print the full traceback on an unexpected error.
+
+### Changed
+
+- `--help` is grouped by area with a readable usage line (the 35-subcommand brace dump is collapsed to `<command>`).
+
+### Fixed
+
+- `redstrike doctor` tool roster rendered mojibake (`âœ—`/`âœ“`) on Windows — the shelled-out
+  `doctor.sh` output is now decoded as UTF-8.
+- Unexpected handler errors and Ctrl-C now produce a clean one-line message + conventional exit code
+  (130 on interrupt) instead of a raw Python traceback.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

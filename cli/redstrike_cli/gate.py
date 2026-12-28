@@ -82,10 +82,8 @@ def verify(repo_root: Path, eng_dir: Path, *, skill: str | None = None, as_json:
 _SEV_ORDER = ["critical", "high", "medium", "low", "info", "informational"]
 
 
-def status(repo_root: Path, eng_dir: Path) -> int:
-    print(ui.rule(f"engagement {eng_dir.name}"))
-
-    # scope
+def status(repo_root: Path, eng_dir: Path, *, as_json: bool = False) -> int:
+    # ---- gather (shared by the human + JSON renderers) ----
     scope_json = eng_dir / "runtime" / "scope.json"
     scope_yaml = eng_dir / "scope.yaml"
     scope = None
@@ -99,25 +97,67 @@ def status(repo_root: Path, eng_dir: Path) -> int:
             scope = scopemod.build_projection(yamlio.load(scope_yaml))
         except Exception:
             scope = None
+    scope_lines = scopemod.summary_lines(scope) if scope else []
+    window_open, window_why = scopemod.window_open(scope) if scope else (None, None)
+
+    fj = eng_dir / "findings.json"
+    findings = None
+    findings_error = None
+    if fj.is_file():
+        try:
+            findings = json.loads(fj.read_text(encoding="utf-8"))
+            assert isinstance(findings, list)
+        except Exception as e:
+            findings, findings_error = None, str(e)
+
+    def _findings_stats(items: list) -> dict:
+        reviews = eng_dir / "reviews"
+        return {
+            "total": len(items),
+            "by_severity": dict(Counter(str(f.get("severity", "?")).lower() for f in items)),
+            "by_status": dict(Counter(str(f.get("status", "?")).lower() for f in items)),
+            "verdict_files": len(list(reviews.glob("*.verdict.json"))) if reviews.is_dir() else 0,
+            "accepted": sum(1 for f in items
+                            if str(f.get("status", "")).lower() in ("verified", "accepted", "remediated")),
+        }
+
+    if as_json:
+        doc: dict = {
+            "engagement": eng_dir.name,
+            "scope": {
+                "present": scope is not None,
+                "window_open": window_open,
+                "window_detail": window_why,
+                "summary": scope_lines,
+            },
+        }
+        if findings_error is not None:
+            doc["findings"] = {"present": True, "error": findings_error}
+            rc = 2
+        elif findings is None:
+            doc["findings"] = {"present": False}
+            rc = 0
+        else:
+            doc["findings"] = {"present": True, **_findings_stats(findings)}
+            rc = 0
+        print(json.dumps(doc, indent=2))
+        return rc
+
+    # ---- human render (unchanged output) ----
+    print(ui.rule(f"engagement {eng_dir.name}"))
     if scope:
-        for line in scopemod.summary_lines(scope):
+        for line in scope_lines:
             print(ui.kv(*line.split(" : ", 1)) if " : " in line else f"  {line}")
-        open_, why = scopemod.window_open(scope)
-        print(ui.ok(why) if open_ else ui.warn(why))
+        print(ui.ok(window_why) if window_open else ui.warn(window_why))
     else:
         print(ui.warn("no scope.yaml / scope.json yet — run `redstrike init`"))
 
-    # findings
-    fj = eng_dir / "findings.json"
-    if not fj.is_file():
+    if findings_error is not None:
+        print(ui.err(f"findings.json unreadable: {findings_error}"))
+        return 2
+    if findings is None:
         print(ui.info("no findings.json yet (no consolidated findings recorded)"))
         return 0
-    try:
-        findings = json.loads(fj.read_text(encoding="utf-8"))
-        assert isinstance(findings, list)
-    except Exception as e:
-        print(ui.err(f"findings.json unreadable: {e}"))
-        return 2
 
     by_sev = Counter(str(f.get("severity", "?")).lower() for f in findings)
     by_status = Counter(str(f.get("status", "?")).lower() for f in findings)

@@ -48,7 +48,7 @@ redstrike run acme-corp-<date>         # launch Claude Code, scoped + gated (int
 redstrike run acme-corp-<date> --console   # …then bring up the web console when the run finishes
 redstrike run acme-corp-<date> --dry-run   # inspect the exact argv + generated runtime/ files
 redstrike run acme-corp-<date> --autonomous --max-turns 200 --max-budget-usd 20 --allow 'Bash(nmap *)'
-redstrike status acme-corp-<date>      # findings-by-severity/status + scope summary
+redstrike status acme-corp-<date>      # findings-by-severity/status + scope summary (--json for machine output)
 redstrike verify acme-corp-<date>      # run the deterministic gate (verify_completion.py)
 redstrike console                      # open the web console over ALL engagements (idempotent)
 redstrike console acme-corp-<date>     # …or just one engagement
