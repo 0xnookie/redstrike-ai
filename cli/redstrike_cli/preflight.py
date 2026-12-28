@@ -192,6 +192,39 @@ def find_bash() -> str | None:
     return shutil.which("bash")
 
 
+def bash_usable(bash: str | None = None, timeout: float = 8.0) -> bool:
+    """Does `bash` actually execute a shell? On native Windows `shutil.which("bash")` usually resolves
+    the WSL relay shim (``System32\\bash.exe``); with no WSL Linux distro installed, invoking it fails
+    with ``execvpe(/bin/bash) failed`` instead of running anything — so a found `bash` is not a usable
+    one. Probe with a trivial echo (stderr captured, so a dead relay's error never leaks to the console).
+    Fail-safe: any error/timeout → False."""
+    bash = bash or find_bash()
+    if not bash:
+        return False
+    try:
+        r = subprocess.run([bash, "-c", "echo RS_BASH_OK"],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.returncode == 0 and "RS_BASH_OK" in (r.stdout or "")
+    except Exception:
+        return False
+
+
+def windows_roster_hint() -> str:
+    """Why the local tool-roster path (scripts/doctor.sh / install.sh) is unavailable on native Windows,
+    and the Docker-first way to get the toolchain. Used by `doctor` (roster section) and `install`."""
+    lines = [
+        "native Windows has no local offensive tool roster — the full toolchain ships prebuilt in the",
+        "hardened Kali Docker image (redstrike-ai:latest), which autonomous runs auto-route into.",
+    ]
+    if docker_available():
+        lines.append("  build it once:  docker compose -f docker/docker-compose.yml build")
+    else:
+        lines.append("  Docker not detected — install Docker Desktop, then:  "
+                     "docker compose -f docker/docker-compose.yml build")
+    lines.append("  (to probe/install the roster natively instead, use a WSL2 Linux distro with bash.)")
+    return "\n".join(lines)
+
+
 def lib_present(mod: str) -> bool:
     """Is an importable Python module present, WITHOUT importing it (so a broken optional dep never
     aborts preflight)? Used to surface `jsonschema` / PyYAML — both have bundled stdlib fallbacks, so
@@ -209,7 +242,12 @@ def run_doctor(repo_root: Path, args: list[str] | None = None) -> tuple[int, str
     bash = find_bash()
     if not script.is_file():
         return 2, f"doctor.sh not found at {script}"
-    if not bash:
+    # On native Windows the found `bash` is usually the WSL relay shim; if it can't actually run a shell
+    # (no WSL distro), don't pipe doctor.sh through it — that only prints a raw `execvpe(/bin/bash)` error.
+    # The roster lives in the Kali Docker image on Windows, so point there instead.
+    if not bash or (is_windows() and not bash_usable(bash)):
+        if is_windows():
+            return 127, windows_roster_hint()
         return 127, "bash not found — run `scripts/doctor.sh` on a Linux/WSL2 host"
     # Point doctor.sh's optional-lib probe at the SAME interpreter the CLI runs under, so its
     # "python: PyYAML/jsonschema" line can't contradict preflight's own check (which uses this
@@ -287,7 +325,8 @@ def gather(repo_root: Path) -> list[Check]:
 
     if is_windows():
         checks.append(
-            Check("warn", "platform", "native Windows has NO OS sandbox — run engagements in WSL2/Linux")
+            Check("warn", "platform", "native Windows has NO OS sandbox — autonomous runs auto-route into "
+                                      "the Kali Docker image (redstrike-ai:latest); or use WSL2/Linux")
         )
     else:
         tag = "WSL2" if is_wsl() else "Linux/Unix"
