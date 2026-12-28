@@ -7,7 +7,7 @@ with the repo's `.claude/` skills + subagents. Interactive, human-gated by defau
 Stdlib-only. See cli/README.md and cli/PLAN.md.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # Minimum Claude Code CLI version the launcher relies on (flags: --add-dir,
 # --append-system-prompt-file, --settings, --setting-sources, --session-id).
