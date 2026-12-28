@@ -6,6 +6,8 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Added
 
 - **Zero-config Windows/macOS Docker path.** When an autonomous run auto-routes into the Kali image, it
