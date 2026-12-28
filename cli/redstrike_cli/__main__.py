@@ -276,7 +276,16 @@ def cmd_install(args, repo: Path) -> int:
     if not script.is_file():
         print(ui.err(f"scripts/install.sh not found at {script}"))
         return 2
-    if not bash:
+    # On native Windows the found `bash` is usually the WSL relay shim; if it can't actually run a shell
+    # (no WSL distro), don't shell into it — point the operator at the Kali Docker image instead of leaking
+    # a raw `execvpe(/bin/bash)` error.
+    if not bash or (preflight.is_windows() and not preflight.bash_usable(bash)):
+        if preflight.is_windows():
+            print(ui.warn("native Windows can't install the Linux tool roster locally."))
+            for line in preflight.windows_roster_hint().splitlines():
+                print(line)
+            print(ui.info("then autonomous runs auto-route into it: redstrike run <eng> --autonomous"))
+            return 0
         print(ui.err("bash not found — run scripts/install.sh on a Linux/WSL2 host"))
         return 127
     forward: list[str] = []

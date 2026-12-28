@@ -61,6 +61,12 @@ and extracts the matching section below for GitHub Release notes.
   commands still take precedence.
 - `redstrike doctor` tool roster rendered mojibake (`âœ—`/`âœ“`) on Windows — the shelled-out
   `doctor.sh` output is now decoded as UTF-8.
+- **`redstrike doctor` / `redstrike install` leaked a raw `execvpe(/bin/bash) failed` WSL error on
+  native Windows** when `bash` resolved to the WSL relay shim but no WSL Linux distro was installed.
+  Both now probe whether the found `bash` can actually run a shell (`preflight.bash_usable`); on native
+  Windows with no usable bash they skip the local roster path and point the operator at the hardened
+  Kali Docker image (build it, then autonomous runs auto-route into it) instead of surfacing the WSL
+  error. A working bash (git-bash / WSL distro / Linux) still runs the roster as before.
 - Unexpected handler errors and Ctrl-C now produce a clean one-line message + conventional exit code
   (130 on interrupt) instead of a raw Python traceback.
 
