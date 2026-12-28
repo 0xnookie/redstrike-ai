@@ -338,10 +338,12 @@ class TestNativeWindowsE2E(_E2EBase):
             return _real_run(argv, *a, **kw)
 
         with tempfile.TemporaryDirectory() as d, _no_env(), mock.patch(_SB, return_value=_ABSENT), \
+                mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "sk-secret-xyz"}, clear=False), \
                 mock.patch("redstrike_cli.preflight.is_windows", return_value=True), \
                 mock.patch("redstrike_cli.preflight.on_linux", return_value=False), \
                 mock.patch("redstrike_cli.preflight.in_container", return_value=False), \
                 mock.patch("redstrike_cli.preflight.docker_available", return_value=True), \
+                mock.patch("redstrike_cli.preflight.docker_image_present", return_value=True), \
                 mock.patch("redstrike_cli.engines.ClaudeCodeEngine.is_available", return_value=False), \
                 mock.patch("redstrike_cli.__main__.subprocess.run", side_effect=_fake_run):
             repo = pathlib.Path(d)
@@ -361,6 +363,12 @@ class TestNativeWindowsE2E(_E2EBase):
             # the inner command re-runs this engagement autonomously
             self.assertIn(eid, argv)
             self.assertIn("--autonomous", argv)
+            # auth passthrough: the token is forwarded by NAME only (value never in argv or output)
+            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", argv)
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN=sk-secret-xyz", argv)
+            self.assertNotIn("sk-secret-xyz", " ".join(argv))
+            self.assertNotIn("sk-secret-xyz", out)
+            self.assertIn("forwarding host", out)
 
     def test_windows_no_container_flag_forces_local_run(self):
         # --no-container opts out of the auto-route even with Docker present -> local unconfined run.
@@ -376,6 +384,70 @@ class TestNativeWindowsE2E(_E2EBase):
             self.assertNotIn("routing into the hardened Kali container", out)
             self.assertNotIn("REFUSED", out)
             dav.assert_not_called()                          # --no-container skips the docker probe
+
+    def test_windows_image_missing_headless_aborts_with_build_hint(self):
+        # Image not built + no TTY (headless) -> don't block on a prompt, don't docker-run; print the
+        # one-line build command and stop (rc 2). No container is launched.
+        ran = {"docker_run": False}
+        _real_run = subprocess.run
+
+        def _fake_run(argv, *a, **kw):
+            if isinstance(argv, (list, tuple)) and list(argv[:2]) == ["docker", "run"]:
+                ran["docker_run"] = True
+                return subprocess.CompletedProcess(list(argv), 0)
+            return _real_run(argv, *a, **kw)
+
+        with tempfile.TemporaryDirectory() as d, _no_env(), mock.patch(_SB, return_value=_ABSENT), \
+                mock.patch("redstrike_cli.preflight.is_windows", return_value=True), \
+                mock.patch("redstrike_cli.preflight.on_linux", return_value=False), \
+                mock.patch("redstrike_cli.preflight.in_container", return_value=False), \
+                mock.patch("redstrike_cli.preflight.docker_available", return_value=True), \
+                mock.patch("redstrike_cli.preflight.docker_image_present", return_value=False), \
+                mock.patch("redstrike_cli.engines.ClaudeCodeEngine.is_available", return_value=False), \
+                mock.patch("redstrike_cli.__main__.subprocess.run", side_effect=_fake_run):
+            repo = pathlib.Path(d)
+            eid = self._init(repo)
+            (repo / "scripts").mkdir(exist_ok=True)
+            src = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "engage_container.py"
+            shutil.copy(src, repo / "scripts" / "engage_container.py")
+            rc, out = self._run(["--repo", str(repo), "--no-color", "--no-banner",
+                                 "run", eid, "--autonomous"])
+            self.assertEqual(rc, 2, out)
+            self.assertIn("redstrike container build", out)
+            self.assertFalse(ran["docker_run"])              # never launched without an image
+
+
+class TestContainerBuildCommand(_E2EBase):
+    def test_container_build_invokes_docker_compose(self):
+        captured = {}
+
+        def _fake_exec(cmd, cwd=None):
+            captured["cmd"] = cmd
+            captured["cwd"] = cwd
+            return 0
+
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            (repo / "docker").mkdir()
+            (repo / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+            with mock.patch("redstrike_cli.preflight.exec_live", side_effect=_fake_exec), \
+                    mock.patch("redstrike_cli.__main__.shutil.which", return_value="/usr/bin/docker"):
+                rc, out = self._run(["--repo", str(repo), "--no-color", "--no-banner",
+                                     "container", "build"])
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(captured["cmd"][:3], ["docker", "compose", "-f"])
+            self.assertEqual(captured["cmd"][-1], "build")
+
+    def test_container_build_no_docker_returns_127(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            (repo / "docker").mkdir()
+            (repo / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+            with mock.patch("redstrike_cli.__main__.shutil.which", return_value=None):
+                rc, out = self._run(["--repo", str(repo), "--no-color", "--no-banner",
+                                     "container", "--build"])
+            self.assertEqual(rc, 127, out)
+            self.assertIn("Docker Desktop", out)
 
 
 # --- platform probes feeding the 3-tier policy ----------------------------------------------

@@ -94,11 +94,16 @@ def build_run_argv(
     pids_limit: int = 512,
     extra_command: list[str] | None = None,
     extra_env: dict | None = None,
+    passthrough_env: list[str] | None = None,
 ) -> list[str]:
     """Build the hardened `docker run` argv for ONE disposable per-engagement container. Pure.
 
     ``extra_env`` adds ``-e KEY=VALUE`` flags (e.g. ``REDSTRIKE_IN_CONTAINER=1`` so the inner launcher
-    never tries to nest a second container)."""
+    never tries to nest a second container).
+
+    ``passthrough_env`` adds ``-e NAME`` flags (NAME only, no value) so Docker inherits each variable's
+    VALUE from the launcher's own environment at run time — the secret (e.g. CLAUDE_CODE_OAUTH_TOKEN /
+    ANTHROPIC_API_KEY) never appears in the argv, the process list, or a printed plan."""
     eng = Path(engagement_dir).resolve()
     eng_id = eng.name
     cname = name or f"redstrike-{_safe_name(eng_id)}-{uuid.uuid4().hex[:8]}"
@@ -110,6 +115,8 @@ def build_run_argv(
                            pids_limit=pids_limit, network=network)
     for k, v in (extra_env or {}).items():
         argv += ["-e", f"{k}={v}"]
+    for k in (passthrough_env or []):
+        argv += ["-e", str(k)]          # NAME only -> value inherited from the launcher's env, never inlined
     if env_file:
         argv += ["--env-file", str(Path(env_file).resolve())]
     argv += [

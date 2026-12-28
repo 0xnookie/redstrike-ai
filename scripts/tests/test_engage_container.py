@@ -70,6 +70,22 @@ class TestEngageContainerArgv(unittest.TestCase):
             self.assertEqual(argv[-9:], ["redstrike", "--no-banner", "--no-color", "run",
                                          "acme-2026-12", "--autonomous", "--resume", "--max-turns", "20"])
 
+    def test_passthrough_env_is_name_only_no_value(self):
+        # passthrough_env forwards host vars by NAME (`-e NAME`), so Docker inherits the VALUE at runtime
+        # and the secret never lands in the argv / printed plan.
+        with tempfile.TemporaryDirectory() as d:
+            eng = self._eng(d)
+            argv = ec.build_run_argv(eng, env_file=None,
+                                     passthrough_env=["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"])
+            s = " ".join(argv)
+            self.assertIn("-e CLAUDE_CODE_OAUTH_TOKEN", s)
+            self.assertIn("-e ANTHROPIC_API_KEY", s)
+            # name-only: no `=` form, so no value can be inlined here
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN=", s)
+            # the flag + bare name are adjacent entries
+            i = argv.index("CLAUDE_CODE_OAUTH_TOKEN")
+            self.assertEqual(argv[i - 1], "-e")
+
     def test_cli_dry_run_json_and_extra_args(self):
         with tempfile.TemporaryDirectory() as d:
             eng = self._eng(d)
