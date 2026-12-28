@@ -338,6 +338,40 @@ class TestHardRiskFloor(unittest.TestCase):
         self.assertEqual(self._d("rm -rf /var/www/html", defer=False), "pass")
 
 
+class TestPassiveReconPass(unittest.TestCase):
+    """In a defer (autonomous) run, passive DNS recon (dig/host/nslookup) against an in-scope host must
+    PASS — deferring it stalls the hunt before it can start. The strict segment discipline still bites a
+    compound that mixes in a non-passive head, and out-of-scope / mutating still take precedence."""
+
+    def _d(self, cmd, **kw):
+        kw.setdefault("defer", True)
+        return sg.evaluate("Bash", {"command": cmd}, SCOPE, PROT, CWD, **kw)["decision"]
+
+    def test_passive_dns_recon_passes_in_defer_mode(self):
+        self.assertEqual(self._d("dig +short app.acme.com A"), "pass")
+        self.assertEqual(self._d("host api.acme.com"), "pass")
+        self.assertEqual(self._d("nslookup app.acme.com"), "pass")
+
+    def test_dig_in_a_readonly_pipeline_passes(self):
+        # the exact shape from the field report: echo markers + dig piped to head, with 2>&1
+        self.assertEqual(
+            self._d('echo "=== dig ===" && dig +short app.acme.com A 2>&1 | head && echo done'), "pass")
+
+    def test_compound_with_a_non_passive_head_still_defers(self):
+        # dig is passive, but curl to an in-scope host is active → the whole compound defers
+        self.assertEqual(self._d("dig +short app.acme.com A && curl https://app.acme.com/x"), "defer")
+
+    def test_command_substitution_still_defers(self):
+        self.assertEqual(self._d("dig +short $(cat targets.txt) A"), "defer")
+
+    def test_out_of_scope_dns_still_denies(self):
+        self.assertEqual(self._d("dig +short admin.acme.com A"), "deny")
+
+    def test_passive_recon_untouched_in_interactive_mode(self):
+        # non-defer (interactive) never reaches the defer branch — the native prompt loop owns it
+        self.assertEqual(self._d("dig +short app.acme.com A", defer=False), "pass")
+
+
 class TestEmitDeferMessage(unittest.TestCase):
     """The defer message must tell the agent to CONTINUE, not stop the whole run."""
 

@@ -459,6 +459,11 @@ _READONLY_HEADS = frozenset({
     "cut", "sort", "uniq", "nl", "tac", "rev", "comm", "column",
     "grep", "egrep", "fgrep", "rg", "jq", "yq",
 })
+# Passive DNS recon: read-only lookups against a RESOLVER (not the target host), no mutation, no
+# target reach. In a defer (autonomous) run these must PASS rather than defer — deferring passive
+# recon stalls the hunt before it can start (every resumed leg re-defers the same `dig`, burning
+# budget) for zero safety gain. Only passive DNS resolvers; nothing that touches the target.
+_PASSIVE_RECON_HEADS = frozenset({"dig", "host", "nslookup"})
 # find predicates that RUN a command or WRITE a file — a find carrying any of these is not read-only.
 _FIND_ACTIVE = ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls")
 # The only redirects a read-only command may carry: stderr/stdout discarded or merged (never a file).
@@ -467,10 +472,11 @@ _SAFE_REDIRECTS = ("2> /dev/null", "2>/dev/null", "&> /dev/null", "&>/dev/null",
 _SEGMENT_SPLIT = _LazyRe(r"\|\||&&|[|;&]")
 
 
-def readonly_local_command(cmd: str) -> bool:
-    """True when `cmd` is a safe, read-only, local-filesystem command (ls/cat/find/grep/…) with no
-    network reach, no writes and no command execution — the shell form of the always-allowed read
-    tools. Conservative: anything it is unsure about returns False (the command then defers as before)."""
+def _segments_all_in(cmd: str, heads: frozenset) -> bool:
+    """The shared segment discipline: True only when EVERY pipeline/sequence segment of `cmd` starts
+    with a head in `heads`, with no command/process substitution, no file write/redirect (bar
+    >/dev/null and 2>&1), no exec-capable find predicate, and no following `tail -f`. Conservative:
+    anything it is unsure about returns False (the command then defers as before)."""
     s = (cmd or "").strip()
     if not s:
         return False
@@ -494,11 +500,28 @@ def readonly_local_command(cmd: str) -> bool:
         if "=" in tok:                                    # VAR=val prefix hides the real command
             return False
         head = tok.rsplit("/", 1)[-1]                     # basename: /bin/ls -> ls
-        if head not in _READONLY_HEADS:
+        if head not in heads:
             return False
         if head == "tail" and ("-f" in seg.split() or "--follow" in seg):   # follow never returns
             return False
     return saw
+
+
+def readonly_local_command(cmd: str) -> bool:
+    """True when `cmd` is a safe, read-only, local-filesystem command (ls/cat/find/grep/…) with no
+    network reach, no writes and no command execution — the shell form of the always-allowed read
+    tools. Conservative: anything it is unsure about returns False (the command then defers as before)."""
+    return _segments_all_in(cmd, _READONLY_HEADS)
+
+
+def defer_safe_command(cmd: str) -> bool:
+    """True when `cmd` is benign to auto-PASS in a defer (autonomous) run: a read-only LOCAL command
+    (readonly_local_command) OR passive DNS recon (dig/host/nslookup). Same strict segment discipline,
+    so a compound like `dig … && curl evil` (a non-passive head) still defers. Passive DNS is
+    read-only, reaches only a resolver (not the target) and mutates nothing — deferring it only
+    stalls autonomous recon for no safety gain. Out-of-scope hosts / mutating HTTP are ruled out
+    before this check runs."""
+    return _segments_all_in(cmd, _READONLY_HEADS | _PASSIVE_RECON_HEADS)
 
 
 # --- host / scope matching --------------------------------------------------
@@ -841,7 +864,7 @@ def evaluate(
             # must PASS rather than defer. Without this the orchestrator stalls reading its own
             # engagement ledgers: every resumed leg re-defers the same `ls`, burning budget for no
             # progress. Out-of-scope hosts / mutating HTTP were already ruled out above.
-            if tool_name == "Bash" and readonly_local_command(cmd):
+            if tool_name == "Bash" and defer_safe_command(cmd):
                 # a read-only command touching LOCAL credential material (SSH private key,
                 # runtime/creds.json, docker/.env, provenance key) is NOT a benign ledger read --
                 # defer it under the lure guard unless a narrow operator allow names it.

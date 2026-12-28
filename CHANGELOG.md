@@ -32,6 +32,18 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Fixed
 
+- **Autonomous money-burn loop on repeated approvals.** An autonomous run could resume indefinitely —
+  deferring a slightly-different command each leg and spending its whole `--max-budget-usd` for zero
+  coverage — because a newly-queued operator approval was counted as "progress" (`made_progress`),
+  defeating the no-progress and blocked-on-approval breakers. A deferral is now treated as *pending
+  work*, not advancement: a leg whose only output is a deferral correctly parks the run as
+  `blocked-on-approval` (and the `--auto-resume` supervisor holds for `redstrike approve`) instead of
+  looping.
+- **Passive DNS recon deferred for approval in autonomous mode.** `dig` / `host` / `nslookup` against
+  an in-scope host now PASS the scope gate in defer mode (they are read-only, reach only a resolver,
+  and mutate nothing) instead of stalling the hunt before recon could start. The strict segment
+  discipline still defers any compound that mixes in a non-passive head, and out-of-scope / mutating
+  commands still take precedence.
 - `redstrike doctor` tool roster rendered mojibake (`âœ—`/`âœ“`) on Windows — the shelled-out
   `doctor.sh` output is now decoded as UTF-8.
 - Unexpected handler errors and Ctrl-C now produce a clean one-line message + conventional exit code
