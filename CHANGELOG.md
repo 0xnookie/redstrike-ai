@@ -6,6 +6,8 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
 - **Engagement resume briefing (`scripts/engagement_digest.py`) + recon observations in the probe
