@@ -6,6 +6,22 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **`esi-injection` — Edge-Side Includes (ESI) injection hunt (new vuln class).** Closes a real web-class
+  gap: an attacker input reflected into a response that an ESI-capable surrogate/edge cache
+  (Varnish/Akamai/Fastly/Squid/Oracle) parses, so attacker `<esi:…>` markup executes at the edge. Full
+  quint (`SKILL.md` + `checklist.md` + `review.md` + `verify.md` + `refs/esi_techniques.md`) with its own
+  independent **`esi-injection-verify`** reviewer agent and Claude Code binding. Routed deterministically on
+  the `infra:cache-cdn` signal (produced by `host-discovery`), phase `web`. The class **OWNS the "surrogate
+  parsed attacker ESI" proof** — a benign primitive only an ESI processor performs (a resolved `esi:vars`
+  value / an `esi` tag stripped vs an inert control tag / an attributable `esi:include` OOB callback) plus a
+  causal `esi`-token-break differential, never mere literal reflection — and **routes the detonation** to its
+  owning class: `ssrf-*` (`esi:include`), `xss-*` (`esi:vars`→cookie/HTML), `cache-poisoning` (cross-user
+  fragment), `xxe-*` (`dca="xslt"`). De-duped vs `xss-*` (literal reflection), `cache-poisoning` (no ESI tag)
+  and `crlf-injection` (header split). Added to `routing-map.json` + `vuln-catalog.md`; README counts updated
+  (138 skills / 105 executors / 105 reviewers).
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

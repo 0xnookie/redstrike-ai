@@ -497,6 +497,24 @@
       "skip_reason": "no cache/CDN layer surfaced"
     },
     {
+      "id": "esi-injection",
+      "session_dependence": "independent",
+      "name": "ESI (Edge-Side Includes) injection",
+      "owasp": "A03",
+      "phase": "web",
+      "pattern": "single",
+      "feeder": null,
+      "agents": [
+        "esi-injection"
+      ],
+      "baseline": false,
+      "triggers": [
+        "infra:cache-cdn"
+      ],
+      "skip_reason": "no surrogate/edge-cache (ESI-capable) layer surfaced",
+      "notes": "CWE-97 (SSI analog, edge-side): attacker input reflected into a response an ESI-capable surrogate (Varnish/Akamai/Fastly/Squid) parses -> attacker <esi:…> executed at the edge; confirmed benignly (a resolved esi:vars value / an esi tag stripped vs an inert control tag / an attributable esi:include OOB) + a causal esi-token-break differential, NOT literal reflection; OWNS the parse proof and ROUTES the detonation -> ssrf-* (esi:include), xss-* (esi:vars cookie/HTML), cache-poisoning (cross-user fragment), xxe-* (dca=xslt); de-dup vs xss-* (literal reflection), cache-poisoning (no ESI tag), crlf-injection (header split)"
+    },
+    {
       "id": "request-smuggling",
       "session_dependence": "independent",
       "name": "HTTP request smuggling",

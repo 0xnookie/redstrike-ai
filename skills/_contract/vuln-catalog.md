@@ -94,6 +94,7 @@ Legend: Pattern = family (feeder+variants) or single. Status: ✅ built · ◻ p
 | **Host header injection** | — | single | — | `host-header` ✅ | ✅ |
 | **HTTP request smuggling** | — | single | — | `request-smuggling` ✅ | ✅ |
 | **Web cache poisoning/deception** | — | single | — | `cache-poisoning` ✅ | ✅ |
+| **ESI injection** | A03 Injection | single | — | `esi-injection` ✅ (CWE-97 edge-side: attacker `<esi:…>` PARSED by a surrogate/edge cache — Varnish/Akamai/Fastly/Squid — proven benignly by a resolved `esi:vars` / a stripped `esi` tag vs an inert control / an `esi:include` OOB + a causal `esi`-token-break differential, NOT literal reflection; OWNS the parse proof, ROUTES the detonation → `ssrf-*` (include) · `xss-*` (vars→cookie/HTML) · `cache-poisoning` (cross-user fragment) · `xxe-*` (`dca="xslt"`); de-dup vs `xss-*` literal reflection, `cache-poisoning` no-ESI-tag, `crlf-injection` header-split) | ✅ |
 | **Subdomain takeover** | — | single | — | `subdomain-takeover` ✅ | ✅ |
 | **Security misconfig / headers** | A05 | single (recon-ish) | — | `security-headers` ✅ | ✅ |
 | **Secrets / sensitive data** | A02 | single | — | `secrets` ✅ (consumes `js-analysis/out/<site>/findings/secrets.jsonl`) | ✅ |
