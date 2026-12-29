@@ -84,6 +84,18 @@ class FakeBackend:
         self.calls.append(("reload",))
 
 
+class FakeVideoBackend(FakeBackend):
+    """A fake that, like real Playwright, flushes a .webm screencast into cfg['record_video_dir'] on close."""
+
+    def __exit__(self, *exc):
+        vd = self.cfg.get("record_video_dir")
+        if vd:
+            p = pathlib.Path(vd)
+            p.mkdir(parents=True, exist_ok=True)
+            (p / "rec-abc.webm").write_bytes(b"WEBMDATA")
+        return False
+
+
 class TestBrowserDriver(unittest.TestCase):
     def setUp(self):
         FakeBackend.instances = []
@@ -178,10 +190,15 @@ class TestBrowserDriver(unittest.TestCase):
             self.assertTrue(any(a.endswith("after.png") for a in arts), arts)
             self.assertTrue((eng / "auth" / "storage_state.json").is_file())
             ev = res["evidence"]
-            self.assertEqual(len(ev), 1)
-            self.assertEqual(ev[0]["type"], "dom_capture")
-            self.assertTrue(ev[0].get("receipt_id"))
-            self.assertTrue((eng / ev[0]["ref"]).is_file())
+            types = [e["type"] for e in ev]
+            self.assertIn("dom_capture", types)
+            self.assertIn("screenshot", types)  # screenshots are now deposited as sealed evidence
+            dom_ev = next(e for e in ev if e["type"] == "dom_capture")
+            self.assertTrue(dom_ev.get("receipt_id"))  # dynamic artifact carries an execution receipt
+            self.assertTrue((eng / dom_ev["ref"]).is_file())
+            shot_ev = next(e for e in ev if e["type"] == "screenshot")
+            self.assertNotIn("receipt_id", shot_ev)  # a screenshot is non-dynamic: no wire receipt
+            self.assertTrue((eng / shot_ev["ref"]).is_file())
             audit = (eng / "runtime" / "audit.jsonl").read_text(encoding="utf-8")
             self.assertIn("browser-drive", audit)
 
@@ -222,6 +239,67 @@ class TestBrowserDriver(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["status"], "backend-unavailable")
             self.assertIn("chrome-devtools-mcp", res["detail"])
+
+    def test_record_video_transcoded_to_mp4_and_deposited(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = _eng(d)
+            plan = {"start_url": "https://app.acme.test/xss?q=%3Cscript%3Ealert(1)%3C/script%3E",
+                    "record_video": True,
+                    "actions": [{"op": "screenshot", "name": "alert.png"}]}
+
+            def fake_transcode(webm):  # stand-in for ffmpeg — no real binary invoked
+                mp4 = pathlib.Path(webm).with_suffix(".mp4")
+                mp4.write_bytes(b"MP4DATA")
+                return mp4
+
+            res = bd.execute_plan(eng, plan, finding_id="RS-2026-009",
+                                  backend_factory=FakeVideoBackend, env={}, transcode_fn=fake_transcode)
+            self.assertTrue(res["ok"], res)
+            types = [e["type"] for e in res["evidence"]]
+            self.assertIn("screenshot", types)
+            self.assertIn("video", types)
+            vid = next(e for e in res["evidence"] if e["type"] == "video")
+            self.assertTrue(vid["ref"].endswith(".mp4"), vid)
+            self.assertTrue((eng / vid["ref"]).is_file())
+            m = json.loads(pathlib.Path(res["manifest"]).read_text(encoding="utf-8"))
+            self.assertTrue(m["record_video"])
+            self.assertEqual(m["video"]["format"], "mp4")
+            self.assertTrue(m["video"]["transcoded"])
+
+    def test_record_video_falls_back_to_webm_without_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as d:
+            eng = _eng(d)
+            plan = {"start_url": "https://app.acme.test/x", "record_video": True, "actions": []}
+            res = bd.execute_plan(eng, plan, finding_id="RS-2026-010",
+                                  backend_factory=FakeVideoBackend, env={},
+                                  transcode_fn=lambda webm: None)  # ffmpeg unavailable -> keep .webm
+            self.assertTrue(res["ok"], res)
+            vid = next(e for e in res["evidence"] if e["type"] == "video")
+            self.assertTrue(vid["ref"].endswith(".webm"), vid)
+            self.assertTrue((eng / vid["ref"]).is_file())
+            m = json.loads(pathlib.Path(res["manifest"]).read_text(encoding="utf-8"))
+            self.assertEqual(m["video"]["format"], "webm")
+            self.assertFalse(m["video"]["transcoded"])
+
+    def test_transcode_helper_feature_detects_and_degrades(self):
+        with tempfile.TemporaryDirectory() as d:
+            webm = pathlib.Path(d) / "rec.webm"
+            webm.write_bytes(b"WEBMDATA")
+            # ffmpeg absent -> None (degrade, caller keeps the .webm); never raises, never installs
+            self.assertIsNone(bd.transcode_webm_to_mp4(webm, which=lambda n: None))
+            self.assertFalse(bd.ffmpeg_available(which=lambda n: None))
+            self.assertTrue(bd.ffmpeg_available(which=lambda n: "/usr/bin/ffmpeg"))
+
+            def ok_runner(cmd, timeout=180):  # fake ffmpeg: write the out file, succeed
+                pathlib.Path(cmd[-1]).write_bytes(b"MP4")
+                return 0
+
+            mp4 = bd.transcode_webm_to_mp4(webm, which=lambda n: "/usr/bin/ffmpeg", runner=ok_runner)
+            self.assertIsNotNone(mp4)
+            self.assertTrue(str(mp4).endswith(".mp4"))
+            # ffmpeg present but the transcode fails -> None (degrade)
+            self.assertIsNone(bd.transcode_webm_to_mp4(
+                webm, which=lambda n: "/usr/bin/ffmpeg", runner=lambda cmd, timeout=180: 1))
 
     def test_driver_status_surfaces(self):
         st = bb.driver_status(scope={"enablements": {}}, env={})

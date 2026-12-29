@@ -8,6 +8,18 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **PoC `video` + `terminal_cast` evidence (deliverable proof — foundation).** Adds two first-class
+  evidence artifact types so a confirmed finding can ship a human-readable PoC: `video` (a browser
+  screencast of the exploit — e.g. an XSS `alert()` firing — finalized to `.mp4`, else `.webm`) and
+  `terminal_cast` (a recorded shell session for a non-visual PoC). Wired through `evidence_capture.py`
+  (sealed + custody-stamped like any artifact; non-dynamic, so no execution receipt), the
+  `finding.schema.json` evidence enum, the `evidence_ref_gate` artifact allowlist, and `evidence_score.py`
+  (a PoC video earns the browser-verification component + counts as independent corroboration; a terminal
+  cast counts as independent). The `browser_driver` Playwright backend now records a screencast
+  (`record_video` plan flag), transcodes `.webm`→`.mp4` via a feature-detected ffmpeg (degrades to `.webm`
+  when ffmpeg is absent — never installs), and deposits BOTH the screenshot and the video as sealed
+  evidence on the finding. (The capture-on-confirmation orchestration + delivery packaging follow.)
+
 - **`redstrike digest` command + full resume-first wiring.** Promotes the engagement resume briefing
   (`scripts/engagement_digest.py`) to a first-class CLI command — `redstrike digest <eng> [--host H]
   [--json]` — so the per-host "already probed / observed / found" summary is one command on resume instead

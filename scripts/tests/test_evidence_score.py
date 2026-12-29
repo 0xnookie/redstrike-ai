@@ -166,6 +166,21 @@ class FindingExtraction(unittest.TestCase):
         self.assertTrue(i.has_browser_verification)
         self.assertTrue(i.has_independent_artifact)
 
+    def test_poc_video_earns_browser_verification_and_is_independent(self):
+        # a PoC video is a recording of the driven browser carrying the exploit -> browser verification +
+        # independent artifact, but (unlike dom_capture) it does NOT substitute for the request_response.
+        i = es.inputs_from_finding({"evidence": [{"type": "video", "ref": "evidence/RS-1/poc.mp4"}]})
+        self.assertTrue(i.has_browser_verification)
+        self.assertTrue(i.has_independent_artifact)
+        self.assertFalse(i.dom_capture)          # video does not drive the request_response substitution
+        self.assertFalse(i.has_request_response)
+
+    def test_terminal_cast_is_independent_not_browser(self):
+        # a recorded shell session (non-visual PoC) corroborates, but is not a browser confirmation.
+        i = es.inputs_from_finding({"evidence": [{"type": "terminal_cast", "ref": "evidence/RS-2/poc.cast"}]})
+        self.assertTrue(i.has_independent_artifact)
+        self.assertFalse(i.has_browser_verification)
+
     def test_semantic_components_default_off(self):
         # an evidence TYPE alone cannot prove readback / impact — those stay reviewer-asserted.
         i = es.inputs_from_finding({"evidence": [{"type": "request_response", "ref": "a"}]})

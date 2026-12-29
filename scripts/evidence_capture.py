@@ -20,7 +20,11 @@ stamped `operator_captured=True` (an explicit no-execution-to-log exemption); wh
 evidence is never a wire artifact and is exempt by construction.
 
 Supported evidence types (mirrors finding.schema's evidence enum, plus code_citation which the schema
-agent is adding): request_response / oob_callback / poc_script / screenshot / dom_capture / code_citation.
+agent is adding): request_response / oob_callback / poc_script / screenshot / dom_capture / code_citation
+/ video / terminal_cast. `video` is a rendered PoC recording (a browser screencast of the exploit, e.g. an
+XSS `alert()` firing — finalized to `.mp4`, else `.webm`); `terminal_cast` is a recorded shell session
+(asciinema `.cast`) for a non-visual PoC. Both are RENDERED artifacts, not single wire sends, so — like
+screenshot / poc_script — they carry no execution receipt (they are deposited post-hoc from a file).
 
 For `code_citation` the helper captures the VERBATIM source bytes at file:line and records the repo
 commit sha (passed in, or auto-detected read-only from the file's git repo), emitting exactly the pinned
@@ -48,7 +52,7 @@ import sys
 from pathlib import Path
 
 AUDIT_REL = "runtime/audit.jsonl"
-EVIDENCE_TYPES = ("request_response", "oob_callback", "poc_script", "screenshot", "dom_capture", "code_citation")
+EVIDENCE_TYPES = ("request_response", "oob_callback", "poc_script", "screenshot", "dom_capture", "code_citation", "video", "terminal_cast")
 # DYNAMIC evidence artifacts: those that correspond to a REAL wire execution and so must be backed by an
 # execution receipt (T1.1). A fork can Write any of these to look plausible; the receipt binds it to a sent
 # request. code_citation (white-box source bytes) + poc_script/screenshot (no single wire send) are NOT here.
@@ -66,6 +70,8 @@ _DEFAULT_EXT = {
     "screenshot": ".png",
     "dom_capture": ".html",
     "code_citation": ".txt",
+    "video": ".mp4",
+    "terminal_cast": ".cast",
 }
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
