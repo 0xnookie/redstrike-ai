@@ -8,6 +8,18 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Engagement resume briefing (`scripts/engagement_digest.py`) + recon observations in the probe
+  journal.** Fixes re-discovering the same negatives (security.txt, `.well-known`, CORS, already-walked
+  endpoints) every time a session starts fresh or the context compacts. Two parts: (1) `probe_journal.py`
+  gains a second record kind — recon **observations** (`--observe --host h --path /.well-known/security.txt
+  --status 200 --observation standard_file`) with a before-probe lookup (`--check-observed`), host-scoped
+  and carrying no verdict so the negative-probe firewall is untouched; (2) a new read-only aggregator,
+  `engagement_digest.py`, assembles a compact per-host "already probed / observed / found" briefing from the
+  records that already exist (probe journal, `rs_http` `http_log.jsonl`, the proxy Site Map,
+  findings, the coverage ledger) — it owns no new log, so it can't drift from or duplicate them. The
+  `hunter-base` and `bug-bounty` contracts now tell the agent to read the digest first on resume, record
+  observations as it goes, and drive manual/degraded probes through `rs_http` (not raw `curl`) so they feed
+  the digest. Advisory only — deprioritizes re-work, never gates or marks coverage.
 - **Governed kill-chain / attack-path recorder (`redstrike kill-chain`).** During an authorized
   engagement, record post-exploitation progression as an append-only, **secret-redacted**
   `runtime/kill_chain.jsonl` and **project it onto the objective DAG** as a chain of nodes — so a

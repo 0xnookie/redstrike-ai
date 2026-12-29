@@ -205,6 +205,84 @@ class TestFirewall(unittest.TestCase):
         self.assertFalse((eng / "reconvergence" / "inbox.jsonl").exists())
 
 
+class TestObservations(unittest.TestCase):
+    def test_observe_writes_normalized_row(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        rc, msgs = pj.append_observation(eng, "App.Test", "/.well-known/security.txt?x=1", "standard_file",
+                                         status=200, note="Contact: security@app.test", source="content-discovery")
+        self.assertEqual(rc, 0, msgs)
+        rows = _lines(eng)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(r["kind"], "observation")
+        self.assertEqual(r["host"], "app.test")                   # lower-cased
+        self.assertEqual(r["path"], "/.well-known/security.txt")  # query stripped
+        self.assertEqual((r["method"], r["status"]), ("GET", 200))
+        self.assertTrue(r["scope_fp"] and r["ts"].endswith("Z"))
+
+    def test_observe_idempotent_on_host_method_path(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        self.assertEqual(pj.append_observation(eng, "app.test", "/robots.txt", "404", status=404)[0], 0)
+        rc, msgs = pj.append_observation(eng, "app.test", "/robots.txt", "different-label", status=200)
+        self.assertEqual(rc, 0, msgs)
+        self.assertEqual(len(_lines(eng)), 1, "same (host, method, path) → one line")
+        self.assertIn("no-op", " ".join(msgs))
+
+    def test_observe_refuses_dirty(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        self.assertEqual(pj.append_observation(eng, "", "/x", "present")[0], 2)         # empty host
+        self.assertEqual(pj.append_observation(eng, "app.test", "", "present")[0], 2)   # empty path
+        self.assertEqual(pj.append_observation(eng, "app.test", "/x", "ab")[0], 2)      # short label
+        self.assertEqual(pj.append_observation(eng, "app.test", "/x", "present", status="notint")[0], 2)
+        self.assertEqual(_lines(eng), [])
+
+    def test_was_observed_lookup(self):
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        pj.append_observation(eng, "app.test", "/.well-known/security.txt", "standard_file", status=200)
+        hit = pj.was_observed(eng, "APP.TEST", "/.well-known/security.txt")   # host case-insensitive, GET default
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["observation"], "standard_file")
+        self.assertIsNone(pj.was_observed(eng, "app.test", "/never-looked"))
+        self.assertIsNone(pj.was_observed(eng, "app.test", "/.well-known/security.txt", method="POST"))
+
+    def test_observations_invisible_to_probe_path(self):
+        # an observation must not count as a probe negative, must not leak into consume() routes
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        pj.append(eng, "sqli", "/api/search", "negative", "sqlmap clean on q as user A")
+        pj.append_observation(eng, "app.test", "/.well-known/security.txt", "standard_file", status=200)
+        self.assertEqual(len(list(pj._iter_valid(eng))), 1, "observation is not a probe record")
+        staged = pj.consume(eng)
+        routes = {rt["route"] for g in staged for rt in g["routes"]}
+        self.assertIn("/api/search", routes)
+        self.assertNotIn("/.well-known/security.txt", routes)
+
+    def test_cli_observe_and_check(self):
+        import subprocess
+        tmp, eng = _eng()
+        self.addCleanup(tmp.cleanup)
+        ob = subprocess.run([sys.executable, str(SCRIPTS / "probe_journal.py"),
+                             "--observe", "--engagement", str(eng), "--host", "app.test",
+                             "--path", "/.well-known/security.txt", "--status", "200",
+                             "--observation", "standard_file", "--note", "Contact: x"],
+                            capture_output=True, text=True)
+        self.assertEqual(ob.returncode, 0, ob.stdout + ob.stderr)
+        hit = subprocess.run([sys.executable, str(SCRIPTS / "probe_journal.py"),
+                              "--check-observed", "--engagement", str(eng), "--host", "app.test",
+                              "--path", "/.well-known/security.txt"], capture_output=True, text=True)
+        self.assertEqual(hit.returncode, 0, hit.stdout + hit.stderr)
+        self.assertIn("already observed", hit.stdout)
+        miss = subprocess.run([sys.executable, str(SCRIPTS / "probe_journal.py"),
+                               "--check-observed", "--engagement", str(eng), "--host", "app.test",
+                               "--path", "/never"], capture_output=True, text=True)
+        self.assertEqual(miss.returncode, 1, miss.stdout + miss.stderr)
+        self.assertIn("not observed", miss.stdout)
+
+
 class TestCli(unittest.TestCase):
     def test_selftest_exits_zero(self):
         import subprocess
