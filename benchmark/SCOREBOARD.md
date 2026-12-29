@@ -136,7 +136,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ## Reviewer-gate discipline — coverage
 
-**104/104** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 100.0% [96.4–100.0%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
+**104/105** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 99.0% [94.8–99.8%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
 
 <details><summary>Per-class fixtures + discipline rule (verbatim from each reviewer's gauntlet)</summary>
 
