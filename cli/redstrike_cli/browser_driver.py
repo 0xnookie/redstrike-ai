@@ -44,6 +44,8 @@ import datetime as _dt
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -104,13 +106,57 @@ def _default_takeover(reason: str) -> bool:
     return ans not in ("abort", "no", "n", "cancel")
 
 
+def _run_ffmpeg(cmd, *, timeout: int = 180) -> int:
+    """Run ffmpeg detached from stdin with output discarded, bounded by ``timeout``. Returns the exit code."""
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=timeout)
+    return int(proc.returncode)
+
+
+def ffmpeg_available(which=shutil.which) -> bool:
+    """True iff an ``ffmpeg`` binary resolves on PATH. Feature-detect only — never raises, never installs."""
+    try:
+        return bool(which("ffmpeg"))
+    except Exception:
+        return False
+
+
+def transcode_webm_to_mp4(webm_path, *, which=shutil.which, runner=None, timeout: int = 180):
+    """Transcode a ``.webm`` screencast to a delivery-friendly ``.mp4`` (H.264 + yuv420p + faststart, for
+    broad player support incl. QuickLook / PowerPoint). Returns the ``.mp4`` ``Path`` on success, else
+    ``None`` — DEGRADES (never raises) when ffmpeg is absent or the transcode fails, so the caller keeps the
+    original ``.webm``. ``which``/``runner`` are injectable so the policy is unit-testable with no real
+    ffmpeg invoked (the ask-before-modifying-local-env constraint)."""
+    src = Path(webm_path)
+    if not src.is_file():
+        return None
+    try:
+        exe = which("ffmpeg")
+    except Exception:
+        exe = None
+    if not exe:
+        return None
+    out = src.with_suffix(".mp4")
+    cmd = [str(exe), "-y", "-i", str(src), "-c:v", "libx264", "-pix_fmt", "yuv420p",
+           "-movflags", "+faststart", "-an", str(out)]
+    run = runner or _run_ffmpeg
+    try:
+        rc = run(cmd, timeout=timeout)
+    except Exception:
+        return None
+    if rc == 0 and out.is_file() and out.stat().st_size > 0:
+        return out
+    return None
+
+
 class PlaywrightBackend:
     """Real headless Chromium backend via the optional ``playwright`` package."""
 
     def __init__(self, *, headless: bool = True, proxy: str | None = None,
                  user_agent: str | None = None, extra_headers: dict | None = None,
                  storage_state: str | None = None, timeout_ms: int = 30000,
-                 scope: dict | None = None):
+                 scope: dict | None = None, record_video_dir: str | None = None,
+                 record_video_size: dict | None = None):
         self.scope = scope
         self.blocked_urls: list[str] = []
         self.headless = bool(headless)
@@ -119,6 +165,8 @@ class PlaywrightBackend:
         self.extra_headers = dict(extra_headers or {}) or None
         self.storage_state = storage_state or None
         self.timeout_ms = int(timeout_ms)
+        self.record_video_dir = record_video_dir or None
+        self.record_video_size = record_video_size or None
         self._pw = None
         self._browser = None
         self._context = None
@@ -138,6 +186,12 @@ class PlaywrightBackend:
             ctx_kwargs["extra_http_headers"] = self.extra_headers
         if self.storage_state and Path(self.storage_state).is_file():
             ctx_kwargs["storage_state"] = self.storage_state
+        if self.record_video_dir:
+            # Playwright records one .webm per page into this dir, finalized on context.close().
+            Path(self.record_video_dir).mkdir(parents=True, exist_ok=True)
+            ctx_kwargs["record_video_dir"] = str(self.record_video_dir)
+            if self.record_video_size:
+                ctx_kwargs["record_video_size"] = self.record_video_size
         self._context = self._browser.new_context(**ctx_kwargs)
         self._context.set_default_timeout(self.timeout_ms)
         self._page = self._context.new_page()
@@ -243,6 +297,44 @@ def _write_manifest(art_dir: Path, manifest: dict) -> Path:
     return p
 
 
+def _finalize_video(eng: Path, video_dir: Path, *, finding_id: str | None, want_mp4: bool,
+                    transcode_fn, ec_loader=_load_evidence_capture) -> dict | None:
+    """After the browser context has CLOSED (so Playwright has flushed the screencast), locate the newest
+    ``.webm`` in ``video_dir``, optionally transcode it to ``.mp4`` (per the delivery-format decision), and
+    deposit it as a ``video`` evidence artifact in the vault. Returns a small info dict (artifact ref,
+    format, evidence object, whether a transcode happened) or ``None`` when no recording was produced. Does
+    NOT raise for a missing/absent recording — a finding that could not be filmed is a recoverable gap, not
+    a driver crash."""
+    vd = Path(video_dir)
+    if not vd.is_dir():
+        return None
+    webms = sorted(vd.glob("*.webm"), key=lambda p: p.stat().st_mtime)
+    if not webms:
+        return None
+    webm = webms[-1]
+    final = webm
+    fmt = "webm"
+    transcoded = False
+    if want_mp4:
+        mp4 = transcode_fn(webm)
+        if mp4 is not None and Path(mp4).is_file():
+            final = Path(mp4)
+            fmt = "mp4"
+            transcoded = True
+    info: dict = {
+        "artifact": str(final.resolve().relative_to(eng)),
+        "format": fmt,
+        "transcoded": transcoded,
+        "webm": str(webm.resolve().relative_to(eng)),
+        "evidence": None,
+    }
+    if finding_id:
+        ec = ec_loader(eng)
+        ev = ec.capture(str(eng), str(finding_id), "video", src_path=str(final), actor="browser-driver")
+        info["evidence"] = ev
+    return info
+
+
 def _parse_id_header(raw: str | None) -> dict:
     if not raw:
         return {}
@@ -262,12 +354,18 @@ def execute_plan(
     backend_factory=None,
     env: dict | None = None,
     audit: bool = True,
+    transcode_fn=None,
 ) -> dict:
     """Execute a declarative browser plan against an engagement (fail-closed).
 
     ``backend_factory`` is injectable for offline tests: it receives the session config dict and
     returns a context-manager backend with goto/fill/click/wait/expect_text/evaluate/screenshot/
     content/current_url/save_storage_state/reload. Production uses ``PlaywrightBackend``.
+
+    When ``plan['record_video']`` is truthy, the session is screencast to a ``.webm`` and (unless
+    ``plan['video_format']`` is 'webm') transcoded to ``.mp4`` for delivery; both a ``screenshot`` and a
+    ``video`` artifact are deposited as sealed evidence on ``finding_id`` — the human-readable PoC proof.
+    ``transcode_fn`` is injectable for offline tests (defaults to the feature-detected ffmpeg transcoder).
     """
     eng = Path(engagement_dir).resolve()
     env = os.environ if env is None else env
@@ -345,6 +443,10 @@ def execute_plan(
     extra_headers = dict(plan.get("extra_headers") or {})
     extra_headers.update(_parse_id_header(env.get("RS_ID_HEADER")))
     storage_state = str(cookie_jar) if cookie_jar and str(cookie_jar).endswith(".json") else None
+    want_video = bool(plan.get("record_video"))
+    want_mp4 = want_video and str(plan.get("video_format", "mp4")).lower() != "webm"
+    video_dir = art_dir / "video"
+    transcode_fn = transcode_fn or transcode_webm_to_mp4
     cfg = {
         "headless": bool(plan.get("headless", True)),
         "proxy": proxy,
@@ -355,7 +457,10 @@ def execute_plan(
         "art_dir": str(art_dir),
         "session_id": session_id,
         "scope": scope,
+        "record_video_dir": str(video_dir) if want_video else None,
+        "record_video_size": plan.get("video_size") or None,
     }
+    manifest["record_video"] = want_video
     if backend_factory is not None:
         factory = backend_factory
     else:
@@ -364,7 +469,8 @@ def execute_plan(
                 headless=c.get("headless", True), proxy=c.get("proxy"),
                 user_agent=c.get("user_agent"), extra_headers=c.get("extra_headers"),
                 storage_state=c.get("storage_state"), timeout_ms=c.get("timeout_ms", 30000),
-                scope=c.get("scope"),
+                scope=c.get("scope"), record_video_dir=c.get("record_video_dir"),
+                record_video_size=c.get("record_video_size"),
             )
 
     def _record(op, status="ok", **extra):
@@ -444,7 +550,17 @@ def execute_plan(
                     out = backend.screenshot(art_dir / name)
                     rel = str(Path(out).resolve().relative_to(eng)) if out else f"{SESSION_DIR_REL}/{session_id}/{name}"
                     manifest["artifacts"].append(rel)
-                    _record("screenshot", path=rel)
+                    ev_obj = None
+                    if finding_id and out and Path(out).is_file():
+                        try:
+                            ec = _load_evidence_capture(eng)
+                            ev_obj = ec.capture(str(eng), str(finding_id), "screenshot",
+                                                 src_path=str(out), filename=name, actor="browser-driver")
+                            manifest["evidence"].append(ev_obj)
+                        except Exception as e:
+                            manifest["error"] = f"evidence capture failed: {type(e).__name__}: {e}"
+                            raise
+                    _record("screenshot", path=rel, evidence=(ev_obj or {}).get("ref"))
                 elif op == "dom_capture":
                     name = _safe_name(act.get("name") or "dom.html", "dom.html")
                     if not Path(name).suffix:
@@ -490,6 +606,28 @@ def execute_plan(
             if blocked:
                 manifest["blocked_requests"] = blocked
                 _record("scope_blocked_requests", urls=blocked)
+        # Video is finalized by Playwright on context.close() — so resolve/transcode/deposit it only now
+        # that the `with` block has exited. A finding that could not be filmed is a recoverable gap, not a
+        # driver crash, so a video error never fails an otherwise-successful session.
+        if want_video:
+            try:
+                vinfo = _finalize_video(eng, video_dir, finding_id=finding_id, want_mp4=want_mp4,
+                                        transcode_fn=transcode_fn)
+                if vinfo:
+                    manifest["artifacts"].append(vinfo["artifact"])
+                    if vinfo.get("evidence"):
+                        manifest["evidence"].append(vinfo["evidence"])
+                    manifest["video"] = {"artifact": vinfo["artifact"], "format": vinfo["format"],
+                                         "transcoded": vinfo["transcoded"]}
+                    _record("video", path=vinfo["artifact"], format=vinfo["format"],
+                            transcoded=vinfo["transcoded"],
+                            evidence=(vinfo.get("evidence") or {}).get("ref"))
+                else:
+                    manifest["video"] = {"status": "no-recording"}
+                    _record("video", status="no-recording")
+            except Exception as e:  # noqa: BLE001 -- a filming failure never sinks a good session
+                manifest["video"] = {"status": "error", "detail": f"{type(e).__name__}: {e}"}
+                _record("video", status="error", detail=f"{type(e).__name__}: {e}")
         manifest["status"] = "success"
         manifest["finished_at"] = _now_iso()
         p = _write_manifest(art_dir, manifest)

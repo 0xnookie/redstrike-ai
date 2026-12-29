@@ -112,10 +112,15 @@ DECISION_PASS = "pass"
 # blind/OOB family's decisive artifact and is MORE independent than a self-captured pair (the TARGET
 # reached out), so it belongs here — mis-typing it as tool_output/log is the leak this closes.
 INDEPENDENT_EVIDENCE_TYPES = frozenset(
-    {"request_response", "poc_script", "screenshot", "dom_capture", "code_citation", "oob_callback"}
+    {"request_response", "poc_script", "screenshot", "dom_capture", "code_citation", "oob_callback",
+     "video", "terminal_cast"}
 )
-# A dom_capture is the signal that a real browser rendered/confirmed the effect (browser-exploit class).
+# A dom_capture is the signal that a real browser rendered/confirmed the effect AND substitutes for the
+# self-captured request_response (DOM-XSS: execution IS proof). A PoC `video` ALSO earns the
+# browser_verification component (it is a recording of the driven browser carrying the exploit) but does
+# NOT drive the request_response substitution — that stays tied to the structured dom_capture artifact.
 _BROWSER_EVIDENCE_TYPES = frozenset({"dom_capture"})
+_BROWSER_VERIFICATION_TYPES = frozenset({"dom_capture", "video"})
 # DYNAMIC (wire-execution) artifacts — the ones an execution receipt backs (T1.1 / T2.6). A fail/unknown
 # receipt outcome on one of these discounts the request_response + readback components (see `score`). A
 # white-box `code_citation` is NOT a wire artifact, so it is never outcome-discounted.
@@ -351,7 +356,8 @@ def inputs_from_finding(finding: dict, receipts=None) -> EvidenceInputs:
     has_rr = "request_response" in types
     has_code = "code_citation" in types
     has_oob = "oob_callback" in types
-    has_browser = any(t in _BROWSER_EVIDENCE_TYPES for t in types)   # dom_capture
+    has_browser = any(t in _BROWSER_EVIDENCE_TYPES for t in types)   # dom_capture (also => request_response sub)
+    has_browser_verif = any(t in _BROWSER_VERIFICATION_TYPES for t in types)  # + PoC video (15pt component only)
     has_independent = any(t in INDEPENDENT_EVIDENCE_TYPES for t in types)
     # The three request_response SUBSTITUTIONS, each only when no real captured pair is present (so a real
     # request_response always wins and the substitution flag never mislabels). Each lowers no bar — it stops
@@ -382,7 +388,7 @@ def inputs_from_finding(finding: dict, receipts=None) -> EvidenceInputs:
     return EvidenceInputs(
         has_request_response=has_rr or white_box or oob_sub or dom_sub,
         has_readback=False,
-        has_browser_verification=has_browser,
+        has_browser_verification=has_browser_verif,
         has_impact_artifact=False,
         has_independent_artifact=has_independent,
         reliability_runs=runs,

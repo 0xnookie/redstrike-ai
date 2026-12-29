@@ -45,7 +45,7 @@ _WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 _ARTIFACT_EXTS = frozenset("""
 png jpg jpeg gif webp svg bmp tiff tif ico
 har pcap pcapng cap
-mp4 webm mov mkv
+mp4 webm mov mkv cast
 pdf
 html htm
 json jsonl ndjson
