@@ -51,6 +51,7 @@ class _LazyModule:
 runloop = _LazyModule(".runloop")
 launch = _LazyModule(".launch")
 curlparse = _LazyModule(".curlparse")
+session_sources = _LazyModule(".session_sources")
 diagnostics = _LazyModule(".diagnostics")
 engagement = _LazyModule(".engagement")
 reasoning_trace = _LazyModule(".reasoning_trace")
@@ -1748,27 +1749,48 @@ def _mask_cookie(cookie: str) -> str:
 
 
 def _session_import(eng_dir: Path, args) -> int:
-    """Import a browser 'Copy as cURL' paste into runtime/creds.json and (re)materialize auth.env.
-    Secrets are redacted in every echo."""
-    if not args.curl:
-        print(ui.err("session import needs the cURL string: "
-                     f"redstrike session import {eng_dir.name} \"<paste Copy as cURL>\""))
-        return 2
-    parsed = curlparse.parse_curl(args.curl)
-    if not parsed.url:
-        print(ui.err("could not find a URL in the pasted cURL — is it a browser 'Copy as cURL' string?"))
-        return 2
-    fields = parsed.account_fields()
+    """Import an operator-acquired session into runtime/creds.json and (re)materialize auth.env. The
+    default source is a browser 'Copy as cURL' paste; --from-burp / --from-jar import a Burp/Caido items
+    export or a Mozilla cookie-jar file instead. Secrets are redacted in every echo."""
+    from_burp = getattr(args, "from_burp", None)
+    from_jar = getattr(args, "from_jar", None)
+    if from_burp or from_jar:
+        src_path = Path(from_burp or from_jar)
+        if not src_path.is_file():
+            print(ui.err(f"source file not found: {src_path}"))
+            return 2
+        text = src_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            if from_burp:
+                fields, hosts = session_sources.fields_from_burp(text, host=getattr(args, "host", None))
+                default_used = f"imported from Burp/Caido export ({', '.join(hosts) or 'items'})"
+            else:
+                fields, hosts, _earliest = session_sources.fields_from_jar(text)
+                default_used = f"imported from cookie jar ({', '.join(hosts) or 'cookies'})"
+        except session_sources.SourceError as e:
+            print(ui.err(str(e)))
+            return 2
+    else:
+        if not args.curl:
+            print(ui.err("session import needs the cURL string (or --from-burp / --from-jar): "
+                         f"redstrike session import {eng_dir.name} \"<paste Copy as cURL>\""))
+            return 2
+        parsed = curlparse.parse_curl(args.curl)
+        if not parsed.url:
+            print(ui.err("could not find a URL in the pasted cURL — is it a browser 'Copy as cURL' string?"))
+            return 2
+        fields = parsed.account_fields()
+        default_used = "imported from browser session (Copy as cURL)"
     if not (fields.get("cookie") or fields.get("token") or fields.get("headers") or fields.get("password")):
-        print(ui.err("the cURL carried no session material (no Cookie, Authorization bearer, auth "
-                     "header or basic-auth) — nothing to import"))
+        print(ui.err("no session material found (no Cookie, Authorization bearer, auth header or "
+                     "basic-auth) — nothing to import"))
         return 2
 
     acct_id = args.id or "imported"
     acct = accounts.build_account(
         id=acct_id, role=args.role or "", tenant=args.tenant or "",
         identity=args.identity or fields.get("identity", ""), auth=args.auth or "",
-        status="active", used_for=args.used_for or "imported from browser session (Copy as cURL)",
+        status="active", used_for=args.used_for or default_used,
         password=fields.get("password", ""), token=fields.get("token", ""),
         cookie=fields.get("cookie", ""), headers=fields.get("headers") or {},
     )
@@ -4578,10 +4600,16 @@ def build_parser() -> argparse.ArgumentParser:
     se = sub.add_parser("session",
                         help="session liveness (offline JWT-exp preflight) + browser 'Copy as cURL' import")
     se.add_argument("action", choices=["status", "import"],
-                    help="status: show stored session liveness · import: ingest a 'Copy as cURL' paste")
+                    help="status: show stored session liveness · import: ingest a session the operator "
+                         "acquired (a 'Copy as cURL' paste, or --from-burp / --from-jar)")
     se.add_argument("engagement", help="engagement id or path")
     se.add_argument("curl", nargs="?",
                     help="import: the pasted browser 'Copy as cURL' string (quote the whole thing)")
+    se.add_argument("--from-burp", dest="from_burp", metavar="ITEMS.XML",
+                    help="import: a Burp/Caido 'save items' XML export (Cookie/Authorization are lifted)")
+    se.add_argument("--from-jar", dest="from_jar", metavar="COOKIES.TXT",
+                    help="import: a Mozilla/Netscape cookie-jar file (browser-extension / curl -c export)")
+    se.add_argument("--host", help="import (--from-burp): only use items for this host")
     se.add_argument("--id", help="import: account id to store under (default: 'imported')")
     se.add_argument("--role", help="import: role label (user / admin / attacker / victim)")
     se.add_argument("--tenant")

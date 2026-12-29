@@ -176,5 +176,76 @@ class TestSessionImport(unittest.TestCase):
             self.assertIn("LIVE", out)
 
 
+def _burp_xml(jwt):
+    raw = ("GET /api/v2/me HTTP/1.1\r\n"
+           "Host: app.example.com\r\n"
+           "User-Agent: Mozilla/5.0\r\n"            # browser noise -> dropped
+           f"Authorization: Bearer {jwt}\r\n"
+           "Cookie: sessionid=BURPCOOKIE999; csrftoken=TOK\r\n"
+           "X-CSRF-Token: TOK\r\n\r\n")
+    b64 = base64.b64encode(raw.encode()).decode()
+    return (f'<?xml version="1.0"?><items><item><host>app.example.com</host>'
+            f'<request base64="true">{b64}</request></item></items>')
+
+
+_JAR_TMPL = (
+    "# Netscape HTTP Cookie File\n"
+    "app.example.com\tFALSE\t/\tTRUE\t0\tsessionid\tJARCOOKIE777\n"
+    "app.example.com\tFALSE\t/\tTRUE\t2000000000\tcsrftoken\tTOKV\n"
+)
+
+
+class TestSessionImportSources(unittest.TestCase):
+    def test_import_from_burp(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            eng, eid = _mk_engagement(repo)
+            jwt = _mint_jwt(time.time() + 3600)
+            xml = repo / "items.xml"
+            xml.write_text(_burp_xml(jwt), encoding="utf-8")
+            rc, out = _run(repo, "session", "import", eid, "--from-burp", str(xml), "--id", "burpA")
+            self.assertEqual(rc, 0, out)
+            acct = next(a for a in accounts.load_creds(eng)["accounts"] if a["id"] == "burpA")
+            self.assertEqual(acct["session"]["cookie"], "sessionid=BURPCOOKIE999; csrftoken=TOK")
+            self.assertEqual(acct["secret"]["token"], jwt)          # bearer lifted to token
+            self.assertEqual(acct["base_url"], "https://app.example.com")
+            hdr_keys = {k.lower() for k in acct["session"]["headers"]}
+            self.assertIn("x-csrf-token", hdr_keys)                 # custom auth header kept
+            self.assertNotIn("user-agent", hdr_keys)                # noise dropped
+            self.assertNotIn("BURPCOOKIE999", out)                  # echo redacted
+            self.assertNotIn(jwt, out)
+
+    def test_import_from_jar(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            eng, eid = _mk_engagement(repo)
+            jar = repo / "cookies.txt"
+            jar.write_text(_JAR_TMPL, encoding="utf-8")
+            rc, out = _run(repo, "session", "import", eid, "--from-jar", str(jar), "--id", "jarA")
+            self.assertEqual(rc, 0, out)
+            acct = next(a for a in accounts.load_creds(eng)["accounts"] if a["id"] == "jarA")
+            self.assertEqual(acct["session"]["cookie"], "sessionid=JARCOOKIE777; csrftoken=TOKV")
+            self.assertEqual(acct["base_url"], "https://app.example.com")
+            self.assertNotIn("JARCOOKIE777", out)                   # echo redacted
+
+    def test_import_from_burp_missing_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            _, eid = _mk_engagement(repo)
+            rc, out = _run(repo, "session", "import", eid, "--from-burp", str(repo / "nope.xml"))
+            self.assertEqual(rc, 2)
+            self.assertIn("not found", out)
+
+    def test_import_from_burp_no_auth_items(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            _, eid = _mk_engagement(repo)
+            xml = repo / "empty.xml"
+            xml.write_text('<?xml version="1.0"?><items></items>', encoding="utf-8")
+            rc, out = _run(repo, "session", "import", eid, "--from-burp", str(xml))
+            self.assertEqual(rc, 2)
+            self.assertIn("no Cookie/Authorization", out)
+
+
 if __name__ == "__main__":
     unittest.main()

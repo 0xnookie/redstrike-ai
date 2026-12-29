@@ -14,7 +14,7 @@ slow, noisy, and lockout-risky). Log in once, save, reuse. **Declare the authed 
 (login failed / step unreachable in-scope). When identities exist the completion gate HARD-fails a host whose
 authed surface is unmapped (`authed-surface-unmapped`); with **no identity available it is a recorded blocker,
 not a silent skip** (there is no authed surface to map, so the authed rungs are not required).
-- **TOOLS:** `katana`/`hakrawler`/`gospider` (crawl), `gau`/`waymore` (historical), `cewl` + synth (wordlist), `ffuf`/`feroxbuster`/`gobuster`/`dirsearch` (brute-force), `arjun`/`paramspider`/`x8` (params), `wafw00f` (WAF fingerprint). Tool-first — `_contract/tooling.md`.
+- **TOOLS:** `katana`/`hakrawler`/`gospider` (crawl), `gau`/`waymore` (historical), `cewl` + synth (wordlist), `ffuf`/`feroxbuster`/`gobuster`/`dirsearch` (brute-force), `arjun`/`paramspider`/`x8` (params), `wafw00f` (WAF fingerprint); `scripts/spa_filter.py <ffuf.json|httpx.jsonl>` (drop SPA/wildcard-routing false positives — paths sharing one status+length signature across many routes are the catch-all shell, not hits — run it over the brute-force output before harvesting leads). Tool-first — `_contract/tooling.md`.
 - **SPEC-EXPLOSION (make the recall denominator honest):** when the crawl/build-artifact probe discovers a
   machine-readable API spec — an OpenAPI/Swagger document (`/openapi.json`, `/swagger.json`, `/v3/api-docs`,
   `/api-docs`, a `*.yaml`), or a GraphQL schema (an introspection result from a `{__schema{...}}` query, or an

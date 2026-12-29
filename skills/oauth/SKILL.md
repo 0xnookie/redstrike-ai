@@ -6,7 +6,7 @@
 
 ## Interview
 - **STEPS:** ingest OAuth config → test redirect_uri manipulation (code/token leak) → test state/CSRF, code reuse, PKCE downgrade, implicit-flow leak, id_token validation → confirm token/code leak or account takeover/linking → rate → emit → review → verify.
-- **TOOLS:** interceptor, an attacker redirect host (OOB), `auth-context/refs/auth_techniques.md`, `refs/oauth_oracles.md`.
+- **TOOLS:** interceptor, an attacker redirect host (OOB), `auth-context/refs/auth_techniques.md`, `refs/oauth_oracles.md`; `scripts/oidc_discover.py` (parse a fetched `.well-known/openid-configuration` or `oauth-authorization-server` doc into the endpoint/grant/PKCE/client-auth surface + probe candidates — public-client, PKCE-unenforced, implicit, device, `alg:none` — each naming the oracle in `refs/oauth_oracles.md` that confirms it; parse-only, confirm enforcement live).
 - **GOAL:** Confirm an OAuth/OIDC flaw — a flow manipulation that leaks a `code`/token or enables account takeover/linking. Done = checklist `- [x]`, review passes, findings accepted + approved.
 - **OUTPUT:** `oauth_tests.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
 - **DATA / RAG:** inputs = `auth_context.json` (oauth: provider/flow/redirect_uri/state) + `auth.env` (test accounts) + `scope.yaml` (`oob.collaborator`). `refs/` = `auth-context/refs/` + `refs/oauth_oracles.md` (black-box response oracles: public-client / PKCE-enforcement / analytics code-leak). Chains FROM `auth-context`; chains TO `reporting` (redirect_uri bypass ↔ `open-redirect`).
