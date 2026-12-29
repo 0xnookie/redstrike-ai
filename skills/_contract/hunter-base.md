@@ -21,6 +21,13 @@ stays in the Tier-1 skill.)
 0. **Authorization + scope** — `_contract/roe-gate.md`. If launched by the `redstrike` CLI with a filled
    `scope.yaml` + `runtime/authorization.json`, intake is DONE (don't re-ask); else STOP until scope is
    set. Pin scope to the class: only the class's surface is in play; honor program exclusions + rate limits.
+   **Resume first (every session start / after a context compaction):** run `python
+   scripts/engagement_digest.py --engagement <dir>` and READ it before sending a request — it aggregates,
+   per host, what was already probed / observed / found from the durable records, so you do not re-discover
+   `/.well-known/security.txt`, re-walk endpoints, or re-run a confirmed-negative probe. Before re-fetching
+   a recon / well-known endpoint, check `probe_journal.py --check-observed --host <h> --path <p>`; treat a
+   hit as already done (advisory — deprioritize, never a hard skip). This is the cure for re-discovering the
+   same negatives every window.
 1. **Scope + plan** → `program_scope.json` + `scope.yaml`; a class-pinned `hunt_plan.md` (targets × the
    class's surface, prioritized).
 2. **Class-scoped recon** — only the recon the class needs (the CLASS BLOCK names it), not a full sweep.
@@ -52,7 +59,12 @@ stays in the Tier-1 skill.)
    ledger mark is the **authoritative** breadth record. Separately, journal any route/param concluded
    negative/inconclusive that the class-level `coverage.py --mark` hasn't yet recorded (`counterevidence.md`
    → probe journal) — an **advisory** re-probe-ORDER hint only, never a skip, never a coverage substitute,
-   carrying no coverage weight.
+   carrying no coverage weight. Likewise record recon **observations** as you go (`probe_journal.py --observe
+   --host <h> --path <p> --status <n> --observation <tag>` — e.g. `/.well-known/security.txt → 200
+   standard_file`, `/robots.txt → 404`) so a resumed session reads them from `engagement_digest.py` instead
+   of re-fetching them. Drive manual / degraded-mode probes through **`rs_http`** (not raw `curl`) so every
+   request lands in `runtime/http_log.jsonl` and feeds the resume digest — a raw-`curl` probe is invisible
+   to resume.
 7. **Package** — `reporting` + per-finding submission drafts in `submissions/`, each meeting
    `bug-bounty/refs/report_quality.md`. Submitting is outward-facing → DRAFTS a human sends.
 

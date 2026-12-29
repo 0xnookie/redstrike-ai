@@ -25,6 +25,18 @@ scope fingerprint → the route returns to FULL priority) or whose class is no l
 coverage ledger (fail-OPEN: keep the entry if the ledger can't be read). Stdlib only, runnable as
 `python scripts/probe_journal.py --append --engagement <dir> --class idor --route /api/orders --verdict
 negative --reason "enumerated ids 1..50 as user A, all 403"` (mirrors the surface_observed CLI convention).
+
+SECOND RECORD KIND — recon OBSERVATIONS ("I looked at X, here is what's there"). A probe negative answers
+"is CLASS C absent on ROUTE R?"; a recon observation answers "what did GET <host><path> return?" — the
+durable home for "`/.well-known/security.txt` → 200, standard file", "`/robots.txt` → 404", "CORS: 3 origins
+tested, all negative". Without it, a resumed/compacted run re-discovers the same well-known endpoints every
+session. Observations live in the SAME journal file discriminated by `kind == "observation"`, are
+HOST-scoped (not class/route-keyed), and carry NO `verdict` — so the negative-probe reader (`_normalize_row`,
+which requires a verdict) skips them and the firewall above is completely untouched. An observation is
+EQUALLY advisory: it records what is present so resume doesn't re-fetch it; it NEVER satisfies a close-gate,
+marks coverage, or proves a vuln class absent. CLI: `--observe --engagement <dir> --host h --path
+/.well-known/security.txt --status 200 --observation standard_file --note "Contact: ..."`, and the
+before-probe lookup `--check-observed --engagement <dir> --host h --path /.well-known/security.txt`.
 """
 from __future__ import annotations
 
@@ -351,9 +363,18 @@ def report(eng, as_json: bool = False) -> int:
             active = [r for r in fresh if idx.get(r["class"], r["class"]) in outstanding]
         covered_dropped = len(fresh) - len(active)
         grouped = _group(active)
+        # observations (recon "I looked at X") — the second journal kind, host-grouped, scope-fresh
+        obs = [o for o in _iter_observations(eng) if o["scope_fp"] == current_fp]
+        obs_by_host: dict = {}
+        for o in obs:
+            obs_by_host.setdefault(o["host"], []).append(o)
         if as_json:
             print(json.dumps({"engagement": str(eng), "entries": len(records), "stale": stale,
-                              "covered_dropped": covered_dropped, "active": grouped}, indent=2))
+                              "covered_dropped": covered_dropped, "active": grouped,
+                              "observations": {h: [{"method": o["method"], "path": o["path"],
+                                                    "status": o["status"], "observation": o["observation"],
+                                                    "note": o["note"]} for o in v]
+                                               for h, v in obs_by_host.items()}}, indent=2))
         else:
             print(f"# Negative-probe journal — {eng}")
             print(f"  entries: {len(records)}  (stale: {stale}, covered-dropped: {covered_dropped}, "
@@ -364,6 +385,14 @@ def report(eng, as_json: bool = False) -> int:
                 for rt in g["routes"]:
                     print(f"    - {rt['verdict']} @ {rt['route']}"
                           + (f" [{rt['param']}]" if rt["param"] else "") + f" — {rt['reason']}")
+            if obs_by_host:
+                print(f"  observations: {len(obs)} across {len(obs_by_host)} host(s)")
+                for h, v in obs_by_host.items():
+                    print(f"  {h}:")
+                    for o in v:
+                        st = f"{o['status']} " if o["status"] is not None else ""
+                        note = f" — {o['note']}" if o["note"] else ""
+                        print(f"    - {o['method']} {o['path']} -> {st}{o['observation']}{note}")
     except Exception:  # noqa: BLE001 - --show must never fail
         if as_json:
             print(json.dumps({"engagement": str(eng), "entries": 0, "error": "unreadable"}))
@@ -378,6 +407,126 @@ def _line_count(eng: Path) -> int:
     if not p.is_file():
         return 0
     return sum(1 for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip())
+
+
+# ------------------------------- observation records (recon "I looked at X") ------------------------------- #
+# The SECOND journal kind, discriminated by kind=="observation". Host-scoped, carries NO verdict, so it is
+# invisible to the negative-probe path (_normalize_row / _iter_valid / consume) and the firewall above is
+# untouched. ALSO advisory — it records what is present so a resumed run does not re-discover it; it NEVER
+# gates, marks coverage, or proves a class absent.
+_OBS_KIND = "observation"
+_MIN_OBS_LABEL = 3   # chars — the short observation tag ("standard_file", "404", "waf_blocked", "present")
+
+
+def _build_observation(eng: Path, host, path, observation, *, method, status, note, source):
+    """Build + VALIDATE one observation record. Returns (record, []) or (None, [reasons]); on a dirty
+    input the caller writes NOTHING. host is lower-cased; path is normalized via surface._path_and_params."""
+    msgs = []
+    host = str(host or "").strip().lower()
+    path_norm = _sf._path_and_params(path)[0] or str(path or "").strip()
+    observation = str(observation or "").strip()
+    method = (str(method).strip().upper() or "GET") if method not in (None, "") else "GET"
+    note = str(note).strip() if note not in (None, "") else None
+    src = str(source).strip() if source not in (None, "") else None
+    st = None
+    if status not in (None, ""):
+        try:
+            st = int(status)
+        except (TypeError, ValueError):
+            msgs.append(f"status {status!r} is not an integer")
+    if not host:
+        msgs.append("host is empty — an observation is host-scoped and must name the host it looked at")
+    if not path_norm:
+        msgs.append("path is empty — name the path/endpoint observed (use '/' for a host-level note)")
+    if len(observation) < _MIN_OBS_LABEL:
+        msgs.append(f"observation label too short ({len(observation)}/{_MIN_OBS_LABEL}) — use a short tag "
+                    "like 'standard_file', '404', 'waf_blocked', 'present'")
+    if msgs:
+        return None, msgs
+    return {
+        "ts": _now_iso(),
+        "kind": _OBS_KIND,
+        "host": host,
+        "method": method,
+        "path": path_norm,
+        "status": st,
+        "observation": observation,
+        "note": note,
+        "source": src or None,
+        "scope_fp": _scope_fp(eng),
+    }, []
+
+
+def _normalize_obs(o):
+    """RE-VALIDATE one raw observation row on READ. Returns the normalized record or None when the row is
+    not an observation (missing/other `kind`) or is missing host/path/label — the firewall for the second
+    kind, applied symmetrically on read."""
+    if not isinstance(o, dict) or o.get("kind") != _OBS_KIND:
+        return None
+    host = str(o.get("host") or "").strip().lower()
+    path = str(o.get("path") or "").strip()
+    observation = str(o.get("observation") or "").strip()
+    if not host or not path or len(observation) < _MIN_OBS_LABEL:
+        return None
+    method = (str(o.get("method") or "GET").strip().upper()) or "GET"
+    status = o.get("status")
+    status = status if isinstance(status, int) else None
+    note = o.get("note")
+    note = str(note).strip() if note not in (None, "") else None
+    return {"host": host, "method": method, "path": path, "status": status,
+            "observation": observation, "note": note, "scope_fp": str(o.get("scope_fp") or "")}
+
+
+def _iter_observations(eng: Path):
+    """Yield each re-validated observation record (probe rows and malformed lines skipped)."""
+    for o in _sf._iter_jsonl(_journal_path(eng)):
+        rec = _normalize_obs(o)
+        if rec is not None:
+            yield rec
+
+
+def _obs_key(rec: dict) -> tuple:
+    """The observation idempotency key: (host, method, path)."""
+    return (rec["host"], rec["method"], rec["path"])
+
+
+def append_observation(eng, host, path, observation, *, method="GET", status=None, note=None, source=None):
+    """Append one recon observation. Returns (rc, messages): rc 0 — appended OR an idempotent no-op (a
+    (host, method, path) observation already exists); rc 2 — REFUSED (dirty: empty host/path, short label,
+    non-int status), nothing written. Writes ONLY the journal file."""
+    eng = Path(eng)
+    rec, why = _build_observation(eng, host, path, observation,
+                                  method=method, status=status, note=note, source=source)
+    if rec is None:
+        return 2, ["refused (nothing written): " + "; ".join(why)]
+    key = _obs_key(rec)
+    if key in {_obs_key(r) for r in _iter_observations(eng)}:
+        return 0, [f"idempotent no-op: observation {key} already journaled"]
+    p = _journal_path(eng)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+    st = f"{rec['status']} " if rec["status"] is not None else ""
+    return 0, [f"observed {rec['method']} {rec['host']}{rec['path']} -> {st}{rec['observation']}"]
+
+
+def was_observed(eng, host, path, method="GET"):
+    """The before-probe lookup — 'did I already look at this endpoint?'. Returns the prior observation
+    record for (host, method, path) under the CURRENT scope fingerprint, or None. Best-effort."""
+    eng = Path(eng)
+    host = str(host or "").strip().lower()
+    path_norm = _sf._path_and_params(path)[0] or str(path or "").strip()
+    method = (str(method).strip().upper() or "GET")
+    try:
+        current_fp = _scope_fp(eng)
+    except Exception:  # noqa: BLE001
+        current_fp = None
+    hit = None
+    for r in _iter_observations(eng):
+        if r["host"] == host and r["path"] == path_norm and r["method"] == method:
+            if current_fp is None or r["scope_fp"] == current_fp:
+                hit = r   # last matching line wins
+    return hit
 
 
 # ------------------------------- selftest + CLI ------------------------------- #
@@ -431,6 +580,47 @@ def _selftest() -> int:
         assert not (eng / "coverage_ledger.json").exists()
         assert not (eng / "surface_ledger.json").exists()
         assert not (eng / "reconvergence" / "inbox.jsonl").exists()
+
+        # --- observations (the second journal kind) ---
+        probe_lines = _line_count(eng)
+        rc_o, _ = append_observation(eng, "App.Test", "/.well-known/security.txt", "standard_file",
+                                     status=200, note="Contact: security@app.test", source="content-discovery")
+        assert rc_o == 0, rc_o
+        orow = json.loads(_journal_path(eng).read_text(encoding="utf-8").splitlines()[-1])
+        assert orow["kind"] == "observation" and orow["host"] == "app.test", orow
+        assert orow["path"] == "/.well-known/security.txt" and orow["status"] == 200, orow
+
+        # the before-probe lookup finds it (host lower-cased, GET default); a miss returns None
+        hit = was_observed(eng, "app.test", "/.well-known/security.txt")
+        assert hit is not None and hit["observation"] == "standard_file", hit
+        assert was_observed(eng, "app.test", "/robots.txt") is None
+
+        # observation is idempotent on (host, method, path) — a second write is a no-op
+        before_o = _line_count(eng)
+        rc_dup_o, _ = append_observation(eng, "app.test", "/.well-known/security.txt", "changed-label")
+        assert rc_dup_o == 0 and _line_count(eng) == before_o, _line_count(eng)
+
+        # a dirty observation (short label) is refused, nothing written
+        rc_bad_o, _ = append_observation(eng, "app.test", "/x", "ab")
+        assert rc_bad_o == 2 and _line_count(eng) == before_o, rc_bad_o
+
+        # FIREWALL ISOLATION: observations are invisible to the negative-probe path —
+        # consume() routes are unchanged and no observation leaks into the staged negatives
+        staged2 = consume(eng)
+        routes2 = {rt["route"] for g in staged2 for rt in g["routes"]}
+        assert "/.well-known/security.txt" not in routes2, "an observation must not leak into probe routes"
+        assert {"/api/orders", "/api/search"} <= routes2, routes2
+        assert len(list(_iter_valid(eng))) == probe_lines, "observations must not count as probe records"
+
+        # report --json carries observations grouped by host
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            report(eng, as_json=True)
+        rep = json.loads(buf.getvalue())
+        assert "app.test" in rep["observations"], rep
+        assert rep["observations"]["app.test"][0]["path"] == "/.well-known/security.txt"
     print("OK probe_journal selftest")
     return 0
 
@@ -450,7 +640,18 @@ def main() -> int:
     ap.add_argument("--reason", help="--append: what was tried (>= 12 chars)")
     ap.add_argument("--subsurface", default=None, help="--append: optional family-leg id (e.g. sqli-blind)")
     ap.add_argument("--param", default=None, help="--append: optional param name (attributed to the route)")
-    ap.add_argument("--source", default=None, help="--append: optional emitter slug")
+    ap.add_argument("--source", default=None, help="--append/--observe: optional emitter slug")
+    ap.add_argument("--observe", action="store_true",
+                    help="append a recon observation (host-scoped 'I looked at X, here's what's there')")
+    ap.add_argument("--check-observed", action="store_true", dest="check_observed",
+                    help="before-probe lookup: print a prior observation for --host/--path (rc 0 hit, 1 miss)")
+    ap.add_argument("--host", default=None, help="--observe/--check-observed: the host observed")
+    ap.add_argument("--path", default=None, help="--observe/--check-observed: the path/endpoint observed")
+    ap.add_argument("--method", default=None, help="--observe/--check-observed: HTTP method (default GET)")
+    ap.add_argument("--status", default=None, help="--observe: optional HTTP status (integer)")
+    ap.add_argument("--observation", default=None,
+                    help="--observe: short tag (standard_file, 404, waf_blocked, present, ...)")
+    ap.add_argument("--note", default=None, help="--observe: optional free-text detail")
     ap.add_argument("--json", action="store_true", dest="as_json")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
@@ -479,10 +680,32 @@ def main() -> int:
             print(f"staged {_active_path(eng)}: {n} active negative(s) across {len(grouped)} class-leg(s)")
         return 0
 
+    if args.observe:
+        if not (args.host and args.path and args.observation):
+            ap.error("--observe needs --host, --path and --observation")
+        rc, msgs = append_observation(eng, args.host, args.path, args.observation,
+                                      method=args.method or "GET", status=args.status,
+                                      note=args.note, source=args.source)
+        for m in msgs:
+            print(m)
+        return rc
+
+    if args.check_observed:
+        if not (args.host and args.path):
+            ap.error("--check-observed needs --host and --path")
+        hit = was_observed(eng, args.host, args.path, args.method or "GET")
+        if hit is None:
+            print(f"not observed: {(args.method or 'GET').upper()} {str(args.host).lower()}{args.path}")
+            return 1
+        st = f"{hit['status']} " if hit["status"] is not None else ""
+        print(f"already observed: {hit['method']} {hit['host']}{hit['path']} -> {st}{hit['observation']}"
+              + (f" — {hit['note']}" if hit["note"] else ""))
+        return 0
+
     if args.show:
         return report(eng, as_json=args.as_json)
 
-    ap.error("choose one of --append / --show / --consume / --selftest")
+    ap.error("choose one of --append / --observe / --check-observed / --show / --consume / --selftest")
 
 
 if __name__ == "__main__":
