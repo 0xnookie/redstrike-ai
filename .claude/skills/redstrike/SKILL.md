@@ -52,6 +52,18 @@ scope/authorization, before the first active request:
 
 ## 1. Recon (Tier 1)  → into the engagement dir, each mechanical-gated
 
+**Resume briefing — FIRST on any session start / resume / after a context compaction (before re-running
+recon).** Run **`redstrike digest <eng>`** (or `python scripts/engagement_digest.py --engagement <dir>`)
+and READ it: it aggregates, per host, what was already probed / observed / found from the durable records
+(the probe journal, the `rs_http` `http_log.jsonl`, the proxy Site Map, findings, the coverage ledger), so
+you do **not** re-discover `/.well-known/security.txt`, re-walk endpoints, or re-run a confirmed-negative
+probe across windows. Record recon **observations** as you go (`probe_journal.py --observe --host <h>
+--path <p> --status <n> --observation <tag>`) and check `probe_journal.py --check-observed --host <h>
+--path <p>` before re-fetching a well-known / recon endpoint; drive manual probes through `rs_http` (not
+raw `curl`) so they log and feed the digest. Advisory — it DEPRIORITIZES re-work, never hard-skips, and
+never substitutes for the §2c/§2d gates. (This complements §2e.1, which detects when the TARGET changed;
+the digest is about not repeating your OWN prior work.)
+
 **Enablement preflight — ONE consolidated up-front ask (before the hunt; MANDATORY).** The highest-value
 surface is gated behind enablements the operator alone can grant, and asking for them *after* a class comes
 up empty wastes the whole first pass. So, right after scope/authorization, make **ONE consolidated ask**

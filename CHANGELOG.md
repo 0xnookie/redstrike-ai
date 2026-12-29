@@ -6,6 +6,16 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **`redstrike digest` command + full resume-first wiring.** Promotes the engagement resume briefing
+  (`scripts/engagement_digest.py`) to a first-class CLI command — `redstrike digest <eng> [--host H]
+  [--json]` — so the per-host "already probed / observed / found" summary is one command on resume instead
+  of a bare script. Broadens the resume-first protocol beyond hunters / bug-bounty to the **orchestrator**
+  (`.claude/skills/redstrike` §1) and the **framework executors** (`_contract/framework-base.md`), so every
+  engagement path reads the digest first after a session start or context compaction and records recon
+  observations as it goes. Completes the resume-dedup work from the prior release.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
