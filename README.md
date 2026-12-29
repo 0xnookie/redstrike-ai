@@ -462,7 +462,9 @@ Redstrike is for **authorized** security testing only (pentest engagements, bug-
 - ❌ No destructive actions, DoS, or data exfiltration against real users
 - ❌ Engagement data (evidence, findings, client scope) is git-ignored — never committed
 
-See [`skills/_contract/roe-gate.md`](skills/_contract/roe-gate.md).
+See [`skills/_contract/roe-gate.md`](skills/_contract/roe-gate.md). Found a security issue in **Redstrike
+itself** (a scope/approval-gate bypass, secret leakage, a console/CLI weakness)? Report it privately — see
+[`SECURITY.md`](SECURITY.md).
 
 ---
 
