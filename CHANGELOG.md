@@ -33,6 +33,32 @@ and extracts the matching section below for GitHub Release notes.
   docker socket; dry-run by default (`--run` executes docker); ownership-checked teardown; audit log
   at `runtime/range_control.jsonl` and state at `runtime/range_state.json`. Explicitly not a C2 or
   attack-execution orchestrator (`scripts/range_control.py`, `cli/RANGE-CONTROL.md`).
+- **More session-import sources (`redstrike session import --from-burp / --from-jar`).** The
+  authenticated-session importer now ingests a session the operator acquired by hand as a **Burp/Caido
+  "save items" XML export** (Cookie/Authorization lifted from the base64 request blocks) or a **Mozilla/
+  Netscape cookie-jar file** (browser-extension / `curl -c` export), in addition to the existing browser
+  "Copy as cURL" paste. All three flow through the same gitignored creds store + `auth.env` materialize +
+  JWT/live liveness, so CAPTCHA/SSO-gated targets the loop can't log into itself become testable from an
+  operator-supplied session (`cli/redstrike_cli/session_sources.py`).
+- **SPA / wildcard-routing false-positive filter (`scripts/spa_filter.py`).** Content-discovery over a
+  single-page-app / CDN-fronted host returns the same `200` + body size for every path (the catch-all
+  shell), turning one wall into dozens of phantom "hits." This groups discovered paths by response
+  signature (status, length[, title]) and marks any signature shared across ≥ N distinct paths as
+  wildcard noise — reading ffuf / httpx / feroxbuster / generic JSONL / TSV, with a `--tolerance` for
+  near-equal sizes. Referenced from the `content-discovery` skill.
+- **OAuth/OIDC discovery surface mapper (`scripts/oidc_discover.py`).** Parses a fetched
+  `.well-known/openid-configuration` or `oauth-authorization-server` document into the advertised
+  endpoints, grant/response types, PKCE methods and client-auth methods, and flags probe candidates
+  (public-client, PKCE-unenforced, implicit/hybrid, device flow, `alg:none`) — each naming the
+  `oauth`-skill oracle that confirms it live. Engagement-generic (Ory/Entra/Okta/Auth0/Keycloak share
+  the shape); parse-only, sends nothing. Referenced from the `oauth` skill.
+- **Open-redirect / `return_to` bypass matrix (`scripts/redirect_matrix.py`).** Turns the hand-rolled
+  "six curl variants" into one deterministic invocation: for a target URL + redirect param it emits
+  every bypass family (slash/scheme obfuscation, encoding tricks, userinfo-`@` and host-embedded
+  allowlist bypasses, optional client-sink and CRLF) across the placements a `return_to` can ride
+  (query / path / header / cookie), mirroring the `open-redirect` skill's `redirect_payloads.md` and
+  emitting its record schema. Sends nothing; drive each case through the authed session for a post-auth
+  `return_to`. Referenced from the `open-redirect` skill.
 
 ## [0.2.0] - 2026-12-28
 
