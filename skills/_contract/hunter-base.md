@@ -21,8 +21,8 @@ stays in the Tier-1 skill.)
 0. **Authorization + scope** — `_contract/roe-gate.md`. If launched by the `redstrike` CLI with a filled
    `scope.yaml` + `runtime/authorization.json`, intake is DONE (don't re-ask); else STOP until scope is
    set. Pin scope to the class: only the class's surface is in play; honor program exclusions + rate limits.
-   **Resume first (every session start / after a context compaction):** run `python
-   scripts/engagement_digest.py --engagement <dir>` and READ it before sending a request — it aggregates,
+   **Resume first (every session start / after a context compaction):** run `redstrike digest <eng>` (or
+   `python scripts/engagement_digest.py --engagement <dir>`) and READ it before sending a request — it aggregates,
    per host, what was already probed / observed / found from the durable records, so you do not re-discover
    `/.well-known/security.txt`, re-walk endpoints, or re-run a confirmed-negative probe. Before re-fetching
    a recon / well-known endpoint, check `probe_journal.py --check-observed --host <h> --path <p>`; treat a

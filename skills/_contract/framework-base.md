@@ -14,6 +14,11 @@ idiomatic knowledge. A new framework agent is a thin clone: inherit this base, a
 ## The shared pipeline (every framework agent runs this; only the FRAMEWORK BLOCK changes)
 0. **Authorization + scope** — `roe-gate.md`. If launched by the `redstrike` CLI with a filled `scope.yaml`
    + `runtime/authorization.json`, intake is DONE; else STOP. Scope-gate EVERY request; honor rate limits.
+   **Resume first (session start / after a context compaction):** run `redstrike digest <eng>` (or `python
+   scripts/engagement_digest.py --engagement <dir>`) and READ it before re-probing — it shows, per host,
+   what was already fingerprinted / observed / found, so you don't re-run the same version probes or
+   re-discover endpoints. Record recon observations (`probe_journal.py --observe …`) as you go so the next
+   session sees them.
 1. **Fingerprint + version pin** — confirm the framework and pin the EXACT version from **≥2 independent
    signals** (never trust one banner; a guessed version is `tentative`, not a finding). Consume the upstream
    first: `js-analysis` `libraries.jsonl` + `site-summary.md` and `host-discovery` CMS+version; then run the

@@ -3970,6 +3970,30 @@ def cmd_range(args, repo: Path) -> int:
     return rc.main(sub_argv)
 
 
+def cmd_digest(args, repo: Path) -> int:
+    """`digest <eng> [--host H] [--json]` -- the engagement RESUME BRIEFING: a read-only per-host summary
+    of what was already probed / observed / found (from the probe journal, rs_http log, proxy Site Map,
+    findings, coverage), so a resumed/compacted session doesn't re-discover known negatives. Delegates to
+    scripts/engagement_digest.py; sends nothing."""
+    dig = _load_repo_script(repo, "scripts/engagement_digest.py", "rs_cli_engagement_digest")
+    if dig is None:
+        print(ui.err(f"engagement_digest.py not found at {repo / 'scripts' / 'engagement_digest.py'}"))
+        return 2
+    if not getattr(args, "engagement", None):
+        print(ui.err("usage: redstrike digest <eng> [--host HOST] [--json]"))
+        return 2
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    sub_argv = ["--engagement", str(eng_dir)]
+    if getattr(args, "host", None):
+        sub_argv += ["--host", args.host]
+    if getattr(args, "as_json", False):
+        sub_argv.append("--json")
+    return dig.main(sub_argv)
+
+
 # --- parser ----------------------------------------------------------------
 # A grouped quick-map of the subcommands for `--help` (argparse can't group subparsers natively).
 # A literal only — never reference a _LazyModule here; build_parser runs on every invocation.
@@ -3978,7 +4002,7 @@ commands by area:
   setup & scope    onboard  init  audit  scope  program-intel  doctor  install  bootstrap  accounts
   run & steer      run  approve  preauth  steer  retest  session  fleet
   engine & models  models  config
-  governance       verify  status  dag  kill-chain  workflow  mcp  state
+  governance       verify  status  digest  dag  kill-chain  workflow  mcp  state
   evidence         proxy  browser  shell  scan
   infra            container  egress  isolated-net  range
   console & dev    console  demo  skill  ci  completion  version"""
@@ -4575,6 +4599,15 @@ def build_parser() -> argparse.ArgumentParser:
                      help="execute docker / query docker (default: dry-run plan)")
     rng.add_argument("--json", action="store_true", dest="as_json")
 
+    dgst = sub.add_parser(
+        "digest",
+        help="engagement RESUME BRIEFING: a read-only per-host summary of what was already probed / "
+             "observed / found (probe journal + rs_http log + proxy Site Map + findings + coverage) so a "
+             "resumed/compacted session doesn't re-discover known negatives")
+    dgst.add_argument("engagement", help="engagement id or path")
+    dgst.add_argument("--host", default=None, help="restrict the briefing to one host")
+    dgst.add_argument("--json", action="store_true", dest="as_json")
+
     scn = sub.add_parser(
         "scan",
         help="import a STATIC offline scanner run (nmap -oX / nuclei -jsonl / httpx -json / ffuf JSON) into "
@@ -4766,6 +4799,7 @@ _DISPATCH = {
     "egress": cmd_egress,
     "isolated-net": cmd_isolated_net,
     "range": cmd_range,
+    "digest": cmd_digest,
     "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,
