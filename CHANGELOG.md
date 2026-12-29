@@ -6,6 +6,8 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 
 - **`redstrike poc-capture` — deliverable-PoC capture-on-confirmation, wired end-to-end.** Builds on the
