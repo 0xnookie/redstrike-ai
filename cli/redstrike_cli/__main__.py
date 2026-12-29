@@ -3994,6 +3994,32 @@ def cmd_digest(args, repo: Path) -> int:
     return dig.main(sub_argv)
 
 
+def cmd_poc_capture(args, repo: Path) -> int:
+    """`poc-capture <eng> [--strict] [--plans] [--package] [--json]` -- audit + package the DELIVERABLE PoC
+    proof for confirmed findings: which browser-renderable findings (XSS/clickjacking/CSRF/open-redirect/
+    CORS) still need a screenshot+video, which terminal findings have a transcript, emit capture-plan
+    skeletons for the gaps (--plans) and a delivery manifest for reporting (--package). Read-only; delegates
+    to scripts/poc_capture.py; sends nothing. Advisory unless --strict (exit 2 when a film is missing)."""
+    pcm = _load_repo_script(repo, "scripts/poc_capture.py", "rs_cli_poc_capture")
+    if pcm is None:
+        print(ui.err(f"poc_capture.py not found at {repo / 'scripts' / 'poc_capture.py'}"))
+        return 2
+    if not getattr(args, "engagement", None):
+        print(ui.err("usage: redstrike poc-capture <eng> [--strict] [--plans] [--package] [--json]"))
+        return 2
+    eng_dir = resolve_engagement(repo, args.engagement)
+    if not eng_dir:
+        print(ui.err(f"engagement '{args.engagement}' not found under {repo / 'engagements'}"))
+        return 1
+    sub_argv = ["--engagement", str(eng_dir)]
+    for flag in ("strict", "plans", "package"):
+        if getattr(args, flag, False):
+            sub_argv.append("--" + flag)
+    if getattr(args, "as_json", False):
+        sub_argv.append("--json")
+    return pcm.main(sub_argv)
+
+
 # --- parser ----------------------------------------------------------------
 # A grouped quick-map of the subcommands for `--help` (argparse can't group subparsers natively).
 # A literal only — never reference a _LazyModule here; build_parser runs on every invocation.
@@ -4003,7 +4029,7 @@ commands by area:
   run & steer      run  approve  preauth  steer  retest  session  fleet
   engine & models  models  config
   governance       verify  status  digest  dag  kill-chain  workflow  mcp  state
-  evidence         proxy  browser  shell  scan
+  evidence         proxy  browser  shell  scan  poc-capture
   infra            container  egress  isolated-net  range
   console & dev    console  demo  skill  ci  completion  version"""
 
@@ -4608,6 +4634,20 @@ def build_parser() -> argparse.ArgumentParser:
     dgst.add_argument("--host", default=None, help="restrict the briefing to one host")
     dgst.add_argument("--json", action="store_true", dest="as_json")
 
+    pocc = sub.add_parser(
+        "poc-capture",
+        help="audit + package the DELIVERABLE PoC proof for confirmed findings: which browser-renderable "
+             "findings still need a screenshot+video, emit capture-plan skeletons for the gaps (--plans) + "
+             "a delivery manifest for reporting (--package). Read-only; advisory unless --strict")
+    pocc.add_argument("engagement", help="engagement id or path")
+    pocc.add_argument("--strict", action="store_true",
+                      help="gate: exit 2 when a browser-renderable confirmed finding lacks its screenshot+video")
+    pocc.add_argument("--plans", action="store_true",
+                      help="write capture-plan skeletons for browser findings missing their film")
+    pocc.add_argument("--package", action="store_true",
+                      help="write poc-capture/delivery_manifest.json (the artifacts reporting embeds)")
+    pocc.add_argument("--json", action="store_true", dest="as_json")
+
     scn = sub.add_parser(
         "scan",
         help="import a STATIC offline scanner run (nmap -oX / nuclei -jsonl / httpx -json / ffuf JSON) into "
@@ -4800,6 +4840,7 @@ _DISPATCH = {
     "isolated-net": cmd_isolated_net,
     "range": cmd_range,
     "digest": cmd_digest,
+    "poc-capture": cmd_poc_capture,
     "scan": cmd_scan,
     "fleet": cmd_fleet,
     "preauth": cmd_preauth,

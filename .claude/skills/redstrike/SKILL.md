@@ -485,6 +485,27 @@ Optionally record the measured state in the review's additive `diversity` object
   There is **no operator-accept hatch** (mirrors the cross-model secondary-review gate) — only the
   adversary's OWN `no_gaps_found` concession passes it, so the "done" claim can never be self-attested.
 
+## 3.6 Deliverable PoC capture — screenshot + video for confirmed findings (before reporting)
+A confirmed finding must ship **human-readable proof**, not just a request/response log. Run **`redstrike
+poc-capture --engagement <dir>`** (deterministic engine `scripts/poc_capture.py`): it classifies each
+confirmed finding as **browser-renderable** (XSS `alert()`, stored-XSS render, clickjacking redress, CSRF /
+open-redirect landing, CORS read — a **screenshot of the effect + a full `.mp4` PoC video** are the
+deliverable) or **terminal** (a request/response transcript or recorded cast suffices), and reports which
+browser findings still lack their screenshot+video.
+
+- **Film each `needs_capture` finding** by driving a real browser through **`redstrike-browser-exploit`**
+  (or `redstrike browser`) with the plan's **`record_video: true`** (`video_format: "mp4"`) + a `screenshot`
+  action over the visible effect — the driver deposits BOTH the `screenshot` and the `.mp4` `video` as
+  **sealed evidence** on the finding (`skills/_contract/browser-session.md`; ffmpeg-absent degrades to
+  `.webm`, never a missing film). A PoC video also earns the evidence-score browser-verification component.
+- **Recoverable, never silent.** When no browser backend is available (or a session is dead / the target
+  moved), the capture is a RECOVERABLE gap: `poc-capture --plans` writes a capture-plan skeleton per finding
+  for an operator to drive. It is **advisory** (never blocks the report); `--strict` turns it into a gate
+  when you want one. Surface the `needs_capture` list to the operator — do not swallow it.
+- **Package for delivery.** Then `redstrike poc-capture --engagement <dir> --package` writes
+  `poc-capture/delivery_manifest.json` — the per-finding screenshot/video/transcript artifacts
+  `redstrike-reporting` embeds (the still) / references (the video) in the evidence appendix.
+
 ## 4. Report
 `redstrike-reporting` consolidates accepted findings → `<engagement>/report/findings_consolidated.json`.
 Then `redstrike-engagement-docs` writes the full deliverable suite — the formal **report** + **attestation**

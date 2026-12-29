@@ -8,6 +8,19 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **`redstrike poc-capture` — deliverable-PoC capture-on-confirmation, wired end-to-end.** Builds on the
+  video-evidence foundation so a CONFIRMED finding ships human-readable proof. New deterministic engine
+  `scripts/poc_capture.py` + `redstrike poc-capture <eng> [--strict] [--plans] [--package] [--json]`
+  classifies each confirmed finding as browser-renderable (XSS/clickjacking/CSRF/open-redirect/CORS — wants
+  a screenshot + a full PoC video) or terminal (a request/response transcript / recorded cast suffices),
+  AUDITS which browser findings still lack their screenshot+video, emits a ready browser-driver capture-plan
+  skeleton per gap (`--plans`, `record_video` preset), and writes a delivery manifest for reporting
+  (`--package`). Advisory by default (a finding that couldn't be filmed is a recoverable gap — surfaced,
+  never a silent "no video"); `--strict` makes it a gate. Wired into the **orchestrator** (new §3.6, before
+  reporting), **`browser-exploit`** (sets `record_video: true` + a screenshot action when confirming a
+  browser-renderable finding), and **`reporting`** (embeds the screenshot still + references the video in
+  the evidence appendix, indexed by the delivery manifest).
+
 - **PoC `video` + `terminal_cast` evidence (deliverable proof — foundation).** Adds two first-class
   evidence artifact types so a confirmed finding can ship a human-readable PoC: `video` (a browser
   screencast of the exploit — e.g. an XSS `alert()` firing — finalized to `.mp4`, else `.webm`) and
