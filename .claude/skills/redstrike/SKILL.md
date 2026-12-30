@@ -90,6 +90,12 @@ blocker). This is an ASK + a directive — the coverage-map representation is en
 `redstrike-osint` (passive) → `redstrike-host-discovery` → `redstrike-content-discovery`
 (builds the custom wordlist) → `redstrike-js-analysis` *(CONDITIONAL — only if the target serves
 client-side JS; for a pure API / JS-less target, skip it with an explicit N/A note)*.
+When host-discovery surfaces a **non-web service** (SMB/LDAP/SNMP/NFS/FTP/SMTP/DB/Kerberos/SSH/RDP), also run
+`redstrike-service-enum` — the interrogation layer below host-discovery's banner detection. It consumes the
+service inventory (does NOT re-scan ports), runs the safe read-only probe per service, and routes leads to
+`exposed-surface`/`credential-access`/`ad-initial-access`/`ldap-injection`/`nosql-injection` (+ emits
+`tech:ldap`/`tech:nosql`/`asset:idp-tenant`/`endpoint:api` from confirmed evidence). It is **CONDITIONAL** —
+on a pure-web target it skips with an explicit N/A note.
 Run `redstrike-cve-intelligence` to prioritize.
 
 **Content-discovery MUST declare its recon DEPTH per live host (discovery-completeness floor).** A premature

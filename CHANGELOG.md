@@ -8,6 +8,19 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **`service-enum` — non-web service enumeration recon feeder (closes the internal/network footprinting
+  gap).** The interrogation layer below `host-discovery`'s port/banner detection: for each non-web service
+  host-discovery surfaces (SMB/LDAP/SNMP/NFS/FTP/SMTP/DB/Kerberos/SSH/RDP), it runs the safe, read-only,
+  scope-gated probe — SMB null-session + share list, LDAP anonymous bind, SNMP default-community system walk,
+  NFS `showmount`, FTP-anon, SMTP VRFY/EXPN + relay self-test, DB version ping, Kerberos pre-auth user-enum.
+  It **consumes** the service inventory (does NOT re-scan ports), emits `services.json` + `service_leads.json`
+  + `source_provenance.json`, and **routes leads** to their owning executors
+  (`exposed-surface`/`credential-access`/`ad-initial-access`/`ldap-injection`/`nosql-injection`) while emitting
+  `tech:ldap`/`tech:nosql`/`asset:idp-tenant`/`endpoint:api` from *confirmed* evidence — zero new signal
+  vocabulary. The feeder **routes, never detonates** (no crack/brute/dump/mount/write/query/inject here).
+  CONDITIONAL — skips with an explicit N/A note on a pure-web target. Recon feeder (SKILL.md + checklist.md +
+  review.md + refs, no reviewer); added to `routing-map.json` signal_sources and the orchestrator recon chain;
+  README counts updated (139 skills / 34 review-only feeders).
 - **`esi-injection` — Edge-Side Includes (ESI) injection hunt (new vuln class).** Closes a real web-class
   gap: an attacker input reflected into a response that an ESI-capable surrogate/edge cache
   (Varnish/Akamai/Fastly/Squid/Oracle) parses, so attacker `<esi:…>` markup executes at the edge. Full
