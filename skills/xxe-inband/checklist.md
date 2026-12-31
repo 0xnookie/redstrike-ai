@@ -6,6 +6,7 @@
 - [ ] Approval obtained (RoE — file read / SSRF)
 
 ## Confirm (benign)
+- [ ] XML payload tried across ALL XML-accepting carriers + content-type pivot (request body/SOAP + SVG/XLSX/DOCX upload; send XML to a JSON-or-XML endpoint) per `_contract/injection-surfaces.md`, not just the one obvious field
 - [ ] External entity → benign file (/etc/hostname) or in-scope internal URL
 - [ ] Reflected content read (direct or error-based)
 - [ ] SSRF-via-XXE noted (hand metadata to ssrf-cloud)

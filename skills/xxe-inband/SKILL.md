@@ -9,7 +9,7 @@
 - **TOOLS:** interceptor, `xxe-context/refs/xxe_payloads.md`.
 - **GOAL:** Confirm XXE where an external entity is resolved AND its content is reflected in-band (benign file read / internal fetch). Done = checklist `- [x]`, review passes, findings accepted + approved.
 - **OUTPUT:** `xxe_tests.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `xxe_context.json` (inband sinks) + `scope.yaml`. `refs/` = `xxe-context/refs/`. Chains FROM `xxe-context`; chains TO `reporting` (SSRF-via-XXE → `ssrf-cloud`).
+- **DATA / RAG:** inputs = `xxe_context.json` (inband sinks) + `scope.yaml`. `refs/` = `xxe-context/refs/` + `_contract/injection-surfaces.md` (XXE's carrier is ANY XML-parsed body — request body/SOAP + SVG/XLSX/DOCX uploads + the content-type pivot: send XML to a JSON-or-XML endpoint, not just the one obvious field). Chains FROM `xxe-context`; chains TO `reporting` (SSRF-via-XXE → `ssrf-cloud`).
 - **DECOMPOSITION:** this IS the in-band variant.
 
 ## Goal

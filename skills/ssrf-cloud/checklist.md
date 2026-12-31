@@ -6,6 +6,7 @@
 - [ ] Approval obtained (RoE — metadata creds)
 
 ## Reach (scope-gated)
+- [ ] Sink driven across ALL URL-valued carriers (query/body/JSON/path + `X-Forwarded-Host`/`Forwarded`/`Referer` + webhook/callback fields) per `_contract/injection-surfaces.md`, not only GET
 - [ ] Metadata endpoint reached via the sink
   - [ ] IMDSv2 token / required header handled
 - [ ] Credentials / token retrieved (stored REDACTED)

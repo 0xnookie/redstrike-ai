@@ -10,7 +10,7 @@
 - **TOOLS:** interceptor, `curl`, `ssrf-context/refs/ssrf_payloads.md`; response-diffing.
 - **GOAL:** Confirm SSRF where the server fetches an attacker-chosen internal/unauthorized target AND the response (or an observable differential) comes back in-band, proving internal access. Done = checklist `- [x]`, review passes, findings accepted + **approved**.
 - **OUTPUT:** `ssrf_targets.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `ssrf_context.json` (inband sinks + internal_targets) + `scope.yaml`. `refs/` = the feeder's `ssrf-context/refs/`. Chains FROM `ssrf-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `ssrf_context.json` (inband sinks + internal_targets) + `scope.yaml`. `refs/` = the feeder's `ssrf-context/refs/` + `_contract/injection-surfaces.md` (the SSRF URL can arrive on ANY carrier — query/body/JSON/path + `X-Forwarded-Host`/`Forwarded`/`Referer` headers + webhook/callback config fields, not just GET). Chains FROM `ssrf-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the in-band variant.
 
 ## Goal

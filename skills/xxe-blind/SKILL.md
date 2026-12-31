@@ -10,7 +10,7 @@
 - **TOOLS:** interceptor, OOB host serving a DTD (`interactsh`/own server), `xxe-context/refs/xxe_payloads.md`.
 - **GOAL:** Confirm blind XXE — the parser fetches an external DTD / entity from the attacker — via an attributable OOB callback, optionally exfiltrating a benign file. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `oob_config.json`, `xxe_tests.jsonl`, `callbacks.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `xxe_context.json` (blind sinks) + `scope.yaml` (`oob.collaborator` required). `refs/` = `xxe-context/refs/`. Chains FROM `xxe-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `xxe_context.json` (blind sinks) + `scope.yaml` (`oob.collaborator` required). `refs/` = `xxe-context/refs/` + `_contract/injection-surfaces.md` (XXE's carrier is ANY XML-parsed body — request body/SOAP + SVG/XLSX/DOCX uploads + the content-type pivot: send XML to a JSON-or-XML endpoint, not just the one obvious field). Chains FROM `xxe-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the blind variant.
 
 ## Goal

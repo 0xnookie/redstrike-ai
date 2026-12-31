@@ -6,6 +6,7 @@
 - [ ] OOB listener up (token scheme); oob.collaborator confirmed
 
 ## Probe
+- [ ] Token-tagged fetch tried across ALL URL-valued carriers (query/body/JSON/path + `X-Forwarded-Host`/`Forwarded`/`Referer` + webhook/callback fields) per `_contract/injection-surfaces.md`, not only GET
 - [ ] Token-tagged fetch URLs sent per sink
 - [ ] Callbacks correlated (token → sink, egress IP)
 - [ ] Internal reachability probed by timing (optional, in-scope)

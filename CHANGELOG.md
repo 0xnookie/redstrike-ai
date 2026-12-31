@@ -54,6 +54,11 @@ and extracts the matching section below for GitHub Release notes.
   (SQLi → body/JSON/cookie/path-id/`X-Forwarded-For`; command-injection → body/JSON + `UA`/`Referer`/
   `X-Forwarded-For` into log/shell tools + upload filename; LDAP → login/search FORM fields + query; NoSQL →
   body/JSON operator injection + the form↔JSON content-type pivot). Template wiring only.
+- **Injection-surfaces rollout, batch 3 — SSRF / XXE family.** Wired `ssrf-inband`, `ssrf-blind`,
+  `ssrf-cloud`, `xxe-inband`, and `xxe-blind` to the `_contract/injection-surfaces.md` standard (DATA-RAG refs
+  + a carrier checklist line each). SSRF → the URL can arrive on any carrier (query/body/JSON/path +
+  `X-Forwarded-Host`/`Forwarded`/`Referer` headers + webhook/callback config fields); XXE → any XML-parsed body
+  (request body/SOAP + SVG/XLSX/DOCX uploads + the form↔XML content-type pivot). Template wiring only.
 - **`esi-injection` now enumerates ALL injection surfaces, not just GET params.** Added `esi_techniques.md`
   §0.5 (injection surfaces — where to place the ESI payload): query/body/JSON/path, **request headers**
   (`User-Agent`/`Referer`/`X-Forwarded-Host`/`X-Forwarded-For`/`Host`/`Origin`/`Cookie`/custom `X-*`, the

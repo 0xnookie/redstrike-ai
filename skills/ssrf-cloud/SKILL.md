@@ -10,7 +10,7 @@
 - **TOOLS:** `curl`/interceptor, `refs/metadata_endpoints.md`; provider identity check (benign).
 - **GOAL:** Confirm SSRF reaches the cloud metadata service AND yields sensitive instance credentials/tokens — redacted — proving a path to cloud compromise. Done = checklist `- [x]`, review passes, findings accepted + **approved**.
 - **OUTPUT:** `metadata_probes.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `ssrf_context.json` (cloud sinks, `internal_targets`) + `js-analysis/out/<site>/analysis/site-summary.md` (cloud provider / stack) + `scope.yaml`. `refs/` = `metadata_endpoints.md` + the feeder's `ssrf-context/refs/`. Chains FROM `ssrf-context`; chains TO `reporting` + (tier-3 Exploit Generator).
+- **DATA / RAG:** inputs = `ssrf_context.json` (cloud sinks, `internal_targets`) + `js-analysis/out/<site>/analysis/site-summary.md` (cloud provider / stack) + `scope.yaml`. `refs/` = `metadata_endpoints.md` + the feeder's `ssrf-context/refs/` + `_contract/injection-surfaces.md` (the SSRF URL can arrive on ANY carrier — query/body/JSON/path + `X-Forwarded-Host`/`Forwarded`/`Referer` headers + webhook/callback config fields, not just GET). Chains FROM `ssrf-context`; chains TO `reporting` + (tier-3 Exploit Generator).
 - **DECOMPOSITION:** this IS the cloud-metadata variant.
 
 ## Goal
