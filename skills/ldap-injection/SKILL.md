@@ -7,7 +7,7 @@
 - **TOOLS:** interceptor, `refs/ldap_payloads.md`.
 - **GOAL:** Confirm LDAP injection — filter manipulation that bypasses authentication or enumerates directory data — benignly. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `ldap_tests.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `js-analysis/out/<site>/findings/params.jsonl` (login/search/filter params) + `js-analysis/out/<site>/analysis/site-summary.md` (LDAP/AD-backed) + `scope.yaml`. `refs/` = `ldap_payloads.md`. Chains FROM recon; chains TO `reporting`.
+- **DATA / RAG:** inputs = `js-analysis/out/<site>/findings/params.jsonl` (login/search/filter params) + `js-analysis/out/<site>/analysis/site-summary.md` (LDAP/AD-backed) + `scope.yaml`. `refs/` = `ldap_payloads.md` + `_contract/injection-surfaces.md` (test every carrier feeding the directory filter — login/search FORM fields + query params (the classic auth-bypass surface) + any cookie/header that reaches the LDAP query, not just GET). Chains FROM recon; chains TO `reporting`.
 - **DECOMPOSITION:** n/a (atomic).
 
 ## Goal

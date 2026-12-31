@@ -9,7 +9,7 @@
 - **TOOLS:** interceptor, OOB (`interactsh`), `injection-context/refs/injection_payloads.md`, timing.
 - **GOAL:** Confirm OS command injection via a BENIGN proof of execution (OOB or timing) — never a destructive command. Done = checklist `- [x]`, review passes, findings accepted + approved.
 - **OUTPUT:** `command_tests.jsonl`, `callbacks.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `injection_context.json` (command sinks) + `scope.yaml` (`oob.collaborator`). `refs/` = `injection-context/refs/`. Chains FROM `injection-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `injection_context.json` (command sinks) + `scope.yaml` (`oob.collaborator`). `refs/` = `injection-context/refs/` + `_contract/injection-surfaces.md` (test each sink across ALL carriers — query/body/JSON/path/filename/header, not just GET; highest-yield: body/JSON, `User-Agent`/`Referer`/`X-Forwarded-For` reflected into a shell by log processors & `ping`/`host` tools, upload filename). Chains FROM `injection-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the command-injection variant.
 
 ## Goal

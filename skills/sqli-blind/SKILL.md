@@ -9,7 +9,7 @@
 - **TOOLS:** interceptor, `sqli-context/refs/sqli_payloads.md`, `sqlmap --technique=BT --risk=1`, OOB host; timing/response-diff.
 - **GOAL:** Confirm blind SQLi via reproducible boolean/time differentials (or OOB), inferring a minimal benign fact. Done = checklist `- [x]`, review passes, findings accepted + approved.
 - **OUTPUT:** `inferences.jsonl`, `callbacks.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `sqli_context.json` (blind points) + `scope.yaml` (`oob.collaborator`). `refs/` = `sqli-context/refs/`. Chains FROM `sqli-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `sqli_context.json` (blind points) + `scope.yaml` (`oob.collaborator`). `refs/` = `sqli-context/refs/` + `_contract/injection-surfaces.md` (test each blind point across ALL carriers — query/body/JSON/path id/cookie/header, not just GET; highest-yield for SQLi: body/JSON API fields, cookies, path id, `X-Forwarded-For` into logging). Chains FROM `sqli-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the blind variant.
 
 ## Goal

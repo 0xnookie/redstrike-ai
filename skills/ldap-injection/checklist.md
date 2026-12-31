@@ -6,6 +6,7 @@
 - [ ] Approval obtained (RoE)
 
 ## Inject (scope-gated, benign)
+- [ ] Injection tested across ALL carriers feeding the directory filter (login/search FORM fields + query params + any cookie/header reaching the LDAP query) per `_contract/injection-surfaces.md`, not only GET
 - [ ] Auth-bypass filter injection ( * , *)(uid=*))(|(uid=* , admin)(&) )
 - [ ] Wildcard enumeration ( * )
 - [ ] Blind boolean (attribute presence)

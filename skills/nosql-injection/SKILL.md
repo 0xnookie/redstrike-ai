@@ -7,7 +7,7 @@
 - **TOOLS:** interceptor, `nosqlmap` (confirm manually), `refs/nosql_payloads.md`.
 - **GOAL:** Confirm NoSQL injection — operator/syntax injection that bypasses auth or manipulates a query to return unauthorized data — benignly. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `nosql_tests.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `js-analysis/out/<site>/findings/params.jsonl` + `content-discovery` + `js-analysis/out/<site>/analysis/site-summary.md` (Mongo/Couch/etc.) + `scope.yaml`. `refs/` = `nosql_payloads.md`. Chains FROM recon; chains TO `reporting`.
+- **DATA / RAG:** inputs = `js-analysis/out/<site>/findings/params.jsonl` + `content-discovery` + `js-analysis/out/<site>/analysis/site-summary.md` (Mongo/Couch/etc.) + `scope.yaml`. `refs/` = `nosql_payloads.md` + `_contract/injection-surfaces.md` (test every carrier + the content-type pivot — query/body-JSON/form-array-bracket/cookie/header, and send JSON to a form endpoint; operator injection `$ne`/`$gt` needs a structured carrier, so the body/JSON surface is highest-yield here, not just GET). Chains FROM recon; chains TO `reporting`.
 - **DECOMPOSITION:** n/a (atomic).
 
 ## Goal
