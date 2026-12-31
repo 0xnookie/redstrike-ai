@@ -6,6 +6,8 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 ### Added
 
 - **`service-enum` — non-web service enumeration recon feeder (closes the internal/network footprinting
