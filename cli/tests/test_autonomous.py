@@ -13,6 +13,7 @@ from redstrike_cli import approvals, autorun, engagement, launch, roe, settings,
 from redstrike_cli.hooks import scope_gate as sg  # noqa: E402
 import redstrike_cli.__main__ as M  # noqa: E402
 from redstrike_cli.__main__ import main  # noqa: E402
+from redstrike_cli.commands import run as _runmod  # noqa: E402  (cmd_run resolves the autonomous entry points here)
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]  # worktree/repo root holding scripts/
 
@@ -405,16 +406,17 @@ class TestAutoResumeDefault(unittest.TestCase):
 
     def _run(self, repo, eid, *extra):
         # stub BOTH autonomous entry points so the dispatch is observable without a real engine/loop.
-        orig_sup, orig_solo = M._run_autonomous_supervised, M._run_autonomous
-        M._run_autonomous_supervised = lambda *a, **k: 42   # the supervised (auto-resume) path
-        M._run_autonomous = lambda *a, **k: 7               # the one-shot (single drive) path
+        # cmd_run resolves them as module globals of redstrike_cli.commands.run, so patch them there.
+        orig_sup, orig_solo = _runmod._run_autonomous_supervised, _runmod._run_autonomous
+        _runmod._run_autonomous_supervised = lambda *a, **k: 42   # the supervised (auto-resume) path
+        _runmod._run_autonomous = lambda *a, **k: 7               # the one-shot (single drive) path
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = main(["--repo", str(repo), "--no-color", "--no-banner", "run", eid, "--autonomous", *extra])
             return rc
         finally:
-            M._run_autonomous_supervised, M._run_autonomous = orig_sup, orig_solo
+            _runmod._run_autonomous_supervised, _runmod._run_autonomous = orig_sup, orig_solo
 
     def test_autonomous_defaults_to_supervised(self):
         repo, eid = self._init_engagement()
