@@ -6,6 +6,7 @@
 - [ ] Approval obtained (RoE)
 
 ## Confirm (benign)
+- [ ] Traversal tested across ALL carriers (path segment + filename/download params + `X-Forwarded-*`/`Referer` logged-then-included for LFI log-poison) per `_contract/injection-surfaces.md`, not only the GET param
 - [ ] Distinguished SERVER-side file-read traversal (here) from CLIENT-side CSPT — a `../` in front-end-built request paths redirects an authenticated same-origin request, it does NOT read a server file; route that to ../csrf/refs/client_side_path_traversal.md
 - [ ] Traversed to a benign marker outside base dir (encodings/bypasses)
 - [ ] Nginx alias off-by-slash tested: `curl --path-as-is http://target/prefix../etc/passwd` for every directory-style endpoint (location without trailing slash + alias with trailing slash = traversal)

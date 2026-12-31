@@ -9,7 +9,7 @@
 - **TOOLS:** interceptor, `file-context/refs/file_payloads.md`.
 - **GOAL:** Confirm path traversal / LFI — read a file outside the intended directory (benign marker) — and, for include sinks, assess LFI-to-RCE benignly. Done = checklist `- [x]`, review passes, findings accepted + approved.
 - **OUTPUT:** `traversal_tests.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `file_context.json` (read/include sinks) + `scope.yaml`. `refs/` = `file-context/refs/`. Chains FROM `file-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `file_context.json` (read/include sinks) + `scope.yaml`. `refs/` = `file-context/refs/` + `_contract/injection-surfaces.md` (test traversal across ALL carriers — path segment + filename/download params + `X-Forwarded-*`/`Referer` logged-then-included for LFI log-poison, not just the GET param). Chains FROM `file-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the traversal/LFI variant.
 
 ## Goal
