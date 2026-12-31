@@ -59,6 +59,14 @@ and extracts the matching section below for GitHub Release notes.
   + a carrier checklist line each). SSRF → the URL can arrive on any carrier (query/body/JSON/path +
   `X-Forwarded-Host`/`Forwarded`/`Referer` headers + webhook/callback config fields); XXE → any XML-parsed body
   (request body/SOAP + SVG/XLSX/DOCX uploads + the form↔XML content-type pivot). Template wiring only.
+- **Injection-surfaces rollout, batch 4 (final) — template / path / redirect family.** Wired `ssti`,
+  `path-traversal-lfi`, `crlf-injection`, and `open-redirect` to the `_contract/injection-surfaces.md`
+  standard (DATA-RAG refs + a carrier checklist line each): SSTI → body/JSON + `UA`/`Referer` into
+  server-rendered error/email templates; path-traversal-lfi → path segment + filename/download params +
+  `X-Forwarded-*`/`Referer` log-poison; crlf-injection → every carrier reaching a response-header sink; 
+  open-redirect → query/body/path redirect params + `Host`/`X-Forwarded-Host`/`Referer`. **This completes the
+  framework-wide "cover all injection surfaces" pass** — every injection/reflection executor now tests the full
+  carrier set (query/body/JSON/path/headers/cookies/stored), not just GET params. Template wiring only.
 - **`esi-injection` now enumerates ALL injection surfaces, not just GET params.** Added `esi_techniques.md`
   §0.5 (injection surfaces — where to place the ESI payload): query/body/JSON/path, **request headers**
   (`User-Agent`/`Referer`/`X-Forwarded-Host`/`X-Forwarded-For`/`Host`/`Origin`/`Cookie`/custom `X-*`, the

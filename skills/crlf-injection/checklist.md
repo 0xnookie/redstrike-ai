@@ -8,6 +8,7 @@
 - [ ] Approval obtained (RoE — active CRLF probe; a split can touch a shared cache)
 
 ## Inject (scope-gated, benign, self-scoped with a unique cache-buster)
+- [ ] Probed across ALL carriers reaching a header sink (redirect/`next`/`url` params on query/body/path + `Host`/`X-Forwarded-Host` + `Referer`) per `_contract/injection-surfaces.md`, not only GET
 - [ ] Header-add probe (`%0d%0aX-CRLF-Test:<marker>`; LF-only → CRLF → double-encoded → null-byte-prefixed)
 - [ ] `Set-Cookie` injection probe
 - [ ] Response-split probe (self-scoped cache-buster; no full malicious second response served to others)

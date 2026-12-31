@@ -8,6 +8,7 @@
 - [ ] Templated routes (`/x/{seg}`) expanded to their REAL crawl segment values (no synthetic-value generalization)
 
 ## Probe
+- [ ] Redirect sink tested across ALL carriers (query/body/path redirect params + `Host`/`X-Forwarded-Host`/`Referer` headers) per `_contract/injection-surfaces.md`, not only GET
 - [ ] Mechanism per param (Location 3xx / JS location / meta refresh)
 - [ ] Reflection-without-`Location` escalated to a browser/DOM check (never a curl-only NOT_VULN)
 - [ ] Payloads tested

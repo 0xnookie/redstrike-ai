@@ -9,7 +9,7 @@
 - **TOOLS:** interceptor, `injection-context/refs/injection_payloads.md`, `tplmap` (careful, confirm manually).
 - **GOAL:** Confirm server-side template injection (expression evaluated server-side) and assess escalation to RCE, with BENIGN proofs. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `probes.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `injection_context.json` (template sinks) + `scope.yaml` (`oob.collaborator`). `refs/` = `injection-context/refs/`. Chains FROM `injection-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `injection_context.json` (template sinks) + `scope.yaml` (`oob.collaborator`). `refs/` = `injection-context/refs/` + `_contract/injection-surfaces.md` (test each template sink across ALL carriers — query/body/JSON/path + `User-Agent`/`Referer` reflected into server-rendered error/email templates, not just GET). Chains FROM `injection-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the SSTI variant.
 
 ## Goal
