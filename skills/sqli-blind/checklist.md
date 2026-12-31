@@ -6,6 +6,7 @@
 - [ ] Approval obtained (RoE)
 
 ## Confirm (read-only)
+- [ ] Injection point tested across ALL carriers it can arrive on (query/body/JSON field/path id/cookie/header e.g. `X-Forwarded-For`) per `_contract/injection-surfaces.md`, not only the GET param
 - [ ] Boolean differential reproducible (1=1 vs 1=2)
 - [ ] Time-based confirmed (conditional SLEEP; baseline vs delayed, repeated)
 - [ ] OOB attempted where supported

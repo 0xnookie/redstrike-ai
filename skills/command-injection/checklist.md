@@ -6,6 +6,7 @@
 - [ ] Approval obtained (RoE — RCE class)
 
 ## Confirm (benign)
+- [ ] Sink tested across ALL carriers it can arrive on (query/body/JSON/path/upload filename/header — `User-Agent`·`Referer`·`X-Forwarded-For` into log/shell tools) per `_contract/injection-surfaces.md`, not only GET
 - [ ] Execution confirmed via OOB (;curl http://OOB/) or timing (;sleep 5)
 - [ ] OOB callback correlated (token → sink)
 - [ ] OS + injection context identified (direct / argument / blind)

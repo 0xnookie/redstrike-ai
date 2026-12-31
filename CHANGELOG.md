@@ -48,6 +48,12 @@ and extracts the matching section below for GitHub Release notes.
   `sqli-inband` and `xss-reflected` (the two archetypes — server-side injection + reflection, both previously
   GET-centric); the remaining injection executors are wired in follow-up batches. No routing/reviewer/schema
   change; `validate.py` does not gate `_contract/*.md`.
+- **Injection-surfaces rollout, batch 2 — server-side injection family.** Wired `sqli-blind`,
+  `command-injection`, `ldap-injection`, and `nosql-injection` to the `_contract/injection-surfaces.md`
+  standard (DATA-RAG refs + a carrier checklist line each), each with its class-specific highest-yield carriers
+  (SQLi → body/JSON/cookie/path-id/`X-Forwarded-For`; command-injection → body/JSON + `UA`/`Referer`/
+  `X-Forwarded-For` into log/shell tools + upload filename; LDAP → login/search FORM fields + query; NoSQL →
+  body/JSON operator injection + the form↔JSON content-type pivot). Template wiring only.
 - **`esi-injection` now enumerates ALL injection surfaces, not just GET params.** Added `esi_techniques.md`
   §0.5 (injection surfaces — where to place the ESI payload): query/body/JSON/path, **request headers**
   (`User-Agent`/`Referer`/`X-Forwarded-Host`/`X-Forwarded-For`/`Host`/`Origin`/`Cookie`/custom `X-*`, the
