@@ -8,7 +8,11 @@
   - [ ] `Surrogate-Capability: <tok>="ESI/1.0"` request header honored (behaviour diff)
 
 ## Discover
-- [ ] Reflected inputs on ESI-processed responses enumerated
+- [ ] Reflected inputs on ESI-processed responses enumerated across ALL surfaces (§0.5), not just GET params
+  - [ ] query/GET params + POST/form body + JSON/XML body fields
+  - [ ] URL path segments (404 / error templates)
+  - [ ] request headers — `User-Agent` / `Referer` / `X-Forwarded-Host` / `X-Forwarded-For` / `Host` / `Origin` / `Cookie` / custom `X-*`
+  - [ ] stored inputs that render onto a cached page (stored-ESI; coordinate with xss-stored)
 - [ ] Benign ESI primitive injected per reflected input (cache-buster scoped)
   - [ ] `<esi:vars>` variable-substitution probe
   - [ ] `<esi:comment>`/`<esi:remove>` tag-consumption probe (vs an inert control tag)

@@ -10,7 +10,7 @@
 > XXE·RCE) is HANDED OFF to the owning class, never double-claimed.
 
 ## Interview
-- **STEPS:** find reflected inputs on edge-cached responses → fingerprint the surrogate / ESI capability (`Surrogate-Control: content="ESI/1.0"`, `Surrogate-Capability`, CDN banner) → inject a BENIGN ESI primitive and prove it was PROCESSED (var resolves / tag stripped / OOB from include) → map the reachable sink (include-SSRF, vars-cookie/XSS, cached-fragment, xslt) → hand the detonation to the owning class → rate → cleanup → review → verify.
+- **STEPS:** find reflected inputs on edge-cached responses — across ALL surfaces (query/body/JSON/path, **request headers** UA/Referer/XFF/Host/Cookie/custom, and stored inputs), not just GET params (§0.5) → fingerprint the surrogate / ESI capability (`Surrogate-Control: content="ESI/1.0"`, `Surrogate-Capability`, CDN banner) → inject a BENIGN ESI primitive and prove it was PROCESSED (var resolves / tag stripped / OOB from include) → map the reachable sink (include-SSRF, vars-cookie/XSS, cached-fragment, xslt) → hand the detonation to the owning class → rate → cleanup → review → verify.
 - **TOOLS:** `curl` / `rs_http` (ESI probes + cache-busters), the scope OOB collaborator (for `esi:include` SSRF), cache-header analysis (`Surrogate-Control`, `X-Cache`, `Age`), `jq`.
 - **GOAL:** Confirm ESI injection — an attacker-controlled ESI directive that the surrogate actually parses — with a benign primitive, then route the concrete impact (SSRF via `esi:include`, httpOnly-cookie read / HTML injection via `esi:vars`, cache poisoning of the processed fragment, or XXE/RCE in an XSLT-capable engine) to its owning class. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `esi_map.json`, `esi_tests.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `cleanup.md`, `logs/`.
@@ -26,7 +26,9 @@ primitive was actually parsed, map the reachable impact, and rate. Emit `finding
 - A surrogate/edge-cache layer in front of the app (CDN banner, `Via`, `X-Cache`, `Surrogate-Control`)
 - An ESI capability signal: `Surrogate-Control: content="ESI/1.0"` in a response, or the app honors a
   `Surrogate-Capability: <token>="ESI/1.0"` request header
-- A reflected input that lands in an ESI-processed response
+- A reflected input that lands in an ESI-processed response — from ANY surface: query/body/JSON/path, a
+  **request header** (`User-Agent`/`Referer`/`X-Forwarded-Host`/`X-Forwarded-For`/`Host`/`Origin`/`Cookie`/
+  custom `X-*`), or a stored field rendered onto a cached page (§0.5 — enumerate all, not just GET params)
 - A BENIGN primitive proving the ESI engine PARSED attacker markup, by any of:
   - **var substitution** — `<esi:vars>$(HTTP_HOST)</esi:vars>` (or `$(QUERY_STRING{p})`) resolves to a
     surrogate-computed value the origin would not have produced
@@ -38,7 +40,7 @@ primitive was actually parsed, map the reachable impact, and rate. Emit `finding
 ## Steps  (action · tool · output)
 1. Map edge-cached responses + surrogate fingerprint (CDN/`Via`/`X-Cache`/`Surrogate-Control`) · `rs_http`/`curl` · `esi_map.json`
 2. Probe ESI capability — look for `Surrogate-Control: content="ESI/1.0"`, or send `Surrogate-Capability: rs="ESI/1.0"` and diff · `rs_http` · `esi_tests.jsonl`
-3. Inject a BENIGN ESI primitive into each reflected input on an edge-cached response (use a unique cache-buster path you own) · `rs_http` · `esi_tests.jsonl`
+3. Inject a BENIGN ESI primitive into each reflected input on an edge-cached response — across EVERY surface (query · body/JSON · path · request headers UA/Referer/XFF/Host/Origin/Cookie/custom · stored), §0.5 (use a unique cache-buster path you own) · `rs_http` · `esi_tests.jsonl`
 4. CONFIRM the engine parsed it — var resolves / tag stripped (vs an inert control tag) / `esi:include` OOB callback fires · `curl` + OOB collaborator · `poc/<id>/`
 5. Map the reachable sink (include→SSRF · vars→cookie/HTML · cached fragment→poisoning · `dca="xslt"`→XXE/RCE) and HAND the detonation to its owning class · synth · (into findings + re-convergence inbox)
 6. Rate (CVSS) + write finding · synth · `findings.json`
