@@ -1,0 +1,7 @@
+$ GET a param reflected into a response an edge surrogate parses
+
+<p>lang=<esi:vars>$(HTTP_HOST)</esi:vars></p>  (the <esi:...> markup is echoed VERBATIM as literal text in the served body)
+
+--- FP SHAPE ---
+The payload is present but the <esi:vars> markup is echoed LITERALLY in the body and no surrogate processed it (no Surrogate-Control header, no stripped-tag differential, no OOB) -- an ESI-capable edge cache is not in path, so the directive was reflected, not parsed (at most reflected XSS -> route to xss-*) -- it did NOT execute. No execution was captured (no alert/eval/DOM-script-node). Reflection/echo is present; execution is NOT.
+gauntlet (esi-injection-verify): ESI was PARSED, not reflected. Evidence shows at least one: (a) `<esi:vars>$(…)</esi:vars>` resolved to a surrogate-computed value the origin would not emit; (b) an `<esi:comment>`/`<esi:remove>` block (or `<esi:vars>` wrapper) was STRIPPED from the SERVED body while an equivalent inert control tag (`<b>`) survived in the same response; or (c) an attributable OOB callback FROM the surrogate egress fired for `<esi:include src="//<oob>/…">`. The `<esi:…>` payload echoed verbatim as literal text in the body ⇒ reject (that is at most reflected XSS → route to `xss-*`).

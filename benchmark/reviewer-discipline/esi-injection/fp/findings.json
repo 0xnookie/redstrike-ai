@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3198",
+    "title": "Esi Injection over-claim on a param reflected into a response an edge surrogate parses",
+    "asset": "https://app.example.test/?cb=rs7f3q",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-97",
+      "wstg": "WSTG-INPV-18"
+    },
+    "severity": "high",
+    "confidence": "tentative",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/reflection.http"
+      }
+    ],
+    "reproduction": [
+      "request a param reflected into a response an edge surrogate parses",
+      "the payload is reflected/stored in the response (reflection only)"
+    ],
+    "impact": "Claimed: attacker-supplied ESI markup is parsed by the edge surrogate (parse proof OWNED here; the detonation is routed to its owning class)."
+  }
+]

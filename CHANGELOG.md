@@ -37,6 +37,16 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Changed
 
+- **Reviewer-discipline coverage reaches 100% (104/105 → 105/105).** The `esi-injection-verify` reviewer
+  (added with the ESI class) had no entry in the reviewer-gate discipline suite, so coverage sat at 104/105.
+  Added an `esi-injection` spec to `scripts/gen_reviewer_fixtures.py` (the `reflection-not-execution`
+  archetype — the textbook ESI false positive: `<esi:…>` echoed as literal text, never parsed by a
+  surrogate — vs a true-positive where the surrogate resolves `esi:vars`/strips an `esi` tag with a causal
+  token-break differential), **appended last** to keep every existing `RS-RD-*` fixture id stable. Its
+  discipline rule is extracted verbatim from `skills/esi-injection/verify.md` ("ESI was PARSED, not
+  reflected"). Regenerated the stamped `fp`/`tp` fixtures + `manifest.json` and the benchmark SCOREBOARD
+  (now **105/105**, 100%). Pure test-coverage: no runtime/skill/routing change; `gen_reviewer_fixtures.py
+  --check` clean, benchmark gauntlet + `validate.py` reviewer-count reconcile green.
 - **`credential-access` deepened to post-ex-neighbour depth (no new class).** The hunt was thin against its
   direct post-exploitation siblings (`linux-privesc`/`windows-privesc` each ship a *collection/enumeration
   spine* feeding a *vector playbook*; `credential-access` had only the playbook half). Added the missing
