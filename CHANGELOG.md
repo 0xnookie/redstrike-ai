@@ -37,6 +37,22 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Changed
 
+- **`credential-access` deepened to post-ex-neighbour depth (no new class).** The hunt was thin against its
+  direct post-exploitation siblings (`linux-privesc`/`windows-privesc` each ship a *collection/enumeration
+  spine* feeding a *vector playbook*; `credential-access` had only the playbook half). Added the missing
+  **collection spine** `refs/credential_collection.md` — the lowest-risk-first, EDR-aware methodology for
+  locating and SAFELY collecting hash/ticket/token material (Linux shadow/SSSD/keyring, Windows/AD
+  SAM/LSA/DCC2 offline-export, Kerberos ccache/keytab, app/CI config secrets, cloud/token caches, browser &
+  OS secret managers) with a strict redact-fingerprint / delete-after / one-benign-proof discipline and an
+  explicit collection→crack/guess feed contract (`cred_enum.json` / `cred_tests.jsonl` shapes). Expanded
+  `refs/credential_access.md` with three extended-arsenal sections it lacked: a **hash-identification fast
+  path** (identify the format before burning the crack budget), **ticket & token reuse** (pass-the-hash
+  /-ticket /-cookie /-token as capability-only, proven-live-then-handed-off, never operated here), and the
+  **cross-protocol credential-reuse matrix** (the pivot: a credential recovered in one place → where it
+  likely reuses → one benign proof → hand to the owning skill). Wired both refs into `SKILL.md`
+  (steps/tools/DATA-RAG) and the `checklist.md` ledger. Refs-only + template wiring — no routing, signal,
+  artifact-manifest, reviewer, or finding-schema change; the published `.claude/skills` pointer already
+  references `skills/credential-access/refs/` generically.
 - **CLI `__main__.py` split into a `commands/` package (behaviour-preserving refactor).** The ~5,000-line
   launcher monolith is decomposed by concern: argument parsing moves to `_parser.py`, the lazy-import proxies
   + shared launcher helpers to `_common.py`, and the 42 command handlers into `commands/`

@@ -169,3 +169,53 @@ medusa -h <t> -U u.txt -p '<OneGuess>' -M <module> -t 1            # medusa equi
 
 Benign close-out: confirm exactly ONE weak credential (authenticate once), store it as a fingerprint, and
 delete the lists/logs you created (record in `cleanup.md`).
+
+---
+## Extended arsenal — hash identification fast path (name the format BEFORE you pick a mode)
+Cracking the wrong mode wastes the whole budget. Identify first, then map to the table above.
+```
+name-that-hash -t '<hash>'            # best single-hash identifier (ranked guesses)
+hashid -m '<hash>'                    # prints the hashcat -m for each candidate
+hashcat --identify h.txt              # hashcat's own guess for a file of hashes
+```
+Shape cues when a tool is unavailable:
+- `$1$`=md5crypt(500) · `$5$`=sha256crypt(7400) · `$6$`=sha512crypt(1800) · `$2[aby]$`=bcrypt(3200) ·
+  `$y$`/`$7$`=yescrypt/scrypt · `$argon2`=argon2(34000).
+- 32 hex = MD5(0) **or** NTLM(1000) — context decides (a Windows SAM line `user:RID:LM:NT:::` -> the NT half
+  is 1000); 40 hex = SHA1(100); 64 hex = SHA256(1400); 128 hex = SHA512(1700).
+- `$krb5tgs$23$`=Kerberoast RC4(13100) · `$krb5asrep$23$`=AS-REP(18200) · `$krb5tgs$17/18$`=AES(19600/19700).
+- `user::DOMAIN:...`=NetNTLMv2(5600) · `$DCC2$`/`$mscash2$`=DCC2(2100) · `{SSHA}`=LDAP SSHA(111) ·
+  `$pbkdf2-sha256$`=Django/PBKDF2 · leading `$P$`/`$H$`=phpass/WP/Joomla(400) · three dot-separated b64 = JWT(16500).
+Record the identified type in `cred_tests.jsonl` so a failed crack is "wrong budget", not "uncrackable".
+
+## Extended arsenal — ticket & token reuse (capability-only; NOT a crack)
+Some material is used by REPLAY, not by cracking: a Kerberos TGT/TGS, an NTLM hash (pass-the-hash), a session
+cookie (pass-the-cookie), a cloud/OAuth/API bearer token. These are CAPABILITIES — treat each like a
+recovered credential: confirm exactly ONE benign proof that it is live, store it REDACTED, then STOP.
+| Material | Benign proof it is live | Hand-off (under approval) | Never |
+|---|---|---|---|
+| NTLM hash | one authenticated read on ONE in-scope host (`nxc smb <h> -u u -H <hash>` → a benign `whoami`) | ad-lateral-movement | spray the hash across the estate |
+| Kerberos TGT/TGS (ccache) | `klist` shows it valid; ONE benign authenticated action | ad-lateral-movement | mint/alter tickets; reuse beyond the proof |
+| Keytab | derive that it authenticates once | ad-lateral-movement | long-term reuse |
+| Session cookie | replay once → the victim's own authenticated view returns (read-only) | the owning web class | act as the victim beyond a read |
+| Cloud/OAuth/API token | ONE identity call (`sts get-caller-identity` / token introspection) | cloud / the API skill | enumerate or move resources |
+Rate by what the capability reaches (one host vs domain vs tenant). A replayed capability that changes state
+belongs to the class that owns that action, under that class's approval — credential-access proves it is LIVE,
+it does not operate it.
+
+## Extended arsenal — cross-protocol credential-reuse matrix (the pivot)
+People reuse one password everywhere; a credential recovered in one place is the key to a DIFFERENT service.
+Once you have ONE recovered credential (user+secret, or a hash), map where it is LIKELY to reuse, then prove
+exactly ONE reuse benignly (authenticate once, read one benign thing), store it redacted, and hand the rest to
+the owning skill under approval — never bulk-spray a recovered real credential.
+| Recovered on | Try next (common reuse) | Benign one-shot proof |
+|---|---|---|
+| Web/app (config, `/source` leak, `.git`) | SSH on another port, DB, admin panel, VPN | `ssh -p <port> u@host` → read the flag/loot (SKILL.md step 5 askpass trick) |
+| SSH / shell | sudo (`sudo -l`), DB sockets, the same user in AD, mail | one benign command as the reached principal |
+| Local Windows account | SMB/RDP/WinRM on peer hosts, the same name in the domain | one authenticated `whoami` on ONE peer |
+| Service account (DCC2 / Kerberoast) | the service it runs + SMB/SQL as that account | one benign authenticated action |
+| DB credential | the DB, then app admin reusing the same secret, cloud if it is an IAM DB auth | one read-only query / one identity call |
+| Cloud/API token | the cloud control plane, CI, container registry | ONE identity call → hand to cloud |
+Spray discipline when testing reuse of ONE secret across many hosts/users: policy-first (read lockout),
+one secret at a time, spaced, well under threshold — this is the §1 online-guessing discipline applied to a
+KNOWN secret. Log every reuse attempt in `cred_tests.jsonl` with its `reuse_scope`.
