@@ -9,7 +9,7 @@
 - **TOOLS:** interceptor, `sqli-context/refs/sqli_payloads.md`, `sqlmap --technique=UE --risk=1` (confirm manually).
 - **GOAL:** Confirm in-band SQLi (error/union) with a minimal, read-only data-extraction proof. Done = checklist `- [x]`, review passes, findings accepted + approved.
 - **OUTPUT:** `extractions.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `sqli_context.json` (inband points) + `scope.yaml`. `refs/` = `sqli-context/refs/`. Chains FROM `sqli-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `sqli_context.json` (inband points) + `scope.yaml`. `refs/` = `sqli-context/refs/` + `_contract/injection-surfaces.md` (test each point across ALL carriers — query/body/JSON/path/cookie/header/stored, not just the GET param; highest-yield for SQLi: body/JSON API fields, cookies, path id, `X-Forwarded-For` into logging). Chains FROM `sqli-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the in-band variant.
 
 ## Goal

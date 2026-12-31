@@ -37,6 +37,17 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Changed
 
+- **New shared contract `_contract/injection-surfaces.md` — the canonical "cover all carriers" standard for
+  injection/reflection executors.** Defines the carrier catalog (query · POST/form body · JSON/XML body incl.
+  nested/array + content-type pivot · URL path segment · request headers `UA`/`Referer`/`X-Forwarded-*`/`Host`/
+  `Origin`/custom `X-*` · cookies · stored/second-order), the directive to consume the feeders' existing
+  per-param `kind` tag (`js-analysis params.jsonl`, `*_context.json`, `x8` header/body mining) rather than
+  re-discover, the discipline (same payload family across every carrier before concluding "not injectable"; a
+  clean GET probe is an `open-proof-gap` on the other carriers, not a clean negative), and a per-class
+  highest-yield-carrier table. Widens WHERE to inject without relaxing any class's proof bar. Pilot-wired into
+  `sqli-inband` and `xss-reflected` (the two archetypes — server-side injection + reflection, both previously
+  GET-centric); the remaining injection executors are wired in follow-up batches. No routing/reviewer/schema
+  change; `validate.py` does not gate `_contract/*.md`.
 - **`esi-injection` now enumerates ALL injection surfaces, not just GET params.** Added `esi_techniques.md`
   §0.5 (injection surfaces — where to place the ESI payload): query/body/JSON/path, **request headers**
   (`User-Agent`/`Referer`/`X-Forwarded-Host`/`X-Forwarded-For`/`Host`/`Origin`/`Cookie`/custom `X-*`, the

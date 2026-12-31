@@ -6,6 +6,7 @@
 - [ ] Confirm params reflect; mine extra params
   - [ ] arjun/x8 run
   - [ ] marker reflection confirmed
+  - [ ] reflection probed across ALL carriers (per param `kind` + `_contract/injection-surfaces.md`): query/path/body AND `User-Agent`/`Referer`/`Cookie`/`X-Forwarded-*` (error/search/debug pages), not just GET
 
 ## Map
 - [ ] Reflection probe (unique marker per point)
