@@ -37,6 +37,15 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Changed
 
+- **`esi-injection` now enumerates ALL injection surfaces, not just GET params.** Added `esi_techniques.md`
+  §0.5 (injection surfaces — where to place the ESI payload): query/body/JSON/path, **request headers**
+  (`User-Agent`/`Referer`/`X-Forwarded-Host`/`X-Forwarded-For`/`Host`/`Origin`/`Cookie`/custom `X-*`, the
+  high-yield often-missed surface reflected into error/debug/analytics/admin-log pages), and stored inputs
+  rendered onto a cached page (stored-ESI). Previously the methodology named header *values as ESI variables*
+  (`$(HTTP_HOST)`) but never directed placing the `<esi:>` payload *through* a header. Each surface keeps the
+  `<esiX:>` causality control + benign-primitive + cache-buster discipline, with extra shared-cache gating for
+  header/stored vectors. Wired into `SKILL.md` (STEPS + what-we-want + step 3) and the `checklist.md` discover
+  ledger. Refs + template only — no routing/reviewer/schema change.
 - **`code-audit` seeded with a validation/execution-desync bug family (§3d).** Added a compositional bug-class
   pattern to `refs/code_audit.md` for the "validated on A, executed on B" invariant — the app-layer analog of
   HTTP request-smuggling, which no executor hunted (only transport-layer smuggling + a CTF playbook existed).

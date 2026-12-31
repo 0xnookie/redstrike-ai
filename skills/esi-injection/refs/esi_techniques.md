@@ -14,6 +14,37 @@ one hop in front of the origin. This is the detection + routing playbook; keep e
 
 Reflection WITHOUT the surrogate parsing the tag is not ESI injection — it is at most reflected XSS.
 
+## 0.5 Injection surfaces — where to place the ESI payload (test them ALL, not just query params)
+The payload is any `<esi:…>` the origin REFLECTS into a response the surrogate then parses. The vector is
+WHEREVER that reflected input comes from — enumerate every one, because an origin reflects different inputs
+on different pages (error / debug / analytics / admin-log pages echo headers that normal pages never do):
+- **Query / GET parameters** — the common case (including the cache-buster param itself).
+- **POST / form body parameters** — any field re-rendered into the response (search, feedback, preview).
+- **JSON / XML request-body fields** — a value echoed back in an API response or a validation/error message
+  that an edge then ESI-processes.
+- **URL path segments** — reflected into a 404 / "page not found: `<path>`" / error template.
+- **Request headers — a high-yield, often-missed surface.** Put the ESI payload in:
+  - `User-Agent`, `Referer` — reflected into analytics blurbs, "you came from" text, debug/trace pages,
+    error pages, and access-log viewers.
+  - `X-Forwarded-Host`, `X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `True-Client-IP` — reflected into debug
+    banners, "your IP", link/redirect builders, and CDN diagnostic pages.
+  - `Host` — reflected into generated links / canonical tags / vhost error pages (coordinate with `host-header`).
+  - `Origin`, `Accept-Language`, `X-Requested-With`, and arbitrary custom `X-*` headers (e.g. `X-Request-ID`)
+    — some apps echo request metadata into error / debug responses verbatim.
+  - `Cookie` values — a cookie field reflected into a personalized page (also a stored-ish vector).
+- **Stored inputs that later render into an edge-cached page** — profile / display-name / bio / comment
+  fields that surface on a cached page → a STORED ESI vector (the payload is parsed when the cached page is
+  assembled). Coordinate with `xss-stored`; this is the vector most likely to hit a SHARED cached fragment.
+
+Discipline for EVERY surface (restated because the vector changes the risk):
+- The reflection must land in an **ESI-processed** response — a header reflected into a page WITHOUT a
+  surrogate parsing it is reflected XSS / header injection, not ESI.
+- Still run the §2 **`<esiX:>` causality control** per vector, and keep the primitive benign.
+- **Cache-buster-scope** every probe. Header and stored vectors most easily poison a SHARED cached fragment
+  served to real users — be extra careful, get **approval** before any probe that could land in a shared
+  cache, and short-TTL / purge (§5). A header that participates in the cache KEY or in routing (e.g. `Host`)
+  may not be cleanly isolatable by a buster param — treat it as shared-cache-impacting and gate it.
+
 ## 1. Benign confirmation primitives (prove the engine PARSED the tag)
 Pick the least-impactful primitive that proves parsing. Always cache-buster-scope the request.
 
