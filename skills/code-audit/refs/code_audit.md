@@ -278,6 +278,54 @@ skipped stack is a visible RECALL GAP, not a silent miss. Three high-yield class
   (or supersedes) the `cloud`/`k8s-attacks` finding — de-dupe on the resource identity, and prefer the traced IaC
   `file:line` as the ROOT-CAUSE citation on the merged finding (it names the exact line to fix).
 
+## 3d. Validation/execution desync — the "validated on A, executed on B" invariant
+A multiplex / batch / indirection layer that runs a request through TWO lookups — one to VALIDATE (authz /
+schema / rate / route-match) and one to EXECUTE — is broken when the two can resolve to DIFFERENT targets. The
+attacker shapes the request so the VALIDATE step keys on a benign/authorized target while the EXECUTE step keys
+on a different, privileged one. There is NO dangerous sink here — the bug is a broken INVARIANT
+(`validate-target == execute-target`), so taint-to-sink never surfaces it. You find it by tracing the KEYING
+(derived) value through BOTH paths and locating the branch where they diverge. This is the app-layer analog of
+HTTP request-smuggling (which is transport-layer, owned by `request-smuggling`) — here the desync is inside one
+application's own request handling.
+
+Worked example (WordPress REST `/batch/v1`, the GPT-found pre-auth chain): each sub-request is validated against
+its matched endpoint, but on the `is_wp_error` `continue` branch the matched-handler variable (`$matches`) is
+NOT reset — so the NEXT sub-request is executed against the PREVIOUS request's handler → a request validated as
+endpoint A is executed as endpoint B, a pre-auth reach to a privileged handler. The stale key on an error branch
+IS the invariant break.
+
+High-yield seams to hunt (each is an entry point already in `app_model.json` — reason over it, no new surface type):
+- **Batch / multiplex endpoints** — REST batch (`/batch`, `/$batch`, bulk ops), GraphQL batched operations +
+  aliases, JSON-RPC batch arrays, gRPC-Web / JSON-transcoding multiplexing. In the loop that validates each item
+  then dispatches it: is the dispatch key RE-DERIVED per item, or can a STALE key from the previous iteration
+  (an error / `continue` / early-return / retry branch that doesn't reset the match) carry into the next?
+- **Middleware vs handler route-match divergence** — the auth middleware matches the path one way (normalization,
+  trailing slash, case, `%2e`/`%2f` decoding, a path-param regex) while the framework router/handler matches it
+  ANOTHER way → middleware authorizes path A, the app dispatches path B (the Next.js / Express interceptor,
+  Spring `HandlerInterceptor`-vs-`@RequestMapping`, API-gateway-vs-service class; CVE-2025-29927-shaped). Compare
+  the middleware matcher against the handler router's matcher for the SAME input and find where they disagree.
+- **Parse / re-parse desync inside one app** — a value parsed once for the authz decision and re-parsed
+  differently for the action (two JSON/XML/multipart parsers, a header read twice, a param taken first-vs-last,
+  an id canonicalized for the check but not for the use — TOCTOU on the identifier, not the file).
+- **Idempotency / cache-key vs execution-key** — a request whose cache or idempotency key is derived from one
+  field while execution uses another (overlaps object-cache poisoning: the response validated+cached for A is
+  applied for B).
+
+Detection method (reasoning, not grep):
+1. Find the multiplex / indirection seam (the loop / dispatcher / middleware) among the entry points.
+2. Name the KEYING value the VALIDATE step uses and the one the EXECUTE step uses — explicitly, as two things.
+3. Trace both through EVERY branch, especially error / `continue` / early-return / retry / re-entry branches where
+   one is updated and the other is not (the `$matches`-not-reset archetype) — that divergent branch is the bug.
+4. Confirm the divergence reaches a target the validate step would have rejected; state the precondition that
+   makes `validate ≠ execute` as a testable claim.
+
+Confirm/refute + route: a confirmed desync is OWNED here as the root-cause invariant break (cite the two
+`file:line` keying sites + the divergent branch). The downstream reach it unlocks (a pre-auth injection, a
+privileged handler, an authz bypass) is a SEPARATE confirmed leg routed to its owning class and composed in
+`chains.jsonl` — exactly the WP `/batch` desync → pre-auth `author__not_in` UNION SQLi chain. A single-parser,
+key-re-derived-every-iteration path with no reachable divergence is `ruled-out` (cite why the keys cannot drift).
+Expect no sink — the evidence is the invariant trace, not a source→sink path.
+
 ## 4. Chaining confirmed weaknesses → `chains.jsonl`
 Compose CONFIRMED findings (not candidates) into higher-impact kill-chains, **each leg a confirmed finding**:
 - IDOR (read another user's record) + mass-assignment (set `role`) → account takeover / privesc.
