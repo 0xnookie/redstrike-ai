@@ -37,6 +37,19 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Changed
 
+- **`code-audit` seeded with a validation/execution-desync bug family (§3d).** Added a compositional bug-class
+  pattern to `refs/code_audit.md` for the "validated on A, executed on B" invariant — the app-layer analog of
+  HTTP request-smuggling, which no executor hunted (only transport-layer smuggling + a CTF playbook existed).
+  It teaches `code-audit` to hunt the invariant at batch/multiplex endpoints (REST `/batch`, GraphQL
+  batching/aliases, JSON-RPC arrays), middleware-vs-handler route-match divergence (the CVE-2025-29927 shape),
+  intra-app parse/re-parse desync, and idempotency/cache-key-vs-execution-key drift — by naming the validate-key
+  vs the execute-key and tracing both through every error/`continue`/retry branch where they diverge (the
+  WordPress `/batch/v1` `$matches`-not-reset-on-`continue` archetype, the seam that opened the GPT-found pre-auth
+  core chain). The confirmed desync is owned as the root-cause invariant break and routes its downstream reach
+  (pre-auth injection / privileged handler / authz bypass) as a separate chained leg. Wired into `SKILL.md`
+  (step 7 + the non-grep class list + DATA-RAG) and the `checklist.md` reasoning ledger. Refs + template only —
+  no new surface-element type, routing, signal, reviewer, or schema change; `validate.py` PASS, SCOREBOARD +
+  LURE no drift. First grounded increment of the broader code-audit-as-novel-logic-hunt-mode direction.
 - **Reviewer-discipline coverage reaches 100% (104/105 → 105/105).** The `esi-injection-verify` reviewer
   (added with the ESI class) had no entry in the reviewer-gate discipline suite, so coverage sat at 104/105.
   Added an `esi-injection` spec to `scripts/gen_reviewer_fixtures.py` (the `reflection-not-execution`
