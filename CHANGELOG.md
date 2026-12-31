@@ -35,6 +35,18 @@ and extracts the matching section below for GitHub Release notes.
   and `crlf-injection` (header split). Added to `routing-map.json` + `vuln-catalog.md`; README counts updated
   (138 skills / 105 executors / 105 reviewers).
 
+### Changed
+
+- **CLI `__main__.py` split into a `commands/` package (behaviour-preserving refactor).** The ~5,000-line
+  launcher monolith is decomposed by concern: argument parsing moves to `_parser.py`, the lazy-import proxies
+  + shared launcher helpers to `_common.py`, and the 42 command handlers into `commands/`
+  (`providers`, `run`, `setup`, `fleet_ops`, `data_sources`, `engagement_ops`, `integrations`, `graph_ops`,
+  `basic`). `__main__.py` is now the entry/dispatch layer (parser + `_DISPATCH` + the home/engagement
+  glue + `main`) and re-exports the handlers so the historical `redstrike_cli.__main__.<name>` import surface
+  is unchanged. No behaviour change: the hot-path lazy-import hygiene (a trivial command never imports the
+  autonomous stack) is preserved and still guarded by `tests/test_lazy_imports.py`; the full `cli/tests`
+  suite passes unchanged.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added
