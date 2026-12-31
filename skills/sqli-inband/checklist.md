@@ -6,6 +6,7 @@
 - [ ] Approval obtained (RoE — data access)
 
 ## Confirm (read-only)
+- [ ] Injection point tested across ALL carriers it can arrive on — query/body/JSON field/path id/cookie/header (`X-Forwarded-For` etc.)/stored — per `_contract/injection-surfaces.md`, not only the GET param (a clean GET probe is NOT a clean point)
 - [ ] Query context broken out
 - [ ] Injection confirmed via error or union (benign marker: version())
 - [ ] Column count/types mapped (union)
