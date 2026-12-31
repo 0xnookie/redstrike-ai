@@ -27,7 +27,7 @@ reviewer subagent, gated, and assembles the report.
   `*-verify.md` files in all). Examples: `xss-reflected-verify`, `sqli-inband-verify`,
   `ssrf-blind-verify`, `idor-verify`, `jwt-verify`, `sc-reentrancy-verify`,
   `ad-kerberos-verify`, `cloud-verify`, `fuzzing-verify`. Each runs with its **own fresh context**.
-- **Skill bindings** (`.claude/skills/`): **139** in total: the `redstrike` orchestrator + 138
+- **Skill bindings** (`.claude/skills/`): **140** in total: the `redstrike` orchestrator + 139
   `redstrike-<name>` bindings (recon feeders, the vuln executors, and the AI/LLM, Web3, AD,
   cloud/container, mobile/IoT/wireless, and binary domains, plus the Tier-3 mission/capability agents).
 
