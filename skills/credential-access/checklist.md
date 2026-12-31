@@ -6,11 +6,13 @@
 - [ ] Approval obtained (RoE — post-exploitation) + lockout/rate policy confirmed
 
 ## Test (scope-gated, benign, redact as you go)
+- [ ] Credential material located + collected lowest-risk-first, EDR-aware (refs/credential_collection.md)
 - [ ] Online guessing attempted — rate-limited, lockout-aware, few attempts
 - [ ] Hashes collected from an authorized host/store (redacted)
-- [ ] Offline cracking attempted (wordlist → rules → mask)
+- [ ] Hash type identified (name-that-hash/hashid), then offline cracking attempted (wordlist → rules → mask)
 - [ ] ONE weak/recovered credential confirmed benignly
-- [ ] Collected hash files removed; secrets redacted to fingerprints (cleanup.md)
+- [ ] ONE cross-protocol reuse of a recovered credential tested benignly (or n/a — recorded with reuse_scope)
+- [ ] Collected hash/ticket/token material removed; secrets redacted to fingerprints (cleanup.md)
 - [ ] CVSS rated
 
 ## Emit
