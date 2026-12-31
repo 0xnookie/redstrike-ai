@@ -6,6 +6,7 @@
 - [ ] Approval obtained for reaching internal resources (RoE)
 
 ## Confirm (scope-gated)
+- [ ] URL-valued input tested across ALL carriers (query/body/JSON/path + `X-Forwarded-Host`/`Forwarded`/`Referer` + webhook/callback config fields) per `_contract/injection-surfaces.md`, not only GET
 - [ ] Sink pointed at an in-scope internal/unauthorized target
 - [ ] In-band evidence of reach (reflected body / status / length diff)
 - [ ] Bypass used where needed (allowlist / redirect / protocol)

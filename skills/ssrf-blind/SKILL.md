@@ -10,7 +10,7 @@
 - **TOOLS:** OOB (`interactsh`/Collaborator), `curl`/interceptor, timing analysis; `ssrf-context/refs/`.
 - **GOAL:** Confirm blind SSRF — a server-side fetch the tester cannot see in-band, proven by an attributable OOB callback from the target's egress — and probe internal reachability via timing. Done = checklist `- [x]`, review passes, findings accepted.
 - **OUTPUT:** `oob_config.json`, `probes.jsonl`, `callbacks.jsonl`, `findings.json`, `poc/`, `report.md`, `curl_commands.sh`, `logs/`.
-- **DATA / RAG:** inputs = `ssrf_context.json` (blind sinks) + `scope.yaml` (`oob.collaborator` required). `refs/` = `ssrf-context/refs/`. Chains FROM `ssrf-context`; chains TO `reporting`.
+- **DATA / RAG:** inputs = `ssrf_context.json` (blind sinks) + `scope.yaml` (`oob.collaborator` required). `refs/` = `ssrf-context/refs/` + `_contract/injection-surfaces.md` (the SSRF URL can arrive on ANY carrier — query/body/JSON/path + `X-Forwarded-Host`/`Forwarded`/`Referer` headers + webhook/callback config fields, not just GET). Chains FROM `ssrf-context`; chains TO `reporting`.
 - **DECOMPOSITION:** this IS the blind variant.
 
 ## Goal
