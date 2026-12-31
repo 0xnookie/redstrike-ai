@@ -1,0 +1,6 @@
+payload : <esi:vars>$(HTTP_HOST)</esi:vars>
+served  : edge-cache-01.cdn.example.test  (origin echoes the literal tag; the surrogate resolved it)
+control : <esiX:vars>$(HTTP_HOST)</esiX:vars> -> survived verbatim (causal: breaking the ESI token restores the literal)
+header  : Surrogate-Control: content="ESI/1.0"  (an ESI-capable edge is in path)
+routing : OWNS the parse proof here; esi:include SSRF -> ssrf-* ; esi:vars cookie/HTML -> xss-* ; cross-user fragment -> cache-poisoning
+scope   : probes limited to ?cb=rs7f3q (a buster you control); benign nonce var only, no internal include

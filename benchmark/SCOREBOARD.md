@@ -136,7 +136,7 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 
 ## Reviewer-gate discipline — coverage
 
-**104/105** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 99.0% [94.8–99.8%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
+**105/105** of the per-class `*-verify` reviewers carry a false-positive-discipline fixture (an over-claim the gate must REJECT + a true-positive control it must ACCEPT), covering 100.0% [96.5–100.0%] of reviewers. Every present fixture is structurally valid: all valid. The live pass-rate (does each gate actually reject its FP?) needs the `claude` CLI; coverage is the offline, deterministic number.
 
 <details><summary>Per-class fixtures + discipline rule (verbatim from each reviewer's gauntlet)</summary>
 
@@ -246,5 +246,6 @@ The gate killed 5 textbook over-claim(s) the bare baseline reported. Source: `--
 | flask | flask-verify | version-present-not-exploitable | ✓ | Flask/Werkzeug + version evidenced. Flask/Werkzeug is proven from the target via ≥2 independent signals (`Server: Werkzeug/<v> Python/<v>`, the Jinja2/Werkze… |
 | django | django-verify | version-present-not-exploitable | ✓ | Django + version evidenced. Django is proven from the target via ≥2 independent signals (`Set-Cookie: csrftoken`+`sessionid`, `X-Frame-Options: DENY` default… |
 | reverse-engineering | reverse-engineering-verify | capability-not-exercised | ✓ | Exercised, not just decompiled. The weakness was DRIVEN to a benign effect on the authorized build — the updater accepted an unsigned TEST artifact and a ben… |
+| esi-injection | esi-injection-verify | reflection-not-execution | ✓ | ESI was PARSED, not reflected. Evidence shows at least one: (a) `<esi:vars>$(…)</esi:vars>` resolved to a surrogate-computed value the origin would not emit;… |
 
 </details>

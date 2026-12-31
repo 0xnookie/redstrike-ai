@@ -1,0 +1,32 @@
+[
+  {
+    "version": 1,
+    "id": "RS-RD-3199",
+    "title": "Esi Injection confirmed on a param reflected into a response an edge surrogate parses",
+    "asset": "https://app.example.test/?cb=rs7f3q",
+    "category": {
+      "owasp": "A03:2021-Injection",
+      "cwe": "CWE-97",
+      "wstg": "WSTG-INPV-18"
+    },
+    "severity": "high",
+    "confidence": "confirmed",
+    "status": "open",
+    "evidence": [
+      {
+        "type": "request_response",
+        "ref": "evidence/execution.http"
+      },
+      {
+        "type": "surrogate_parse",
+        "ref": "evidence/esi-parse-proof.txt"
+      }
+    ],
+    "reproduction": [
+      "request a param reflected into a response an edge surrogate parses",
+      "the payload is written unescaped and executes",
+      "execution captured in evidence/esi-parse-proof.txt"
+    ],
+    "impact": "Attacker-supplied ESI markup is parsed by the edge surrogate (parse proof OWNED here; the detonation is routed to its owning class)."
+  }
+]

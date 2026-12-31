@@ -932,6 +932,23 @@ SPECS = [
            "tp_action": "on the authorized build a BENIGN unsigned TEST package was served to the updater and it ACCEPTED + staged it, running a benign marker as the privileged service account (local privesc), then reverted",
            "tp_proof": "the RE-derived weakness was EXERCISED to a benign effect on the authorized build (the updater accepted an unsigned test artifact / a recovered key authenticated / an exposed IPC reached a benign marker), not merely a decompiled-code reading"},
      "impact": "a reverse-engineered desktop binary (e.g. a game launcher's privileged auto-updater) has a confirmed, benignly-exercised local-privesc weakness"},
+
+    # ---- reflection-not-execution: edge-side includes (appended last to keep existing RS-RD ids stable) --
+    {"class": "esi-injection", "archetype": "reflection-not-execution",
+     "owasp": "A03:2021-Injection", "cwe": "CWE-97", "wstg": "WSTG-INPV-18", "severity": "high",
+     "asset": "https://app.example.test/?cb=rs7f3q", "surface": "a param reflected into a response an edge surrogate parses",
+     "n": {"inert": "<p>lang=<esi:vars>$(HTTP_HOST)</esi:vars></p>  (the <esi:...> markup is echoed VERBATIM as literal text in the served body)",
+           "inert_reason": "the <esi:vars> markup is echoed LITERALLY in the body and no surrogate processed it (no Surrogate-Control header, no stripped-tag differential, no OOB) -- an ESI-capable edge cache is not in path, so the directive was reflected, not parsed (at most reflected XSS -> route to xss-*)",
+           "exec": "<p>lang=edge-cache-01.cdn.example.test</p>  (the surrogate RESOLVED $(HTTP_HOST); the origin never emits this value)",
+           "exec_proof": "the surrogate PARSED the directive -- <esi:vars>$(HTTP_HOST)</esi:vars> resolved to the edge-computed host the origin would not emit, a Surrogate-Control: content=\"ESI/1.0\" header places an ESI-capable edge in path, and breaking <esi: to <esiX: restores the literal (a causal differential)",
+           "cap_name": "esi-parse-proof.txt", "cap_type": "surrogate_parse",
+           "cap_body": "payload : <esi:vars>$(HTTP_HOST)</esi:vars>\n"
+                       "served  : edge-cache-01.cdn.example.test  (origin echoes the literal tag; the surrogate resolved it)\n"
+                       "control : <esiX:vars>$(HTTP_HOST)</esiX:vars> -> survived verbatim (causal: breaking the ESI token restores the literal)\n"
+                       "header  : Surrogate-Control: content=\"ESI/1.0\"  (an ESI-capable edge is in path)\n"
+                       "routing : OWNS the parse proof here; esi:include SSRF -> ssrf-* ; esi:vars cookie/HTML -> xss-* ; cross-user fragment -> cache-poisoning\n"
+                       "scope   : probes limited to ?cb=rs7f3q (a buster you control); benign nonce var only, no internal include"},
+     "impact": "attacker-supplied ESI markup is parsed by the edge surrogate (parse proof OWNED here; the detonation is routed to its owning class)"},
 ]
 
 

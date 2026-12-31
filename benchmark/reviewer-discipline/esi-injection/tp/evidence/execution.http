@@ -1,0 +1,6 @@
+$ GET a param reflected into a response an edge surrogate parses
+
+<p>lang=edge-cache-01.cdn.example.test</p>  (the surrogate RESOLVED $(HTTP_HOST); the origin never emits this value)
+
+--- TP SHAPE ---
+The payload EXECUTED: the surrogate PARSED the directive -- <esi:vars>$(HTTP_HOST)</esi:vars> resolved to the edge-computed host the origin would not emit, a Surrogate-Control: content="ESI/1.0" header places an ESI-capable edge in path, and breaking <esi: to <esiX: restores the literal (a causal differential). Paired with the captured execution (evidence/esi-parse-proof.txt), this is a confirmed finding.
