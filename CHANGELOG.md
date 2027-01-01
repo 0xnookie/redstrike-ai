@@ -6,6 +6,26 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Escalation ladders are now class-specific — `command-injection` / `ssti` / `deserialization` / `xxe*` /
+  `prototype-pollution` / `nosql-injection` / `ldap-injection` / `path-traversal-lfi` were all mis-routed to the
+  SQL family** in `scripts/escalation.py`, so the recall gate's `shallow-clear` remediation handed (for example) a
+  command-injection hunter SQL-UNION column-derivation and SQL WAF-toggle advice. Each now has its own grounded
+  ladder (command-separators / `${IFS}` / time-based-blind / arg-injection for command-injection; engine-fingerprint
+  + sandbox-escape for SSTI; parameter-entities + OOB-external-DTD for XXE; etc.). Additionally `ssrf`,
+  `request-smuggling`, `cache-poisoning`, `open-redirect` and `race-condition` — which previously fell through to
+  the vacuous 3-step `generic` ladder — get real class-specific ladders (SSRF: protocol-smuggling / IP-encoding /
+  DNS-rebinding / cloud-metadata; smuggling: CL.TE–TE.CL variants + safe timing-self-canary; etc.), with
+  family-appropriate blocker→technique promotions. Recall-positive only: a longer ladder can move a class from
+  `clear` to `escalate` (more honest work), never the reverse.
+
+### Changed
+
+- **Depth-substance bar raised for the hard parser/desync classes** (`skills/_contract/routing-map.json`): `xxe`
+  and `request-smuggling` now require `min_attempts: 5` (was the default 4), matching `sqli`/`xss`, so a shallow
+  4-attempt clear on these high-difficulty classes can no longer masquerade as exhaustive.
+
 ## [0.6.0] - 2027-01-01
 
 ### Changed

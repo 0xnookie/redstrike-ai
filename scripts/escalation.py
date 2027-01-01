@@ -65,6 +65,95 @@ _LADDERS = {
         "backup-vcs-temp",          # .bak / ~ / .git / .swp / .DS_Store extensions
         "auth-vs-unauth-diff",      # diff authenticated vs anonymous surface
     ],
+    "ssrf": [
+        "protocol-smuggling",       # gopher:// dict:// file:// ftp:// reach non-HTTP internal services
+        "ip-encoding",              # decimal / octal / hex / IPv6-mapped / 0-prefixed to dodge the filter
+        "redirect-to-internal",     # attacker 30x that lands on an internal/again-filtered host
+        "dns-rebinding",            # TOCTOU DNS: public on check, internal on fetch
+        "cloud-metadata",           # 169.254.169.254 / IMDSv2 token dance / GCP/Azure metadata
+        "alt-scheme-wrapper",       # scheme/case/whitespace tricks on the URL parser
+        "oob-dns-canary",           # collaborator hostname proves a blind server-side fetch
+    ],
+    "command": [
+        "command-separators",       # ; | & && || newline $() backtick chaining
+        "ifs-whitespace-bypass",    # ${IFS} / $IFS$9 / brace-expansion when spaces are filtered
+        "time-based-blind",         # sleep/ping delay proves execution with no output channel
+        "oob-dns-canary",           # attributable DNS/HTTP callback from the target
+        "arg-injection",            # leading - / -- option injection into the invoked binary
+        "encoding-ladder",          # base64|sh, hex, dollar-quote to smuggle past a filter
+    ],
+    "ssti": [
+        "engine-fingerprint",       # polyglot {{7*7}} ${7*7} <%= 7*7 %> #{7*7} to ID the engine
+        "context-break",            # close the surrounding expression/tag before injecting
+        "sandbox-escape",           # engine-specific escape (py mro / java Runtime / freemarker)
+        "filter-bypass",            # attribute access / string concat / unicode to dodge a denylist
+        "blind-oob",                # OOB callback when the render is not reflected
+    ],
+    "deser": [
+        "format-fingerprint",       # magic bytes: java AC ED / php O: / pickle / .NET / ruby marshal
+        "benign-gadget-probe",      # URLDNS/DNS-only gadget: attributable OOB, no code exec
+        "property-oriented-chain",  # map a gadget chain available in the app's own libs
+        "alt-encoding",             # base64 / gzip / content-type variants of the blob
+        "oob-channel",              # collaborator canary proves the blob was deserialized
+    ],
+    "xxe": [
+        "parameter-entities",       # %-parameter entities when general entities are blocked
+        "oob-external-dtd",         # attacker-hosted external DTD (blind exfil/callback)
+        "php-filter-b64",           # php://filter base64 to read source without breaking the XML
+        "error-based-exfil",        # provoke a parse error that leaks file content
+        "carrier-variants",         # SVG / DOCX / XLSX / SOAP / SAML carriers of the same payload
+    ],
+    "lfi": [
+        "traversal-encoding",       # ../ depth, double-url, overlong-UTF8, null-byte, dot-truncation
+        "wrapper-chains",           # php://filter, data://, expect://, zip:// wrappers
+        "absolute-and-depth",       # absolute paths + deep ../ beyond the web root
+        "log-poison-to-rce",        # poison a readable log then include it (benign marker)
+        "alt-parameter-source",     # same sink via header/cookie/body, not only the GET param
+    ],
+    "race": [
+        "parallel-burst",           # N concurrent requests (single-packet / last-byte sync)
+        "toctou-window",            # widen the check-to-use gap (slow upload, large body)
+        "duplicate-submit",         # replay the same single-use token/action concurrently
+        "nested-resource-race",     # race two endpoints that mutate the same shared state
+    ],
+    "smuggling": [
+        "clte-tecl-variants",       # CL.TE / TE.CL / TE.TE framing permutations
+        "header-obfuscation",       # obs-fold, duplicate CL, space-before-colon on Transfer-Encoding
+        "timing-self-canary",       # safe timing probe + self-canary (never a victim capture)
+        "http2-downgrade",          # h2-to-h1 rewrite desync at the front-end
+    ],
+    "cache": [
+        "unkeyed-header",           # X-Forwarded-Host/-Scheme/-Port reflected into a cached response
+        "cache-key-injection",      # collide the key so attacker content serves to others
+        "fat-get",                  # body/params on a GET the cache ignores but the app honors
+        "cache-deception",          # path-confusion (/account/foo.css) caches a private page
+        "buster-scoped-probe",      # always a cache-buster param: never poison a shared key for real
+    ],
+    "redirect": [
+        "scheme-variants",          # // and backslash and https:-prefix / control chars before host
+        "userinfo-and-at",          # https://trusted@evil.com authority confusion
+        "encoded-host",             # url-encoded / unicode / CRLF in the redirect target
+        "whitelist-bypass",         # evil.trusted.com, trusted.com.evil.com, substring-match gaps
+    ],
+    "proto": [
+        "pollution-vectors",        # __proto__ / constructor.prototype / nested keys
+        "parser-variants",          # JSON body vs query-string vs form parser differences
+        "fresh-object-proof",       # prove on a NEW {} that the prototype carries the key
+        "gadget-hunt",              # find a sink that reads the polluted prop (XSS/RCE/DoS)
+    ],
+    "nosql": [
+        "operator-injection",       # $ne / $gt / $regex / $where operator smuggling
+        "json-body-operators",      # switch the param to a JSON object to inject operators
+        "authn-bypass-operators",   # {"$ne":null}-style login bypass
+        "blind-boolean",            # condition-controlled true/false differential
+        "oob-channel",              # $where / server-side JS OOB where supported
+    ],
+    "ldap": [
+        "filter-metachars",         # * ( ) | & to manipulate the LDAP search filter
+        "authn-bypass-filter",      # *)(uid=* style bind/search bypass
+        "attribute-enum",           # over-broad (bounded) filter to enumerate attributes
+        "blind-boolean",            # response differential on injected filter conditions
+    ],
     "generic": [
         "retrigger-different-path", # re-observe via an independent request/command
         "match-blocker",            # escalate to the technique matching the observed blocker
@@ -74,16 +163,29 @@ _LADDERS = {
 
 # class id -> family (explicit where a keyword would be ambiguous; else keyword-matched below).
 _CLASS_FAMILY = {
-    "sqli": "sqli", "sqli-inband": "sqli", "sqli-blind": "sqli", "nosql-injection": "sqli",
-    "ldap-injection": "sqli", "injection": "sqli", "command-injection": "sqli", "ssti": "sqli",
-    "deserialization": "sqli", "xxe": "sqli", "xxe-inband": "sqli", "xxe-blind": "sqli",
-    "prototype-pollution": "sqli",
+    # SQL injection proper stays on the SQL ladder; the OTHER injection classes route to their own
+    # (previously they were ALL mis-mapped to "sqli" and got SQL-UNION/WAF-toggle advice).
+    "sqli": "sqli", "sqli-inband": "sqli", "sqli-blind": "sqli", "injection": "sqli",
+    "nosql-injection": "nosql",
+    "ldap-injection": "ldap",
+    "command-injection": "command",
+    "ssti": "ssti",
+    "deserialization": "deser",
+    "xxe": "xxe", "xxe-inband": "xxe", "xxe-blind": "xxe",
+    "prototype-pollution": "proto",
+    "path-traversal-lfi": "lfi",
+    # Classes that previously fell through to the vacuous 3-step "generic" ladder:
+    "ssrf": "ssrf", "ssrf-inband": "ssrf", "ssrf-blind": "ssrf", "ssrf-cloud": "ssrf",
+    "request-smuggling": "smuggling",
+    "cache-poisoning": "cache",
+    "open-redirect": "redirect",
+    "race-condition": "race",
     "xss": "xss", "xss-reflected": "xss", "xss-stored": "xss", "xss-dom": "xss", "xss-blind": "xss",
     "authz": "authz", "idor": "authz", "privesc": "authz", "api": "authz", "bola-bfla": "authz",
     "graphql": "authz", "parameter-pollution": "authz",
     "auth": "auth", "jwt": "auth", "oauth": "auth", "crypto-attacks": "auth",
     "exposed-surface": "exposure", "secrets": "exposure", "file": "exposure",
-    "path-traversal-lfi": "exposure", "upload-rce": "exposure",
+    "upload-rce": "exposure",
 }
 
 # observed-blocker -> the technique id it should promote to the FRONT of the ladder.
@@ -95,6 +197,12 @@ _BLOCKER_PROMOTES = {
     "header-only-token": "token-cookie-and-header",
     "assumed-column-count": "derive-not-assume",
     "path-filter": "filter-bypass",
+    # new-family blocker promotions (each only fires when its technique is in the resolved family):
+    "ip-filter": "ip-encoding",               # ssrf
+    "space-filtered": "ifs-whitespace-bypass",  # command
+    "no-output": "time-based-blind",          # command (blind)
+    "entity-blocked": "parameter-entities",   # xxe
+    "engine-unknown": "engine-fingerprint",   # ssti
 }
 
 
@@ -371,6 +479,29 @@ def selftest() -> None:
     assert family_for("sqli-blind") == "sqli"
     assert family_for("something-xss-weird") == "xss"
     assert family_for("brand-new-class") == "generic"
+
+    # 9b) Injection sub-classes are no longer mis-routed to the SQL ladder — each has its own,
+    #     and a command-injection run is NEVER told to try SQL-UNION column derivation.
+    assert family_for("command-injection") == "command"
+    assert ladder_for("command-injection")[0] == "command-separators"
+    assert "derive-not-assume" not in ladder_for("command-injection")
+    assert family_for("ssti") == "ssti"
+    assert family_for("deserialization") == "deser"
+    assert family_for("xxe-blind") == "xxe"
+    assert family_for("prototype-pollution") == "proto"
+    assert family_for("nosql-injection") == "nosql"
+    assert family_for("ldap-injection") == "ldap"
+    assert family_for("path-traversal-lfi") == "lfi"
+
+    # 9c) Classes that used to fall through to the vacuous generic ladder now have real ladders,
+    #     and a family-specific blocker promotes its matching technique to the front.
+    assert family_for("ssrf") == "ssrf"
+    assert ladder_for("ssrf")[0] == "protocol-smuggling"
+    assert ladder_for("ssrf", blockers=["ip-filter"])[0] == "ip-encoding"
+    assert family_for("request-smuggling") == "smuggling"
+    assert family_for("cache-poisoning") == "cache"
+    assert family_for("open-redirect") == "redirect"
+    assert family_for("race-condition") == "race"
 
     # 10) Standing RoE-bounded pre-authorization: benign classes grant, destructive stay hard-gated.
     preauth_selftest()
