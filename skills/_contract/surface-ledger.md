@@ -18,7 +18,7 @@ which recon feeder `discovered_by` it, which categories it is `routed_to`, and i
 ## White-box / source surface (the code-audit consumer)
 When source access is granted, the same ledger also models the SOURCE surface so a white-box `code-audit` run
 cannot silently finish having only looked at the leads `source-audit` routed. `surface.py --plan` additionally
-reads `code-audit/app_model.json` + `source-audit/source_context.json` and enumerates three more kinds, all
+reads `code-audit/app_model.json` + `source-audit/source_context.json` and enumerates these additional kinds, all
 `routed_to` the `code-audit` consumer:
 - `entry-point` — a route/handler/CLI/job/queue-consumer/webhook from the app model;
 - `source-lead` — a `source_context.json` candidate (`sa-*`) / structural fact (`sf-*`) / chain candidate
@@ -31,11 +31,22 @@ reads `code-audit/app_model.json` + `source-audit/source_context.json` and enume
   enumerated surface grep can't see ("no lock" is not a pattern);
 - `authz-route` — a route/handler × its required privilege (one authorization-matrix cell), enumerated into
   `app_model.authz_routes`; flags a state-changing/sensitive route with NO authz, or one that bypasses a central
-  authz backstop. A FIRST-CLASS enumerated surface grep can't see ("no authz annotation" is an absence).
-When `app_model.json` is thin or absent, the `source-audit` feeder is the FALLBACK producer of these kinds —
-`surface.py --plan` seeds `source-lead` / `state-op` / `authz-route` (and typed `entry-point`) rows from
-`source-audit/source_context.json` `structural[]`, so the business-logic and authorization passes still have an
-enumerated surface to close instead of a vacuous empty slice.
+  authz backstop. A FIRST-CLASS enumerated surface grep can't see ("no authz annotation" is an absence);
+- `multiplex-seam` — a batch/multiplex/middleware seam + its validate-key vs execute-key, enumerated into
+  `app_model.multiplex_seams`; the validation/execution-desync pass (§3d — "validated on A, executed on B"). A
+  FIRST-CLASS enumerated surface grep can't see ("the keys drift on an error/continue branch" is not a pattern);
+- `dispatch-site` — a computed hook/callback/method/route dispatch + the source of its name, enumerated into
+  `app_model.dispatch_sites`; the dynamic-dispatch pass (§3f — the attacker SELECTS the code path via the
+  assembled name, so taint-to-sink is blind);
+- `cache-rw` — an app-internal object/request-cache setter↔privileged-reader pair crossing a trust boundary,
+  enumerated into `app_model.cache_ops`; the object/request-cache-poisoning pass (§3e — distinct from the
+  HTTP/edge shared cache owned by `cache-poisoning`).
+When `app_model.json` is thin or absent, the `source-audit` feeder is the FALLBACK producer for the
+structural-fact kinds only — `surface.py --plan` seeds `source-lead` / `state-op` / `authz-route` (and typed
+`entry-point`) rows from `source-audit/source_context.json` `structural[]`, so the business-logic and
+authorization passes still have an enumerated surface to close instead of a vacuous empty slice. (The three
+compositional-family kinds `multiplex-seam` / `dispatch-site` / `cache-rw` come ONLY from `app_model` — they have
+no structural-fact fallback, so they are enumerated when the executor models those constructs.)
 `code-audit` closes each (`--mark … --status tested --reason "<confirmed|ruled-out|open-proof-gap>: …"`, or a
 reasoned `skipped`) and gates its OWN slice with `--validate --routed-to code-audit --strict`, so in a combined
 grey+white-box engagement it isn't blocked by a sibling's pending black-box surface in the same shared ledger.

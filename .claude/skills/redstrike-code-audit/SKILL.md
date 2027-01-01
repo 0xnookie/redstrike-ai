@@ -6,9 +6,14 @@ description: Run the Redstrike code-audit white-box executor — audit a whole a
 Run the Redstrike **code-audit** executor (canonical spec: `skills/code-audit/`). White-box PROVING over an
 authorized source repository.
 
-1. **Scope + approval:** read `skills/_contract/roe-gate.md` + the engagement `scope.yaml`. Requires a
-   `scope.source` block (white-box / source-granted signal); resolve the repo from `scope.source.local_path`
-   (default `engagements/<id>/source/`). Static reasoning is **read-only** — never execute the source while
+1. **Scope + approval + activation:** read `skills/_contract/roe-gate.md` + the engagement `scope.yaml`.
+   Activates on `source:available` (a `scope.source` block — operator handed over source; resolve the repo from
+   `scope.source.local_path`, default `engagements/<id>/source/`) OR on `source:obtainable` (the fingerprint layer
+   — `cve-intelligence`/`host-discovery` — flagged a known public-OSS stack with no operator handoff), in which
+   case the FIRST step is an **approval-gated + in-scope-gated acquisition**: confirm in-scope + obtain approval,
+   fetch/ingest ONLY the fingerprinted OSS at its pinned version into `engagements/<id>/source/`
+   (obtainable→available), treat the tree as untrusted; a declined approval is a gated skip and the engine NEVER
+   auto-fetches source without the gate. Static reasoning is **read-only** — never execute the source while
    modeling/tracing. Any **dynamic** step (a PoC driver, a benign dynamic confirmation) is **approval-required**
    and runs only against an authorized/sandboxed instance. Redact secret VALUES to fingerprints.
 2. **Execute:** follow `skills/code-audit/SKILL.md`; consume `<engagement>/source-audit/source_context.json`
@@ -18,14 +23,23 @@ authorized source repository.
    `python scripts/surface.py --plan --engagement <engagement>` enumerates every entry point (from
    `app_model.json`) + every `source_context.json` lead + every high-risk file + every state-changing
    op×invariant (`state-op`, from `app_model.state_ops`) + every route×required-privilege cell (`authz-route`,
-   from `app_model.authz_routes`) as surface routed to `code-audit` (idempotent; re-run as you find more). Then
+   from `app_model.authz_routes`) + every batch/multiplex/middleware seam (`multiplex-seam`, from
+   `app_model.multiplex_seams`) + every computed-name dispatch (`dispatch-site`, from `app_model.dispatch_sites`)
+   + every trust-boundary-crossing internal cache op (`cache-rw`, from `app_model.cache_ops`) as surface routed to
+   `code-audit` (idempotent; re-run as you find more). Then
    run inter-procedural framework-aware taint + non-grep class reasoning to CONFIRM or refute each lead by
-   reading the real code path (`analysis.jsonl`) — INCLUDING the two first-class enumerated passes grep/taint
+   reading the real code path (`analysis.jsonl`) — INCLUDING the first-class enumerated passes grep/taint
    can't see: the **business-logic & concurrency invariant** pass (§3a — break each `state-op`'s invariant:
    check-then-act with no lock/atomic update/unique constraint = TOCTOU, double-spend, client-trusted values
-   re-derived server-side) and the **authorization matrix** pass (§3b — each `authz-route` cell: a
+   re-derived server-side), the **authorization matrix** pass (§3b — each `authz-route` cell: a
    state-changing/sensitive route with NO authz, or one that bypasses a central authz backstop via a
-   service/queue/raw-SQL call) — close each
+   service/queue/raw-SQL call), the **validation/execution-desync** pass (§3d — each `multiplex-seam`: trace the
+   validate-key vs execute-key through every error/continue branch where they can drift), the **dynamic-dispatch**
+   pass (§3f — each `dispatch-site`: an attacker-assembled hook/callback/dispatch name steering to an unintended
+   handler) and the **object/request-cache-poisoning** pass (§3e — each `cache-rw`: an app-internal cache a
+   privileged reader trusts, distinct from HTTP shared-cache) — plus §3g privilege-gadget chains (compose an
+   under-powered primitive via the `priv-op` source-leads) and §3h dependency/vendored-source descent (trace into
+   in-tree library source; record the vendored file as a `high-risk-file`) — close each
    candidate confirmed / ruled-out / open-proof-gap per `skills/_contract/counterevidence.md`, and as you close
    each surface element MARK it (`scripts/surface.py --mark <id> --status tested --by code-audit --reason "…"`,
    or `--status skipped --reason "…"` — nothing silently untested). Chain confirmed
@@ -41,8 +55,8 @@ authorized source repository.
 4. **Completeness gate + re-convergence:** fold in surface found mid-audit (append to `app_model.json` /
    `<engagement>/reconvergence/inbox.jsonl`, then re-run the `--plan`), then
    `python scripts/surface.py --validate --engagement <engagement> --routed-to code-audit --strict` → every
-   entry point / lead / high-risk file / state-op / authz-route must be `tested` or reasoned-`skipped`. Any
-   remaining `discovered`
+   entry point / lead / high-risk file / state-op / authz-route / multiplex-seam / dispatch-site / cache-rw must
+   be `tested` or reasoned-`skipped`. Any remaining `discovered`
    element is a RECALL GAP — close it, or report it as EXPLICIT partial coverage (coverage %, what's pending) in
    `report.md`. Never present partial coverage as complete; never claim clean over untested surface.
 5. **Coverage:** copy your filled checklist into `<engagement>/code-audit/checklist.md`.
