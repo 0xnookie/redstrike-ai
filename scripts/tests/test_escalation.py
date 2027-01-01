@@ -71,10 +71,30 @@ class BlockerPromotion(unittest.TestCase):
 
 class FamilyResolution(unittest.TestCase):
     def test_exact_and_keyword_and_default(self):
-        self.assertEqual(esc.family_for("nosql-injection"), "sqli")
+        self.assertEqual(esc.family_for("nosql-injection"), "nosql")
         self.assertEqual(esc.family_for("something-xss-weird"), "xss")
         self.assertEqual(esc.family_for("bola-bfla"), "authz")
         self.assertEqual(esc.family_for("brand-new-class"), "generic")
+
+    def test_injection_subclasses_have_own_ladders(self):
+        # Regression: command-injection / ssti / deserialization / xxe* / prototype-pollution /
+        # nosql / ldap / lfi were ALL mis-routed to the "sqli" family and handed SQL-UNION advice.
+        self.assertEqual(esc.family_for("command-injection"), "command")
+        self.assertEqual(esc.ladder_for("command-injection")[0], "command-separators")
+        self.assertNotIn("derive-not-assume", esc.ladder_for("command-injection"))
+        for cid, fam in (("ssti", "ssti"), ("deserialization", "deser"), ("xxe-blind", "xxe"),
+                         ("prototype-pollution", "proto"), ("ldap-injection", "ldap"),
+                         ("path-traversal-lfi", "lfi")):
+            self.assertEqual(esc.family_for(cid), fam)
+
+    def test_generic_fallthrough_classes_now_have_ladders(self):
+        # Previously fell through to the vacuous 3-step "generic" ladder.
+        self.assertEqual(esc.family_for("ssrf"), "ssrf")
+        self.assertEqual(esc.ladder_for("ssrf")[0], "protocol-smuggling")
+        self.assertEqual(esc.ladder_for("ssrf", blockers=["ip-filter"])[0], "ip-encoding")
+        for cid, fam in (("request-smuggling", "smuggling"), ("cache-poisoning", "cache"),
+                         ("open-redirect", "redirect"), ("race-condition", "race")):
+            self.assertEqual(esc.family_for(cid), fam)
 
     def test_needs_escalation_helper(self):
         self.assertTrue(esc.needs_escalation("sqli", 0, "high"))

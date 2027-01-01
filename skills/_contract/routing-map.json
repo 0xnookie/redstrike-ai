@@ -11,7 +11,9 @@
       "ssrf": { "min_attempts": 4, "min_variants": 3 },
       "authz": { "min_attempts": 4, "min_variants": 3 },
       "auth": { "min_attempts": 4, "min_variants": 3 },
-      "api": { "min_attempts": 4, "min_variants": 3 }
+      "api": { "min_attempts": 4, "min_variants": 3 },
+      "xxe": { "min_attempts": 5, "min_variants": 3 },
+      "request-smuggling": { "min_attempts": 5, "min_variants": 3 }
     }
   },
   "phases": {
