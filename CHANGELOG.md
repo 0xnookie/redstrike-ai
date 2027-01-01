@@ -6,6 +6,8 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Changed
 
 - **`code-audit` novel-logic depth — four new compositional bug families seeded (`refs/code_audit.md`
