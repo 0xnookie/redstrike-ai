@@ -128,6 +128,7 @@
     "artifact:ci-pipeline": "a CI/CD pipeline configuration (.github/workflows, .gitlab-ci.yml, Jenkinsfile, CircleCI/Azure Pipelines) was discovered (from source-audit/osint or recovered)",
     "registry:private-scope": "private package scopes / internal registry references",
     "source:available": "application source code is available (white-box)",
+    "source:obtainable": "application source is publicly obtainable even without operator handoff -- a fingerprinted known-OSS stack (WordPress/Drupal/Joomla core, a public framework, an OSS app at a pinned version) whose source lives in a public repo/package; code-audit acquires it under approval (obtainable -> on-disk) before auditing",
     "feature:llm-chat": "an LLM / chatbot / assistant feature is reachable",
     "feature:ml-pipeline": "a training / fine-tune / RAG-ingestion pipeline is reachable",
     "feature:agent-tools": "the LLM can call tools / has agency",
@@ -198,6 +199,7 @@
     "artifact:ci-pipeline": ["source-audit", "content-discovery", "osint"],
     "registry:private-scope": ["source-audit", "content-discovery"],
     "source:available": ["operator"],
+    "source:obtainable": ["cve-intelligence", "host-discovery"],
     "feature:llm-chat": ["content-discovery", "js-analysis"],
     "feature:ml-pipeline": ["content-discovery", "operator"],
     "feature:agent-tools": ["content-discovery", "js-analysis"],
@@ -893,10 +895,11 @@
       ],
       "baseline": false,
       "triggers": [
-        "source:available"
+        "source:available",
+        "source:obtainable"
       ],
-      "skip_reason": "no authorized source access (white-box) granted",
-      "notes": "white-box executor: proves source-audit leads by inter-procedural reasoning (not grep) + source-informed fuzz-target hand-off to fuzzing; runs after source-audit when scope.source is present"
+      "skip_reason": "no authorized source access (white-box) granted AND no publicly-obtainable OSS source fingerprinted",
+      "notes": "white-box executor: proves source-audit leads by inter-procedural reasoning (not grep) + source-informed fuzz-target hand-off to fuzzing; runs after source-audit when scope.source is present. ACTIVATION: source:available (operator handed over source, on disk) OR source:obtainable (the fingerprint layer -- cve-intelligence/host-discovery -- flagged a known public-OSS stack). On obtainable-only, code-audit's FIRST step is an APPROVAL-GATED + in-scope-gated acquisition that fetches/ingests the public source into engagements/<id>/source/ (obtainable -> available), then audits -- the engine never auto-fetches source without that gate (decline => gated skip). This de-gates code-audit so it runs on a BLACK-BOX target whose source is public (the signature-layer -> novel-logic-engine edge), not only on an operator handoff."
     },
     {
       "id": "cve-intelligence",

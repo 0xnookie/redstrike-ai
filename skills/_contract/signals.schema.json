@@ -68,6 +68,7 @@
         "artifact:ci-pipeline",
         "registry:private-scope",
         "source:available",
+        "source:obtainable",
         "feature:llm-chat",
         "feature:ml-pipeline",
         "feature:agent-tools",

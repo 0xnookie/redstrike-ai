@@ -18,6 +18,10 @@ Produce the in-scope live-host + service inventory. DONE = `checklist.md` `- [x]
 ## What do we want
 - In-scope subdomains (passive + active), resolved
 - Which hosts are live (http/https), status, title, tech (httpx -td)
+- When the host-level tech fingerprint identifies a known PUBLIC-OSS stack (WordPress/Drupal/Joomla, a public
+  framework), emit **`source:obtainable`** (the signature→`code-audit` edge) so the white-box novel-logic engine
+  can activate on a black-box target — a FLAG only (no fetch); `code-audit` does the approval-gated acquisition,
+  and `cve-intelligence` refines it with the pinned version
 - Open ports/services (scoped, rate-limited) — **grab the banner on every open port, don't assume HTTP**: a
   port given as `http://host:P` that answers `HTTP/0.9` / an empty body to curl but emits `SSH-2.0-…`,
   `220 …SMTP`, `* OK …IMAP`, etc. is a NON-HTTP service — record its protocol and route it (e.g. SSH → a

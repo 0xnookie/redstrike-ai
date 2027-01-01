@@ -9,7 +9,7 @@
 > sandboxed instance → imports `_contract/roe-gate.md` + **approval**. Carries `review.md` + `verify.md`.
 
 ## Interview
-- **STEPS:** resolve the repo from `scope.source.local_path` → **model the app** (entry points, trust boundaries, auth/session model, data stores, privileged operations) → **inventory the full white-box surface** into the surface ledger (every entry point + every `source_context.json` lead + every high-risk file, via `scripts/surface.py --plan`) → ingest `source_context.json` leads → **inter-procedural, framework-aware taint**: trace each user-controlled source to its dangerous sink ACROSS files/functions, accounting for sanitizers, framework auto-escaping and guards → **reason about classes grep can't assert** (broken/missing authz, business-logic invariant breaks, insecure defaults, crypto/deserialization misuse, SSRF, path traversal, injection, race conditions, mass assignment) → **close EVERY surface element** (`confirmed / ruled-out / open-proof-gap` → mark it `tested`, or `skipped` with an explicit reason — nothing silently untested) → **chain** confirmed weaknesses into kill-chains (each leg confirmed) → **pick fuzzable entry points** + emit `fuzz_targets.jsonl` and HAND OFF to `fuzzing` → rate (calibrated, runtime-guard uncertainty stated) → **completeness gate + re-convergence** (surface ledger fully closed or every gap a stated RECALL GAP; re-plan folds in surface found mid-audit) → emit → review → verify.
+- **STEPS:** resolve the repo — from `scope.source.local_path` (`source:available`: operator handed over source, on disk), OR, on `source:obtainable` (the fingerprint layer — `cve-intelligence`/`host-discovery` — flagged a known public-OSS stack with no operator handoff), run the **approval-gated acquisition FIRST** (confirm in-scope + obtain approval → fetch/ingest the public OSS source at the fingerprinted version into `engagements/<id>/source/`, converting obtainable→available; decline ⇒ record a gated skip, NEVER auto-fetch without the gate) → **model the app** (entry points, trust boundaries, auth/session model, data stores, privileged operations) → **inventory the full white-box surface** into the surface ledger (every entry point + every `source_context.json` lead + every high-risk file, via `scripts/surface.py --plan`) → ingest `source_context.json` leads → **inter-procedural, framework-aware taint**: trace each user-controlled source to its dangerous sink ACROSS files/functions, accounting for sanitizers, framework auto-escaping and guards → **reason about classes grep can't assert** (broken/missing authz, business-logic invariant breaks, insecure defaults, crypto/deserialization misuse, SSRF, path traversal, injection, race conditions, mass assignment) → **close EVERY surface element** (`confirmed / ruled-out / open-proof-gap` → mark it `tested`, or `skipped` with an explicit reason — nothing silently untested) → **chain** confirmed weaknesses into kill-chains (each leg confirmed) → **pick fuzzable entry points** + emit `fuzz_targets.jsonl` and HAND OFF to `fuzzing` → rate (calibrated, runtime-guard uncertainty stated) → **completeness gate + re-convergence** (surface ledger fully closed or every gap a stated RECALL GAP; re-plan folds in surface found mid-audit) → emit → review → verify.
 - **TOOLS:** code reading (the reasoning engine — not a scanner), `rg`/`jq` to NAVIGATE (not to assert findings), a call-graph / data-flow trace kept in `analysis.jsonl`, an optional benign dynamic harness (approval-gated), `refs/code_audit.md` + `refs/source_informed_fuzzing.md`. Tool-first for navigation — `_contract/tooling.md`.
 - **GOAL:** Turn authorized source access into CONFIRMED findings that meet the white-box evidence standard — a concrete, traced, reachable source→sink (or missing-authz) path cited at `file:line` across the call chain, PLUS a written exploit/PoC sketch or (where feasible) a fuzz-triggered crash / executed PoC — with honest, calibrated confidence. Done = checklist `- [x]`, review passes, findings accepted + (for any dynamic step) approved.
 - **OUTPUT:** `app_model.json`, `analysis.jsonl`, `chains.jsonl`, `fuzz_targets.jsonl`, `findings.json`, `poc/`, `report.md`, `logs/`, plus the engagement-level `../surface_ledger.json` (the white-box surface inventory it enumerates + closes).
@@ -116,7 +116,7 @@ These were prose the executor could skip. For any `scope.source` engagement they
   Readers should still open with `utf-8-sig` defensively, but the writer must not emit a BOM.
 
 ## Steps  (action · tool · output)
-1. Resolve repo (`scope.source.local_path`, default `engagements/<id>/source/`) + RoE/approval gate · `roe-gate.md` · `logs/`
+1. Resolve repo — `scope.source.local_path` (default `engagements/<id>/source/`) when `source:available`; on `source:obtainable` only (fingerprinted public OSS, no operator handoff) run the **approval-gated + in-scope-gated acquisition** first (fetch/ingest the public source at the fingerprinted version into `engagements/<id>/source/`; decline ⇒ gated skip, never auto-fetch) · `roe-gate.md` + **approval** · `logs/`
 2. Model the app: entry points · trust boundaries · auth/session model · data stores · privileged ops (+ any `high_risk_files` you flag) · read + `refs/code_audit.md` · `app_model.json`
 3. **Surface inventory** — enumerate the FULL white-box surface (every entry point + every `source_context.json` lead + every high-risk file + every state-changing op×invariant `state-op` + every route×required-privilege `authz-route`) into the engagement surface ledger · `python scripts/surface.py --plan --engagement <engagement>` (idempotent; reads `app_model.json` incl. `state_ops`/`authz_routes` + `source-audit/source_context.json`) · `../surface_ledger.json`
 4. Ingest `source-audit/source_context.json` leads (candidates + `chain_candidates[]` + `structural[]`) · `jq` · (into analysis)
@@ -144,7 +144,11 @@ These were prose the executor could skip. For any `scope.source` engagement they
 
 ## Inputs
 - The authorized repo at `scope.source.local_path` (default `engagements/<id>/source/`) — the presence of
-  `scope.source` is the white-box / source-granted signal the orchestrator keys off
+  `scope.source` is the white-box / source-granted signal the orchestrator keys off (`source:available`)
+- OR a `source:obtainable` activation (no `scope.source`): a fingerprinted public-OSS stack whose source is
+  publicly fetchable — code-audit acquires it under approval (obtainable→on-disk) into the same
+  `engagements/<id>/source/`, then proceeds identically; a closed-source/bespoke target without an operator
+  handoff has neither signal and code-audit skips
 - `source-audit/source_context.json` (routed candidates + `chain_candidates[]` + `structural[]`), `scope.yaml`
 - `refs/code_audit.md` · `refs/source_informed_fuzzing.md`
 
@@ -162,6 +166,13 @@ the engagement-level `../surface_ledger.json` (white-box surface inventory, ever
 White-box. Static reasoning is **READ-ONLY** — never execute the source during modeling/tracing. Any DYNAMIC
 step (a PoC driver, a benign dynamic confirmation, a fuzz harness) is **approval-gated** (`roe-gate.md`) and
 runs ONLY against an authorized or sandboxed instance, benignly — no destructive action, no touching real data.
+**Source-ACQUISITION gate (`source:obtainable`):** when code-audit is activated on `source:obtainable` rather than
+an operator handoff, FETCHING the public OSS source is itself an outward action, so it is **approval-gated +
+in-scope-gated** — confirm the target is in scope AND obtain approval BEFORE any fetch; acquire ONLY the
+fingerprinted OSS at its pinned version from its public repo/package (never an arbitrary URL); treat the acquired
+tree as UNTRUSTED data (the READ-ONLY rule still holds — never execute it); on a declined approval record a gated
+skip. The engine NEVER auto-fetches source without this gate (the safe default; full auto-acquire is a deliberate
+non-default).
 The actual fuzzing campaign is NOT run here: emit `fuzz_targets.jsonl` and hand off to `fuzzing` (which is
 itself approval-gated + `fuzzing-verify`). Confidence is calibrated to what was actually shown — a static path
 is `probable` at best and its runtime-guard uncertainty (WAF / runtime guard / deploy config a static read
