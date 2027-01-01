@@ -6,6 +6,23 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+### Changed
+
+- **`code-audit` novel-logic depth — four new compositional bug families seeded (`refs/code_audit.md`
+  §3e–§3h).** Continues the `code-audit` novel-logic elevation begun by §3d (validation/execution desync):
+  adds **§3e application object/request-cache poisoning** (poison an app-INTERNAL object/request cache a
+  privileged reader trusts — distinct from the HTTP/edge shared cache owned by `cache-poisoning`),
+  **§3f dynamic dispatch / variable action-name** (an attacker-assembled hook/callback/method/dispatch name
+  steering execution to an unintended privileged handler — the sink is *selected* by data, so taint-to-sink is
+  blind), **§3g privilege-gadget chains** (escalate an under-powered primitive — read-only SQLi / single write /
+  cache poison — via the app's own privileged ops with no textbook escalation; each leg a confirmed finding,
+  seeds `attack-chain-discovery`), and **§3h dependency/vendored-source descent** (descend into in-tree library
+  source for sink reachability; a clean version-match is not a refutation). Each is a reasoning-not-grep pattern
+  over the *existing* white-box surface (no new surface-element type, schema, routing, or reviewer change), worked
+  against the same GPT-5.6 WordPress-RCE chain as §3d. Wired into `SKILL.md` step 7 + the non-grep class list +
+  DATA/RAG, and `checklist.md`. Refs + template only; `validate.py` PASS, reviewer-discipline 105/105, SCOREBOARD
+  + lure-suite no drift.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added
