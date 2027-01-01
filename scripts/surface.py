@@ -159,6 +159,14 @@ KIND_ROUTES = {
     "state-op":      ["code-audit"],   # a state-changing op + the invariant it must hold (single-use / limit /
                                        #   quota / stock / price / ownership / idempotency) — TOCTOU/double-spend pass
     "authz-route":   ["code-audit"],   # a route/handler x its required privilege (one authorization-matrix cell)
+    # three more FIRST-CLASS enumerated white-box surfaces for the compositional bug families (§3d/§3f/§3e),
+    # each a bounded app-model work-list grep/taint cannot assert, all PROVEN by the code-audit executor:
+    "multiplex-seam": ["code-audit"],  # a batch/multiplex/middleware seam + its validate-key vs execute-key —
+                                       #   the validation/execution-desync pass (§3d: "validated on A, executed on B")
+    "dispatch-site":  ["code-audit"],  # a computed hook/callback/method/route dispatch whose target NAME is
+                                       #   data-derived — the dynamic-dispatch pass (§3f: the attacker selects the path)
+    "cache-rw":       ["code-audit"],  # an app-internal object/request cache setter<->privileged-reader pair
+                                       #   crossing a trust boundary — the object/request-cache-poisoning pass (§3e)
 }
 
 # The CLOSED set of surface kinds — identical to surface_ledger.schema.json $defs/surface/kind/enum.
@@ -842,6 +850,53 @@ def load_source_surfaces(eng: Path) -> list:
         add("authz-route", f"{label} [priv: {priv}] @ {loc}" if loc else f"{label} [priv: {priv}]",
             "code-audit:app-model")
         note_file(ar.get("file"))
+    # --- validation/execution-desync seams (§3d): a batch/multiplex/middleware seam where a request is
+    # VALIDATED against one target but EXECUTED against another. A FIRST-CLASS enumerated surface: grep cannot
+    # assert "the validate-key and execute-key can drift on an error/continue branch". The executor enumerates
+    # each seam + its two keys into app_model.multiplex_seams, so EACH is a ledger row to prove the keys cannot
+    # diverge (or owns the divergence + routes the downstream reach as a chained leg).
+    for ms in am.get("multiplex_seams", []) or []:
+        if not isinstance(ms, dict):
+            add("multiplex-seam", ms, "code-audit:app-model")
+            continue
+        loc = _loc(ms.get("file"), ms.get("line"))
+        seam = ms.get("seam") or ms.get("op") or "multiplex-seam"
+        vk = ms.get("validate_key") or ms.get("validate") or "?"
+        ek = ms.get("execute_key") or ms.get("execute") or "?"
+        add("multiplex-seam", f"{seam} [validate:{vk} vs execute:{ek}] @ {loc}" if loc
+            else f"{seam} [validate:{vk} vs execute:{ek}]", "code-audit:app-model")
+        note_file(ms.get("file"))
+    # --- dynamic-dispatch sites (§3f): a hook/callback/method/route whose target NAME is ASSEMBLED from
+    # attacker-influenceable state. A FIRST-CLASS enumerated surface: the sink is SELECTED by data, so
+    # taint-to-sink is blind. The executor enumerates each computed-name dispatch + the source of its name into
+    # app_model.dispatch_sites, so EACH is a ledger row to prove the dispatchable set is allow-listed (or owns
+    # the steering to an unintended privileged target).
+    for ds in am.get("dispatch_sites", []) or []:
+        if not isinstance(ds, dict):
+            add("dispatch-site", ds, "code-audit:app-model")
+            continue
+        loc = _loc(ds.get("file"), ds.get("line"))
+        disp = ds.get("dispatch") or ds.get("site") or ds.get("op") or "dispatch"
+        src = ds.get("name_source") or ds.get("source") or "?"
+        add("dispatch-site", f"{disp} [name<-{src}] @ {loc}" if loc
+            else f"{disp} [name<-{src}]", "code-audit:app-model")
+        note_file(ds.get("file"))
+    # --- internal object/request-cache setter<->reader pairs (§3e): an app-internal cache whose
+    # attacker-reachable SETTER a privileged READER trusts without re-fetch/re-auth. A FIRST-CLASS enumerated
+    # surface distinct from the HTTP/edge shared cache (cache-poisoning). The executor enumerates each
+    # trust-boundary-crossing cache op into app_model.cache_ops, so EACH is a ledger row to prove the reader
+    # re-validates (or owns the poison: a writable entry + a trusting privileged reader).
+    for co in am.get("cache_ops", []) or []:
+        if not isinstance(co, dict):
+            add("cache-rw", co, "code-audit:app-model")
+            continue
+        loc = _loc(co.get("file"), co.get("line"))
+        cache = co.get("cache") or co.get("op") or "cache"
+        key = co.get("key") or "?"
+        scope = co.get("scope") or "?"
+        add("cache-rw", f"{cache} [key:{key} scope:{scope}] @ {loc}" if loc
+            else f"{cache} [key:{key} scope:{scope}]", "code-audit:app-model")
+        note_file(co.get("file"))
     # files code-audit itself flags high-risk during modeling (crypto / deserializer / auth middleware)
     # that no source-audit lead points at — declared in app_model so a re-plan folds them in.
     for hrf in am.get("high_risk_files", []) or []:
@@ -1860,6 +1915,15 @@ def selftest() -> None:
                                      {"kind": "authz-route", "value": "POST /admin/import [priv: admin] @ a.py:4"}])
     assert all(s["routed_to"] == ["code-audit"] for s in _invp["surfaces"]) and len(_invp["surfaces"]) == 2
     assert not validate(_invp, routed_to="code-audit")[0]  # fresh -> an untested code-audit gap until closed
+    # the three compositional-family enumerated surfaces (§3d/§3f/§3e) route to code-audit and are in the enum
+    assert route_surface("multiplex-seam") == ["code-audit"]
+    assert route_surface("dispatch-site") == ["code-audit"]
+    assert route_surface("cache-rw") == ["code-audit"]
+    assert {"multiplex-seam", "dispatch-site", "cache-rw"}.issubset(VALID_KINDS)
+    _famp = plan_from_items("demo", [{"kind": "multiplex-seam", "value": "/batch [validate:ep vs execute:ep2] @ b.py:7"},
+                                     {"kind": "dispatch-site", "value": "do_action [name<-post_status] @ h.py:3"},
+                                     {"kind": "cache-rw", "value": "WP_Post [key:id scope:request] @ c.py:5"}])
+    assert all(s["routed_to"] == ["code-audit"] for s in _famp["surfaces"]) and len(_famp["surfaces"]) == 3
 
     # a mixed ledger: an untested black-box param AND an untested source-lead. Scoping validate to
     # code-audit gates ONLY its slice (the param gap is a sibling's problem, not code-audit's).
