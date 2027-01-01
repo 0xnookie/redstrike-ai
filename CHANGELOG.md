@@ -22,6 +22,20 @@ and extracts the matching section below for GitHub Release notes.
   against the same GPT-5.6 WordPress-RCE chain as §3d. Wired into `SKILL.md` step 7 + the non-grep class list +
   DATA/RAG, and `checklist.md`. Refs + template only; `validate.py` PASS, reviewer-discipline 105/105, SCOREBOARD
   + lure-suite no drift.
+- **`code-audit` activation de-gated — new `source:obtainable` signal lets the white-box novel-logic engine run
+  on a BLACK-BOX target whose source is public.** Previously `code-audit` triggered only on `source:available`,
+  whose sole producer is `operator` (a human source handoff) — so on a black-box target running public OSS
+  (e.g. WordPress core) it never fired, leaving the signature layer and the novel-logic engine disconnected
+  islands. Adds the signal **`source:obtainable`** ("a fingerprinted known-OSS stack whose source is publicly
+  fetchable") to the closed vocabulary (`routing-map.json` + `signals.schema.json`), produced by the fingerprint
+  layer (`cve-intelligence` + `host-discovery`) — the signature→novel-logic edge. `code-audit` now triggers on
+  `source:available` **OR** `source:obtainable`; on obtainable-only it runs an **approval-gated + in-scope-gated
+  acquisition** (fetch/ingest the fingerprinted OSS at its pinned version into `engagements/<id>/source/`,
+  obtainable→available) before auditing — the engine **never auto-fetches source without that gate** (the safe
+  default; full auto-acquire is a deliberate non-default), and a declined approval is a gated skip. Wired into
+  the orchestrator's white-box path, `code-audit` SKILL/refs (acquisition gate + precondition), and the two
+  producer feeders. `validate.py` PASS (`signal_provenance` 67→68), full scripts test-suite green (2260
+  passed / 8 skipped), SCOREBOARD + lure-suite no drift.
 
 ## [0.5.0] - 2026-12-31
 
