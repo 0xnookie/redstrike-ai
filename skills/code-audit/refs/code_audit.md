@@ -32,27 +32,36 @@ Suggested `app_model.json` shape (object): `{ "entry_points": [{file,line,symbol
 "trust_boundaries": [...], "auth_model": {mechanism, role_repr, guard_sites:[...]}, "data_stores": [...],
 "privileged_ops": [{op, guarded_by, file, line}], "state_ops": [{op, invariant, file, line,
 concurrency_control}], "authz_routes": [{method, route, required_privilege, authz, file, line}],
-"high_risk_files": ["path", {file, reason}] }`. The `high_risk_files` list is where you record files you deem
-high-risk during modeling (crypto, deserializer, auth middleware, raw-query builder) that no `source-audit` lead
-points at — so the surface inventory below folds them in too. `state_ops` and `authz_routes` are the two
-FIRST-CLASS enumerated surfaces of sections 3a/3b — you fill them while modeling so the business-logic-invariant
-pass and the authorization-matrix pass each become an enumerated, gated work-list (not sink-driven leads).
+"multiplex_seams": [{seam, validate_key, execute_key, file, line}], "dispatch_sites": [{dispatch, name_source,
+file, line}], "cache_ops": [{cache, key, scope, file, line}], "high_risk_files": ["path", {file, reason}] }`. The
+`high_risk_files` list is where you record files you deem high-risk during modeling (crypto, deserializer, auth
+middleware, raw-query builder) that no `source-audit` lead points at — so the surface inventory below folds them in
+too. `state_ops`, `authz_routes`, `multiplex_seams`, `dispatch_sites` and `cache_ops` are the FIRST-CLASS
+enumerated surfaces of sections 3a/3b/3d/3f/3e — you fill them while modeling so each of those passes becomes an
+enumerated, gated work-list (not sink-driven leads): a `state-op`/`authz-route`/`multiplex-seam`/`dispatch-site`/
+`cache-rw` ledger row per element, each driven to `tested` or reasoned-`skipped`. Leave an array empty when the
+app genuinely has none of that construct (no batch/multiplex endpoint → `multiplex_seams: []`).
 
 ## 1b. Inventory the FULL surface + close every element (completeness, not just per-lead) → surface ledger
 Per-LEAD closure (section 2) alone lets the audit finish having only looked at the leads `source-audit` happened
 to route — silently missing entry points / sinks / files no lead covered. That is the recall leak this step
 closes. REUSE the same surface-ledger mechanism the recon feeders use (`scripts/surface.py`), do not reinvent it:
 - **Enumerate** — after the app model, `python scripts/surface.py --plan --engagement <engagement>` reads
-  `app_model.json` (entry points, privileged ops, **`state_ops`**, **`authz_routes`**, `high_risk_files`) +
-  `source-audit/source_context.json` (candidates `sa-*`, structural facts `sf-*`, chain candidates `scc-*`) and
-  writes one ledger row per element — kinds `entry-point` / `source-lead` / `high-risk-file` / **`state-op`**
-  (a state-changing op + the invariant it must hold, §3a) / **`authz-route`** (a route × its required
-  privilege, §3b), all routed to the `code-audit` consumer. `state-op` and `authz-route` make the two
-  invariant/matrix passes FIRST-CLASS enumerated surfaces — gated and coverage-tracked exactly like a sink lead,
-  so a skipped invariant or an un-enumerated route is a visible RECALL GAP, not a silent miss (grep cannot see
-  "no lock" or "no authz annotation"). The high-risk-file set is DERIVED from the leads/entry points/state-ops/
-  authz-routes, so it is bounded by the surface, not by repo size. `--plan` is idempotent: re-run it whenever you
-  add an entry point / state-op / authz-route / high-risk file to `app_model.json` or find new surface
+  `app_model.json` (entry points, privileged ops, **`state_ops`**, **`authz_routes`**, **`multiplex_seams`**,
+  **`dispatch_sites`**, **`cache_ops`**, `high_risk_files`) + `source-audit/source_context.json` (candidates
+  `sa-*`, structural facts `sf-*`, chain candidates `scc-*`) and writes one ledger row per element — kinds
+  `entry-point` / `source-lead` / `high-risk-file` / **`state-op`** (a state-changing op + the invariant it must
+  hold, §3a) / **`authz-route`** (a route × its required privilege, §3b) / **`multiplex-seam`** (a batch/multiplex/
+  middleware seam + its validate-key vs execute-key, §3d) / **`dispatch-site`** (a computed-name dispatch + its
+  name source, §3f) / **`cache-rw`** (an internal object/request-cache setter↔privileged-reader pair, §3e), all
+  routed to the `code-audit` consumer. These five make the invariant/matrix/desync/dispatch/cache-poison passes
+  FIRST-CLASS enumerated surfaces — gated and coverage-tracked exactly like a sink lead, so a skipped invariant,
+  an un-enumerated route, an unexamined batch seam, an unchecked dynamic dispatch, or an un-traced internal cache
+  is a visible RECALL GAP, not a silent miss (grep cannot see "no lock" / "no authz annotation" / "the keys drift"
+  / "the dispatch name is attacker-derived" / "the reader trusts a poisonable cache"). The high-risk-file set is
+  DERIVED from the leads/entry points/state-ops/authz-routes/seams/dispatches/cache-ops, so it is bounded by the
+  surface, not by repo size. `--plan` is idempotent: re-run it whenever you
+  add an entry point / state-op / authz-route / multiplex-seam / dispatch-site / cache-rw / high-risk file to `app_model.json` or find new surface
   mid-audit — it preserves progress and appends only the new elements.
 - **Close each element** — as you finish reasoning about an element, mark it:
   `scripts/surface.py --mark <id> --status tested --by code-audit --reason "<closure>: …"` where the closure is
@@ -304,7 +313,9 @@ NOT reset — so the NEXT sub-request is executed against the PREVIOUS request's
 endpoint A is executed as endpoint B, a pre-auth reach to a privileged handler. The stale key on an error branch
 IS the invariant break.
 
-High-yield seams to hunt (each is an entry point already in `app_model.json` — reason over it, no new surface type):
+High-yield seams to hunt — enumerate EACH into `app_model.multiplex_seams` (`{seam, validate_key, execute_key,
+file, line}`), so `surface.py --plan` writes one **`multiplex-seam`** ledger row per seam and a batch/middleware
+seam can never silently go unexamined:
 - **Batch / multiplex endpoints** — REST batch (`/batch`, `/$batch`, bulk ops), GraphQL batched operations +
   aliases, JSON-RPC batch arrays, gRPC-Web / JSON-transcoding multiplexing. In the loop that validates each item
   then dispatches it: is the dispatch key RE-DERIVED per item, or can a STALE key from the previous iteration
@@ -334,7 +345,8 @@ Confirm/refute + route: a confirmed desync is OWNED here as the root-cause invar
 privileged handler, an authz bypass) is a SEPARATE confirmed leg routed to its owning class and composed in
 `chains.jsonl` — exactly the WP `/batch` desync → pre-auth `author__not_in` UNION SQLi chain. A single-parser,
 key-re-derived-every-iteration path with no reachable divergence is `ruled-out` (cite why the keys cannot drift).
-Expect no sink — the evidence is the invariant trace, not a source→sink path.
+Expect no sink — the evidence is the invariant trace, not a source→sink path. Close each `multiplex-seam` row
+(`surface.py --mark … --status tested`); a seam left `discovered` is a RECALL GAP — a seam you never reasoned about.
 
 ## 3e. Application object/request-cache poisoning — poison an INTERNAL cache a privileged reader trusts
 `cache-poisoning` (the executor) owns the HTTP/edge SHARED cache (Varnish/CDN/reverse-proxy). This is its
@@ -349,7 +361,8 @@ per-request object cache (`wp_cache_set` / `WP_Object_Cache`); a later privilege
 cache (not the DB) and trusts it → `customize_changeset` applies attacker settings AS admin. A read-only primitive
 crosses into a privileged write because a cached object is trusted downstream.
 
-High-yield seams (reason over existing entry points / data stores — no new surface type):
+High-yield seams — enumerate EACH trust-boundary-crossing internal cache into `app_model.cache_ops`
+(`{cache, key, scope, file, line}`), so `surface.py --plan` writes one **`cache-rw`** ledger row per cache op:
 - **per-request / in-process object caches & identity maps** — an ORM first-level cache, `wp_cache_*`, a
   memoization dict/singleton keyed by id. Can an attacker PRIME an entry — via a write primitive, an injection that
   inserts a row the cache then loads, or a key collision — that a privileged reader later consumes unre-validated?
@@ -366,7 +379,8 @@ between. Confirm/refute + route: OWNS the internal-cache-poison invariant break 
 trusting reader site + the absent re-validation); the write primitive (SQLi / mass-assign / injection) and the
 privileged effect are SEPARATE confirmed legs routed to their classes and composed in `chains.jsonl`. De-dup vs
 `cache-poisoning` (HTTP/edge shared cache) and vs the §3d idempotency/cache-key desync (there the KEY drifts; here
-the VALUE is poisoned). `ruled-out` when the reader re-fetches/re-authorizes, or the key is trust-scoped.
+the VALUE is poisoned). `ruled-out` when the reader re-fetches/re-authorizes, or the key is trust-scoped. Close
+each `cache-rw` row (`surface.py --mark`); an internal cache left `discovered` is a RECALL GAP.
 
 ## 3f. Dynamic dispatch / variable action-name — the attacker SELECTS the code path
 When the NAME of what runs — a hook/action/event name, a callback, a method, a route/handler target, a
@@ -380,7 +394,8 @@ Worked example (the WP chain's escalation step): the dynamic action `do_action("
 privileged action hook which (with a `parse_request` replay) reaches admin creation. The controlling values are
 model fields the attacker can shape, and the hook name is built from them with no allow-list.
 
-High-yield seams:
+High-yield seams — enumerate EACH computed-name dispatch into `app_model.dispatch_sites`
+(`{dispatch, name_source, file, line}`), so `surface.py --plan` writes one **`dispatch-site`** ledger row each:
 - **variable hook / event / signal names** — `do_action("{$x}_{$y}")`, `emit(name)`, `dispatch(event)`, a
   lifecycle callback whose name includes a model field (status / type / role / state).
 - **variable method / function dispatch** — `$obj->{$method}()`, `getattr(obj, name)()`, `call_user_func($cb)`,
@@ -397,7 +412,8 @@ poison?); enumerate the reachable target SET and find a privileged/unintended ta
 unconstrained dispatch reaching a target the caller's authz never contemplated. Confirm/refute + route: OWNS the
 dispatch-steering invariant (cite the dispatch site + the name's attacker-reachable component + a privileged target
 in the reachable set); the primitive that sets the controlling state and the effect at the unintended handler are
-separate legs. `ruled-out` when the dispatchable set is allow-listed or every name component is server-fixed.
+separate legs. `ruled-out` when the dispatchable set is allow-listed or every name component is server-fixed. Close
+each `dispatch-site` row (`surface.py --mark`); a computed-name dispatch left `discovered` is a RECALL GAP.
 
 ## 3g. Privilege-gadget chains — escalate an UNDER-POWERED primitive via the app's own privileged ops
 The reasoning that turns §3d/§3e/§3f legs into a full compromise. A primitive that looks low-impact alone — a
@@ -431,6 +447,11 @@ exploitation TRADECRAFT (SELECT-only→admin without cracking, admin→RCE via p
 the invariant each leg breaks. A primitive with no reachable trusting gadget is honestly rated at its own
 (limited) severity — but only AFTER the gadget hunt, recorded.
 
+(Surface: §3g gets NO new surface kind — it is COMPOSITION over already-enumerated surface. The candidate gadgets
+are the `privileged_ops` rows (the `priv-op …` **`source-lead`** elements §1b already enumerates), and the
+composition is gated by `chains.jsonl` + `attack-chain-discovery`. So the gadget hunt is driven off the existing
+priv-op source-leads, not a new work-list.)
+
 ## 3h. Dependency / vendored-source descent — audit the library source, not just the version
 `code-audit` hands dependency VERSIONS to `cve-intelligence` — necessary but not sufficient. A reachable dangerous
 sink can live in third-party code no CVE covers (a dep 0-day, or a known-unsafe library API the app calls
@@ -452,6 +473,11 @@ the dependency source; enumerate the app's call sites into each high-risk dep. C
 sink in vendored source is a `code-audit` finding with the traced path crossing into the library (cited at the
 library `file:line`); a clean version-match alone does NOT refute a reachable-sink claim. Dependency VERSIONS still
 go to `cve-intelligence`; a live secret to `secrets`. Version-match AND source-descent — not either/or.
+
+(Surface: §3h gets NO new surface kind — record each in-tree high-risk dependency file (the vendored module you
+descend into) as a **`high-risk-file`** element via `app_model.high_risk_files`, so it is enumerated and closed
+like any other high-risk file; the app's call site into it is already an `entry-point`/`source-lead`. No new
+work-list type — the existing high-risk-file surface carries it.)
 
 ## 4. Chaining confirmed weaknesses → `chains.jsonl`
 Compose CONFIRMED findings (not candidates) into higher-impact kill-chains, **each leg a confirmed finding**:

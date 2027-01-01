@@ -10,7 +10,7 @@
 - [ ] App model built: entry points, trust boundaries, auth/session model, data stores, privileged ops → app_model.json
 
 ## Surface inventory (completeness — not just per-lead)
-- [ ] Full white-box surface enumerated into the surface ledger: EVERY entry point + EVERY source_context.json lead (candidate/structural/chain/priv-op) + EVERY high-risk file + EVERY state-changing op×invariant (`state-op`, from app_model.state_ops) + EVERY route×required-privilege cell (`authz-route`, from app_model.authz_routes) (`python scripts/surface.py --plan --engagement <engagement>`)
+- [ ] Full white-box surface enumerated into the surface ledger: EVERY entry point + EVERY source_context.json lead (candidate/structural/chain/priv-op) + EVERY high-risk file + EVERY state-changing op×invariant (`state-op`, from app_model.state_ops) + EVERY route×required-privilege cell (`authz-route`, from app_model.authz_routes) + EVERY batch/multiplex/middleware seam (`multiplex-seam`, from app_model.multiplex_seams, §3d) + EVERY computed-name dispatch (`dispatch-site`, from app_model.dispatch_sites, §3f) + EVERY trust-boundary-crossing internal cache op (`cache-rw`, from app_model.cache_ops, §3e) (`python scripts/surface.py --plan --engagement <engagement>`)
 - [ ] Large repo handled: risk-prioritized, chunked reasoning plan so size never causes a silent skip (no element dropped for scale)
 - [ ] Each surface element closed: marked `tested` (confirmed/ruled-out/open-proof-gap) OR `skipped` with an explicit reason — nothing silently untested (`surface.py --mark`)
 
@@ -42,7 +42,7 @@
 
 ## Completeness gate + re-convergence
 - [ ] Surface found mid-audit folded in (app_model.json / reconvergence/inbox.jsonl) and re-planned — no un-routed mid-audit discovery
-- [ ] `python scripts/surface.py --validate --engagement <engagement> --routed-to code-audit --strict` passes — every entry point / lead / high-risk file / state-op / authz-route `tested` or reasoned-`skipped`
+- [ ] `python scripts/surface.py --validate --engagement <engagement> --routed-to code-audit --strict` passes — every entry point / lead / high-risk file / state-op / authz-route / multiplex-seam / dispatch-site / cache-rw `tested` or reasoned-`skipped`
 - [ ] Any remaining `discovered` element reported as an explicit RECALL GAP (partial coverage: coverage %, what's pending) — never a silent clean, never partial-as-complete
 
 ## Gates

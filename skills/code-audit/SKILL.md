@@ -31,8 +31,10 @@ honest coverage figure. DONE = `checklist.md` `- [x]` · `review.md` PASS · the
   the audit finish having only looked at the leads `source-audit` happened to route, silently missing entry
   points / sinks / files no lead covered. So enumerate the WHOLE white-box surface — EVERY entry point, EVERY
   `source_context.json` lead (candidate + structural fact + chain candidate + privileged op), EVERY high-risk
-  file, EVERY state-changing op×invariant (`state-op`, §3a) and EVERY route×required-privilege cell
-  (`authz-route`, §3b) — into the engagement **surface ledger** (`scripts/surface.py --plan`, reusing the same
+  file, EVERY state-changing op×invariant (`state-op`, §3a), EVERY route×required-privilege cell
+  (`authz-route`, §3b), EVERY batch/multiplex/middleware seam×its validate-vs-execute key (`multiplex-seam`, §3d),
+  EVERY computed-name dispatch (`dispatch-site`, §3f) and EVERY trust-boundary-crossing internal cache op
+  (`cache-rw`, §3e) — into the engagement **surface ledger** (`scripts/surface.py --plan`, reusing the same
   mechanism recon feeders use), and drive each element to `tested` (= closed `confirmed/ruled-out/
   open-proof-gap`) or `skipped` with an explicit reason. A surface element discovered but never looked at (and
   not skipped with a reason) is a **RECALL GAP**, surfaced honestly — never a silent clean.
@@ -75,7 +77,8 @@ These were prose the executor could skip. For any `scope.source` engagement they
 
 - **(a) Model first — `app_model.json` is MANDATORY.**
   Before any tracing or class reasoning, write `app_model.json` (entry points, trust boundaries, the
-  auth/session model, data stores, privileged ops, plus `state_ops` and `authz_routes`).
+  auth/session model, data stores, privileged ops, plus `state_ops`, `authz_routes`, `multiplex_seams`,
+  `dispatch_sites` and `cache_ops` — each an empty array when the app genuinely has none of that construct).
   It is the required white-box model artifact for `scope.source`; without it the authz/logic classes cannot be
   judged and `surface.py --plan` has nothing to read.
   No `app_model.json` means the audit has not started.
@@ -117,8 +120,8 @@ These were prose the executor could skip. For any `scope.source` engagement they
 
 ## Steps  (action · tool · output)
 1. Resolve repo — `scope.source.local_path` (default `engagements/<id>/source/`) when `source:available`; on `source:obtainable` only (fingerprinted public OSS, no operator handoff) run the **approval-gated + in-scope-gated acquisition** first (fetch/ingest the public source at the fingerprinted version into `engagements/<id>/source/`; decline ⇒ gated skip, never auto-fetch) · `roe-gate.md` + **approval** · `logs/`
-2. Model the app: entry points · trust boundaries · auth/session model · data stores · privileged ops (+ any `high_risk_files` you flag) · read + `refs/code_audit.md` · `app_model.json`
-3. **Surface inventory** — enumerate the FULL white-box surface (every entry point + every `source_context.json` lead + every high-risk file + every state-changing op×invariant `state-op` + every route×required-privilege `authz-route`) into the engagement surface ledger · `python scripts/surface.py --plan --engagement <engagement>` (idempotent; reads `app_model.json` incl. `state_ops`/`authz_routes` + `source-audit/source_context.json`) · `../surface_ledger.json`
+2. Model the app: entry points · trust boundaries · auth/session model · data stores · privileged ops · `state_ops` · `authz_routes` · `multiplex_seams` · `dispatch_sites` · `cache_ops` (+ any `high_risk_files` you flag) · read + `refs/code_audit.md` · `app_model.json`
+3. **Surface inventory** — enumerate the FULL white-box surface (every entry point + every `source_context.json` lead + every high-risk file + every state-changing op×invariant `state-op` + every route×required-privilege `authz-route` + every batch/multiplex/middleware seam `multiplex-seam` + every computed-name dispatch `dispatch-site` + every trust-boundary-crossing internal cache op `cache-rw`) into the engagement surface ledger · `python scripts/surface.py --plan --engagement <engagement>` (idempotent; reads `app_model.json` incl. `state_ops`/`authz_routes`/`multiplex_seams`/`dispatch_sites`/`cache_ops` + `source-audit/source_context.json`) · `../surface_ledger.json`
 4. Ingest `source-audit/source_context.json` leads (candidates + `chain_candidates[]` + `structural[]`) · `jq` · (into analysis)
 5. **Risk-prioritized, chunked plan** — order the surface by risk (reachable entry points + taint-reachable leads + authz-sensitive files first) and, for a large repo, split into bounded reasoning chunks so no element is skipped for size · `refs/code_audit.md` · `logs/`
 6. Inter-procedural, framework-aware taint — trace each lead source→sink across files/functions; name every sanitizer/guard/auto-escape on the path; confirm or REFUTE · code reading + `refs/code_audit.md` · `analysis.jsonl`

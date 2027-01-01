@@ -36,6 +36,25 @@ and extracts the matching section below for GitHub Release notes.
   the orchestrator's white-box path, `code-audit` SKILL/refs (acquisition gate + precondition), and the two
   producer feeders. `validate.py` PASS (`signal_provenance` 67→68), full scripts test-suite green (2260
   passed / 8 skipped), SCOREBOARD + lure-suite no drift.
+- **`code-audit` compositional families promoted to FIRST-CLASS enumerated surface elements (the completeness gate
+  now forces their closure).** Increment C of the novel-logic elevation. §3d/§3e/§3f were reasoning lenses the
+  executor could skip; this makes three of them enumerated `surface.py` work-lists like `state-op`/`authz-route`,
+  so the completeness / exhaustion / recall gate HARD-FAILS on an un-examined one instead of letting it pass
+  silently. Adds three surface kinds — **`multiplex-seam`** (§3d: a batch/multiplex/middleware seam + its
+  validate-key vs execute-key), **`dispatch-site`** (§3f: a computed hook/callback/method/route dispatch + its
+  name source), **`cache-rw`** (§3e: an app-internal object/request-cache setter↔privileged-reader pair) — to
+  `surface_ledger.schema.json` (the `kind` enum) and `surface.py` (`KIND_ROUTES`, all routed to `code-audit`, plus
+  `load_source_surfaces` emission from the new `app_model.multiplex_seams` / `dispatch_sites` / `cache_ops` arrays)
+  with selftest coverage. §3g (privilege-gadget chains) and §3h (dependency-source descent) deliberately get NO new
+  kind — §3g is composition over the already-enumerated `priv-op` `source-lead`s (gated by `chains.jsonl` /
+  `attack-chain-discovery`), §3h records the vendored high-risk dep file as a `high-risk-file` element; a new
+  work-list there would be over-engineering. This supersedes the "no new surface-element type" note above for
+  §3d/§3e/§3f. Wired into `code-audit` SKILL (model step, surface inventory, discipline, steps 2–3),
+  `refs/code_audit.md` (§1 app_model shape, §1b enumerate, §3d–§3h closure lines + §3g/§3h fold notes) and
+  `checklist.md`. `validate.py` PASS (the `VALID_KINDS` ↔ schema-enum drift guard stays in sync),
+  `surface.py --selftest` OK, full scripts test-suite green (2260 passed / 8 skipped), verify-completion 214/214,
+  reviewer-discipline 105/105, SCOREBOARD + lure-suite no drift. **Completes the `code-audit` novel-logic
+  hunt-mode elevation (backlog #1 — increments A + B + C).**
 
 ## [0.5.0] - 2026-12-31
 
