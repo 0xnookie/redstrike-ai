@@ -326,6 +326,123 @@ privileged handler, an authz bypass) is a SEPARATE confirmed leg routed to its o
 key-re-derived-every-iteration path with no reachable divergence is `ruled-out` (cite why the keys cannot drift).
 Expect no sink — the evidence is the invariant trace, not a source→sink path.
 
+## 3e. Application object/request-cache poisoning — poison an INTERNAL cache a privileged reader trusts
+`cache-poisoning` (the executor) owns the HTTP/edge SHARED cache (Varnish/CDN/reverse-proxy). This is its
+in-application cousin, with NO HTTP cache involved: the app's OWN object/request cache — a per-request object
+cache, an in-process/shared memoization, an ORM identity map, a request-scoped registry/singleton. The invariant:
+a value placed in that cache under one trust context must not be read back and TRUSTED by a privileged code path
+that skips re-fetch / re-authorization. Grep sees `cache_get` / `cache_set`; it cannot see that the SETTER is
+attacker-reachable and the GETTER is privileged.
+
+Worked example (the same WP chain): the pre-auth SELECT-only SQLi seeds attacker-shaped `WP_Post` rows into the
+per-request object cache (`wp_cache_set` / `WP_Object_Cache`); a later privileged path reads the post FROM the
+cache (not the DB) and trusts it → `customize_changeset` applies attacker settings AS admin. A read-only primitive
+crosses into a privileged write because a cached object is trusted downstream.
+
+High-yield seams (reason over existing entry points / data stores — no new surface type):
+- **per-request / in-process object caches & identity maps** — an ORM first-level cache, `wp_cache_*`, a
+  memoization dict/singleton keyed by id. Can an attacker PRIME an entry — via a write primitive, an injection that
+  inserts a row the cache then loads, or a key collision — that a privileged reader later consumes unre-validated?
+- **trust-boundary-crossing cache keys** — a user/tenant-scoped value cached WITHOUT the user/tenant in the key →
+  a later request in another context reads the primed entry (cross-context read/write).
+- **lifetime** — a read-through entry that persists for the request/worker lifetime and is consumed by an
+  admin/privileged path in the same lifecycle, or a module-level/singleton cache that outlives the request →
+  cross-request poisoning.
+
+Detection (reasoning): name the CACHE, its KEY, its SCOPE (request / process / cluster), the WRITE primitive that
+can place an attacker-shaped entry, and the privileged READER that trusts the cached object instead of re-fetching
+/ re-authorizing. The finding is: attacker-writable entry + trusting privileged reader, nothing re-validating
+between. Confirm/refute + route: OWNS the internal-cache-poison invariant break (cite the setter site + the
+trusting reader site + the absent re-validation); the write primitive (SQLi / mass-assign / injection) and the
+privileged effect are SEPARATE confirmed legs routed to their classes and composed in `chains.jsonl`. De-dup vs
+`cache-poisoning` (HTTP/edge shared cache) and vs the §3d idempotency/cache-key desync (there the KEY drifts; here
+the VALUE is poisoned). `ruled-out` when the reader re-fetches/re-authorizes, or the key is trust-scoped.
+
+## 3f. Dynamic dispatch / variable action-name — the attacker SELECTS the code path
+When the NAME of what runs — a hook/action/event name, a callback, a method, a route/handler target, a
+deserialized class/type tag — is ASSEMBLED from attacker-influenced state, the set of dispatchable targets must be
+constrained to an allow-list. There is no injected string flowing to a fixed sink: the SINK ITSELF is selected by
+data, so taint-to-sink is blind. An attacker who controls a component of the constructed name steers execution to
+an unintended (privileged) handler.
+
+Worked example (the WP chain's escalation step): the dynamic action `do_action("{$new_status}_{$post->post_type}")`
+— by controlling `post_status` / `post_type` (via the §3e object-cache poison), the attacker fires an unintended
+privileged action hook which (with a `parse_request` replay) reaches admin creation. The controlling values are
+model fields the attacker can shape, and the hook name is built from them with no allow-list.
+
+High-yield seams:
+- **variable hook / event / signal names** — `do_action("{$x}_{$y}")`, `emit(name)`, `dispatch(event)`, a
+  lifecycle callback whose name includes a model field (status / type / role / state).
+- **variable method / function dispatch** — `$obj->{$method}()`, `getattr(obj, name)()`, `call_user_func($cb)`,
+  reflection / `__call`, where `name` / `$cb` draws on request or model data.
+- **data-keyed handler/route maps & state machines** — a dispatch table `handlers[type]()`, a transition chosen by
+  a client/model field, a polymorphic deserializer that picks the class from a type tag (that GADGET routes to
+  `deserialization`).
+- **data-built view/template/partial names** — the CODE-PATH selection concern is here; the template/file SINK
+  itself routes to `ssti` / `path-traversal-lfi`.
+
+Detection (reasoning): enumerate every dispatch whose TARGET NAME is computed, not literal; trace each name
+component to its source (is any component attacker-influenceable — directly, or via a state the attacker can set or
+poison?); enumerate the reachable target SET and find a privileged/unintended target in it. The finding is the
+unconstrained dispatch reaching a target the caller's authz never contemplated. Confirm/refute + route: OWNS the
+dispatch-steering invariant (cite the dispatch site + the name's attacker-reachable component + a privileged target
+in the reachable set); the primitive that sets the controlling state and the effect at the unintended handler are
+separate legs. `ruled-out` when the dispatchable set is allow-listed or every name component is server-fixed.
+
+## 3g. Privilege-gadget chains — escalate an UNDER-POWERED primitive via the app's own privileged ops
+The reasoning that turns §3d/§3e/§3f legs into a full compromise. A primitive that looks low-impact alone — a
+SELECT-only (read) SQLi, a single arbitrary-row write, an object-cache poison, one setting write, a scoped file
+write — becomes privilege escalation when you find the application's own GADGET: a legitimate privileged operation
+that TRUSTS state the primitive can shape, reached WITHOUT the textbook escalation (no hash cracking, no
+write-SQLi, no RCE sink). The recall gap this closes is rating a read-only / limited primitive "low severity" and
+stopping, instead of hunting the gadget.
+
+Worked example (the full WP chain): a pre-auth SELECT-only UNION SQLi (can only READ) is escalated to admin WITHOUT
+cracking any hash — the read/poison drives `customize_changeset` (a legitimate op) to apply settings as admin, then
+creates an admin user, then a plugin-ZIP upload yields RCE. Every leg is a legitimate app operation; the attacker
+supplied no payload to a sink — they chained gadgets.
+
+High-yield gadgets to hunt (from `app_model.privileged_ops` — the app's OWN privileged operations):
+- **settings/option/config writers with elevated effective privilege** — changeset/customizer/config-apply,
+  feature flags, "import settings": can the primitive shape WHAT they write?
+- **user/role provisioning reachable once state is shaped** — auto-create / promote-on-condition, invite
+  acceptance, first-run admin.
+- **content → code paths** — an option that names a template, a plugin/theme/extension install-or-activate, a
+  registrable scheduled task / cron callback, a pointable webhook.
+- **"trust the DB/cache" readers** (ties to §3e) — a privileged op that reads its authorization decision from a
+  row/option the primitive can write or poison.
+
+Detection (reasoning): for each CONFIRMED weak primitive, enumerate the privileged ops whose INPUT or
+AUTHORIZATION STATE that primitive can reach, and ask "does any legitimate privileged op TRUST this?" — build the
+chain leg by leg, each leg itself a confirmed finding (§4 discipline; no padded/assumed leg). Confirm/refute +
+route: the composition is emitted in `chains.jsonl` and SEEDS `attack-chain-discovery`; the step-by-step
+exploitation TRADECRAFT (SELECT-only→admin without cracking, admin→RCE via plugin upload) is a `wordpress` /
+`attack-chain-discovery` playbook, not re-derived here — `code-audit`'s job is to SEE the gadget exists and prove
+the invariant each leg breaks. A primitive with no reachable trusting gadget is honestly rated at its own
+(limited) severity — but only AFTER the gadget hunt, recorded.
+
+## 3h. Dependency / vendored-source descent — audit the library source, not just the version
+`code-audit` hands dependency VERSIONS to `cve-intelligence` — necessary but not sufficient. A reachable dangerous
+sink can live in third-party code no CVE covers (a dep 0-day, or a known-unsafe library API the app calls
+unsafely), and a manifest version can LIE about the in-tree copy. When dependency SOURCE is present in-tree —
+vendored, `node_modules`, `vendor/`, a git submodule, a bundled SDK — DESCEND into it for sink reachability from
+the app's call sites; do not stop at the lockfile.
+
+High-yield:
+- **app → library sink** — the app passes attacker data to a library function that reaches a sink the library does
+  not sanitize; continue the inter-procedural taint INTO the library to that sink (cite the library's `file:line`).
+- **safe library used unsafely** — the app calls a dangerous library API (a deserializer, a template compiler, a
+  command/`exec` wrapper the library exposes) in an unsafe way; the CVE DB will not flag "used a safe library unsafely".
+- **manifest-vs-tree drift** — a dependency "looks patched" by declared version but the vendored/submodule copy is
+  at an older revision (or locally modified); READ the vendored file, do not trust the version string.
+- **transitive** — app → dep A → dep B (vendored) → sink.
+
+Detection: treat the exported library functions the app calls as additional taint hops and continue tracing INTO
+the dependency source; enumerate the app's call sites into each high-risk dep. Confirm/refute + route: a reachable
+sink in vendored source is a `code-audit` finding with the traced path crossing into the library (cited at the
+library `file:line`); a clean version-match alone does NOT refute a reachable-sink claim. Dependency VERSIONS still
+go to `cve-intelligence`; a live secret to `secrets`. Version-match AND source-descent — not either/or.
+
 ## 4. Chaining confirmed weaknesses → `chains.jsonl`
 Compose CONFIRMED findings (not candidates) into higher-impact kill-chains, **each leg a confirmed finding**:
 - IDOR (read another user's record) + mass-assignment (set `role`) → account takeover / privesc.
