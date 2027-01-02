@@ -31,10 +31,14 @@ oversize frames (DoS), never drive CSWSH against a real user's session.
 2. **Frame layer skips authz** → the HTTP routes check object ownership / role, but the frame handlers trust
    the socket is already "the right user" and skip per-message authz — so a frame with another identity's
    object id (IDOR) or a role/privilege-tamper JSON frame is honored.
-3. **Frame input reaches a sink** → a frame value is concatenated into SQL, an OS command, or rendered into
-   the DOM of other users of a chat/collab feature — the injection travels over the socket.
+3. **Frame input reaches a sink** → a frame value is concatenated into SQL, an OS command, parsed as XML, or
+   rendered into the DOM of other users of a chat/collab feature — the injection travels over the socket.
 4. **No socket auth / cleartext** → the socket accepts unauthenticated connections and serves privileged
    data, or runs over `ws://` so sensitive frames are in cleartext.
+5. **Handshake trusts an HTTP header for access** → the `Upgrade` request is a normal HTTP request, so the
+   back-end may make an IP/role/access decision from a spoofable header on it (`X-Forwarded-For`, `X-Real-IP`,
+   a custom auth/geo header). If the front-end lets a client supply that header on the handshake, spoofing it
+   bypasses the control — the WS analog of the Host/forwarding-header access bypass.
 
 ## 1. Map each endpoint
 Per `ws(s)://` endpoint: what authenticates the handshake (cookie vs token), is `Origin` validated, what is
@@ -57,6 +61,25 @@ the benign READ frame returns the tester's own data to the attacker-origin page.
 authenticates by **cookie** and `Origin` is not validated. De-dupe vs `csrf` (this is the WS-handshake
 analog; drive it against the tester's OWN session, never a real user). Use `_contract/browser-session.md`
 when a real browser is needed to establish the authenticated session.
+
+## 2b. Handshake manipulation — access-control bypass via a trusted header
+The handshake is an ordinary HTTP GET carrying `Upgrade: websocket`, so any header the back-end trusts on it is
+attacker-controllable surface. If the handshake makes an IP/role/access decision from a spoofable header, supply
+that header on the `Upgrade` to bypass the control:
+```
+GET /ws HTTP/1.1
+Host: app.target
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: <key>
+Sec-WebSocket-Version: 13
+X-Forwarded-For: 127.0.0.1        # spoof an internal/allowlisted origin the handshake trusts for access
+```
+- **TEST:** take a handshake that is BLOCKED (wrong IP/role) and re-send it with a spoofed
+  `X-Forwarded-For` / `X-Real-IP` / custom auth header; if the socket now opens (or now carries privileged
+  frames), the handshake trusts a client-supplied header for an access decision. Baseline = the same handshake
+  WITHOUT the header is blocked. Benign + self-scoped. De-dupe vs `host-header` (the HTTP-request analog) and vs
+  CSWSH (§2, which is Origin/cookie, not a trusted forwarding header).
 
 ## 3. Message-layer injection over frames
 Send frames carrying injection payloads; observe the reply and any downstream effect:

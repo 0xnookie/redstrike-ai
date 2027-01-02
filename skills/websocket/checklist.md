@@ -9,7 +9,8 @@
 
 ## Probe (scope-gated, benign, tester sessions only)
 - [ ] CSWSH: cross-origin handshake from a tester-controlled page carrying the tester's ambient cookie + a benign READ frame
-- [ ] Message-layer injection over frames (XSS / SQLi / cmd / JSON role-tamper) — reply + downstream effect observed
+- [ ] Handshake manipulation: a blocked handshake re-sent with a spoofed trusted header (X-Forwarded-For / X-Real-IP / custom) now opens or carries privileged frames (access bypass) — baseline = same handshake without the header is blocked
+- [ ] Message-layer injection over frames (XSS / SQLi / cmd / XML-XXE / JSON role-tamper) — reply + downstream effect observed
 - [ ] Authz / IDOR over frames (second identity → cross-identity read/change by before/after state)
 - [ ] Missing auth: unauthenticated connection + a privileged read/action frame
 - [ ] `ws://` cleartext check (sensitive data over an unencrypted socket)

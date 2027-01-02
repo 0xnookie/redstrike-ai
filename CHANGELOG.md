@@ -8,6 +8,15 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Protocol / request-layer depth (PortSwigger audit, Tier-2 batch 4).** Three gaps, ref/checklist additions:
+  **GraphQL alias / array-batch brute-force** (pack N aliased guarded calls in one request to bypass a
+  per-request rate limit — distinct from the existing alias-for-authz and DoS-feasibility stances; bounded/benign,
+  impact routed to `auth-bypass`/`credential-access` — `skills/graphql/refs/graphql_techniques.md`);
+  **Host-header connection-state attack** (first-request routing trusted across a reused keep-alive connection
+  — distinct from request smuggling; no desync — plus a Host-trusted-auth-bypass note — `skills/host-header/refs/host_header_payloads.md`);
+  and **WebSocket handshake manipulation** (the `Upgrade` is an HTTP GET, so a spoofable trusted header —
+  `X-Forwarded-For`/custom — bypasses a handshake access decision; + a 5th trust-model point + XXE added to the
+  frame-injection sinks — `skills/websocket/refs/websocket.md` + checklist).
 - **Upload & deserialization depth (PortSwigger audit, Tier-2 batch 3).** Two gaps: **upload race condition
   (TOCTOU)** — a new step in `skills/upload-rce/SKILL.md` + checklist for the validate→delete window
   (parallel-burst the stored path via single-packet/last-byte sync, or brute a URL-upload temp dir), cross-ref

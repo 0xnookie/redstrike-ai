@@ -24,6 +24,24 @@ query Harmless { x: adminStats { secretMetric } }         # renamed operation + 
   data it shouldn't = a field-authz bypass finding (sibling: the SKILL's step-2 field-authz test). Baseline = the
   same field denied under its ordinary operation name.
 
+## 1b. Alias / array-batch brute-force — per-request rate-limit bypass
+Rate limiting is usually enforced PER HTTP REQUEST; GraphQL lets one request carry MANY operations, so N guesses
+in a single POST bypass a per-request throttle entirely. DISTINCT from the cost-model/DoS stance in §3 — this is
+a credential/OTP/code attack carried in one request, and it IS actively executed (bounded, benign, TEST values),
+then the auth impact routes to `auth-bypass` / `credential-access`.
+- **Aliases:** pack many aliased copies of the same guarded mutation/query into one operation:
+```graphql
+mutation { a1: login(user:"me", pw:"0001"){token}  a2: login(user:"me", pw:"0002"){token}  a3: login(...){token} }
+# or an OTP / discount-code check: v1: verifyOtp(code:"0000")  v2: verifyOtp(code:"0001")  ...
+```
+- **Array batching:** where the server supports batched requests, send a JSON ARRAY of operations
+  `[{"query":"mutation{login(...)...}"},{"query":"..."}]` — same effect, different transport.
+- **TEST (bounded, benign):** against your OWN test account, send a small aliased batch of the guarded call with
+  KNOWN test values (your real OTP plus a few wrong ones) and confirm ALL N are processed in the one request
+  while N serial requests would be throttled/locked. Confirm the bypass, then STOP — never run a real
+  credential/OTP brute-force. The transport bypass is the GraphQL finding; the takeover impact routes to
+  `auth-bypass` / `credential-access`. (Ladder rung `brute-force-protection-bypass`; see scripts/escalation.py.)
+
 ## 2. GET-based mutation CSRF
 If the server executes MUTATIONS over HTTP GET (`?query=mutation...`), the mutation becomes CSRF-able: a GET carries
 no preflight, embeds in an `<img>`/link, and the browser auto-sends the session cookie cross-origin.

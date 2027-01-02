@@ -112,6 +112,29 @@ Host: admin.internal          # or: localhost, 127.0.0.1, a metadata vhost, a ne
 - Split-routing: route on `Host` but build links on `X-Forwarded-Host` (or vice-versa) to reach an
   internal app while keeping a valid session.
 - A bare DNS/SSRF hit via Host = reachability only → hand to `ssrf`; a cloud-metadata vhost → `ssrf-cloud`.
+- **Host-trusted auth/access bypass** (distinct from routing): the app itself trusts the Host to make an
+  AUTHZ decision — `Host: localhost` / an internal vhost grants admin or skips a gate — rather than routing
+  elsewhere. Flip ONE Host value on a request to a restricted path and check the access decision changes.
+
+---
+
+## Extended arsenal — connection-state attack (first-request routing on a reused connection)
+
+Some front-ends validate/route on the FIRST request of a keep-alive connection and then apply that decision to
+EVERY subsequent request on the same connection — so a second request with an attacker `Host` (or path) that the
+front-end no longer re-validates reaches a back-end it shouldn't. Distinct from request smuggling (no desync /
+no ambiguous framing — the requests are well-formed; the flaw is the cached first-request routing).
+```
+# request 1 on the connection: a normal, allowed Host so the front-end establishes routing/trust
+GET /normal HTTP/1.1
+Host: TARGET
+# request 2 on the SAME connection: the attacker Host/path the front-end won't re-check
+GET /admin HTTP/1.1
+Host: admin.internal          # reaches the internal/again-privileged backend via the cached routing
+```
+- **TEST:** send both on one reused connection (HTTP/1.1 keep-alive; the `request-smuggling` tooling can pin a
+  single connection), and confirm request 2 reaches a host/route it could not reach as a fresh connection.
+  Baseline = the same request 2 on its OWN connection is blocked. Benign + self-scoped; no victim traffic.
 
 ---
 
