@@ -8,6 +8,16 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Authentication coverage deepened (PortSwigger audit, Tier-2 batch 1) — `skills/auth-context/refs/auth_techniques.md`
+  + `skills/auth-bypass/checklist.md` + `scripts/escalation.py`.** Adds the auth-hardening-bypass techniques
+  the swarm found missing: **flawed brute-force-protection bypass** (multiple-credentials-per-request JSON
+  array; lockout/IP-counter reset via a spoofed forwarding header; lockout-message enumeration — detection-only,
+  confirm-then-stop), **2FA flawed verification logic** (code not bound to the account → verify your own OTP,
+  swap the victim's account id mid-flow), **username-enumeration oracles** expanded to four (message / response
+  / timing / account-lock), and **"remember me" cookie cracking** (decode `base64(user:hash)` → offline-crack
+  or forge). The `auth` escalation ladder gains `mfa-logic-swap` / `brute-force-protection-bypass` /
+  `remember-me-crack` rungs + a `rate-limited`→bypass promotion. All benign/test-account-scoped (no real
+  brute-force); no new skill or executor.
 - **Target-infrastructure graph (`scripts/infra_map.py` → `target_infrastructure.json`) — the backend for a
   unified "whole infrastructure of a target" console view.** A post-recon aggregator (mirroring
   `target_model.py` / `notebook.py --plan`: idempotent, best-effort, `inputs_seen` audit, `ledger_owner`

@@ -120,6 +120,12 @@ class FamilyResolution(unittest.TestCase):
         self.assertIn("browser-api-gadget", esc.ladder_for("prototype-pollution"))
         self.assertEqual(esc.ladder_for("xxe", blockers=["external-fetch-blocked"])[0], "local-dtd-reuse")
 
+    def test_auth_ladder_has_hardening_bypasses(self):
+        # PortSwigger auth-hardening techniques reachable via the auth escalation ladder.
+        self.assertTrue({"mfa-logic-swap", "brute-force-protection-bypass", "remember-me-crack"}
+                        .issubset(esc.ladder_for("auth")))
+        self.assertEqual(esc.ladder_for("auth", blockers=["rate-limited"])[0], "brute-force-protection-bypass")
+
     def test_needs_escalation_helper(self):
         self.assertTrue(esc.needs_escalation("sqli", 0, "high"))
         self.assertFalse(esc.needs_escalation("sqli", 2, "high"))
