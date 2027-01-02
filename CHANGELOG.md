@@ -30,6 +30,18 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Fixed
 
+- **Escalation ladders: fixed four still-mis-routed classes + thickened seven to match their refs
+  (`scripts/escalation.py`; PortSwigger coverage-audit follow-up).** `crlf-injection` & `esi-injection`
+  resolved to the **SQL** family (their names contain the `"injection"` substring), `host-header` fell through
+  to the **vacuous generic** ladder, and `parameter-pollution` got the **authz/IDOR** ladder — so the recall
+  gate's `shallow-clear` remediation handed them nonsense techniques. Each now has its own grounded ladder
+  (`crlf` / `esi` / `host-header` / `hpp`). Separately, seven existing ladders were thinner than the arsenals
+  they gate and now carry the techniques they lacked: `command` (+output-redirection-to-web-file), `xxe`
+  (+XInclude, +local-DTD-reuse), `nosql` (+syntax-injection, +time-based, +field-name-enum via `Object.keys`),
+  `smuggling` (+CL.0/0.CL, +discrepancy-first), `cache` (+unkeyed-cookie, +parameter-cloaking), `race`
+  (+partial-construction, +session-token-per-request, +connection-warming), `proto` (+browser-API gadgets,
+  +constructor-bypass, +SSPP oracle) — plus new blocker→technique promotions. Recall-positive only (a
+  longer/correct ladder can only add honest work, never hide it); selftest + `test_escalation.py` extended.
 - **Escalation ladders are now class-specific — `command-injection` / `ssti` / `deserialization` / `xxe*` /
   `prototype-pollution` / `nosql-injection` / `ldap-injection` / `path-traversal-lfi` were all mis-routed to the
   SQL family** in `scripts/escalation.py`, so the recall gate's `shallow-clear` remediation handed (for example) a
