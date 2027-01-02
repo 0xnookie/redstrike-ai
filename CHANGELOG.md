@@ -18,8 +18,15 @@ and extracts the matching section below for GitHub Release notes.
   non-HTTP services (`service-enum/services.json`), cloud assets (`cloud/cloud_enum.json`), TLS/cert facts
   (`tls-attacks/tls_tests.jsonl`) and full DNS records (`subdomain-takeover/dns_records.json`) — via tolerant
   readers that no-op when a feeder is absent. New `skills/_contract/target_infrastructure.schema.json`;
-  `scripts/console.py` now serves + lenient-validates `target_infrastructure.json`. (The console Infrastructure
-  view that renders it ships separately.)
+  `scripts/console.py` now serves + lenient-validates `target_infrastructure.json`.
+- **Console Infrastructure view (`console/app/infrastructure`)** — renders `target_infrastructure.json` as a
+  single "whole infrastructure of a target" page: a KPI strip (hosts / open ports / tech / CVEs+KEV /
+  DNS+dangling / cloud), per-layer filter toggles, and a host-rooted inventory where each in-scope host
+  (most-exposed first) expands to its IPs, services, tech, matched CVEs (KEV-flagged), endpoints, DNS records
+  (dangling-flagged), certs, cloud assets and findings — every row cross-linking into the existing host /
+  endpoint / finding drawers. Facts with no host anchor (orphan cloud assets / unlinked findings / DNS) are
+  surfaced separately so nothing the engine found is dropped. New pure, unit-tested `console/lib/infrastructure.ts`
+  builder; wired into the store + nav (Sidebar + command palette).
 
 ### Fixed
 

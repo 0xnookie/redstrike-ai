@@ -6,7 +6,7 @@ import { useTheme } from "next-themes";
 import {
   Search, CornerDownLeft, LayoutDashboard, Target, Bug, Workflow, Network,
   Activity, Bot, FileText, Settings2, Moon, RotateCcw, Share2, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints,
-  ArrowLeftRight, ListChecks, MessagesSquare,
+  ArrowLeftRight, ListChecks, MessagesSquare, Server,
 } from "lucide-react";
 import { useConsole } from "@/lib/store";
 import { sevMeta } from "@/lib/theme";
@@ -21,6 +21,7 @@ const PAGES = [
   { href: "/chains", label: "Attack chains", icon: Workflow },
   { href: "/graph", label: "Exploration graph", icon: Waypoints },
   { href: "/assets", label: "Assets & scope", icon: Network },
+  { href: "/infrastructure", label: "Infrastructure", icon: Server },
   { href: "/sitemap", label: "Site map", icon: ListTree },
   { href: "/traffic", label: "Traffic", icon: ArrowLeftRight },
   { href: "/js-recon", label: "JS Recon", icon: FileCode2 },

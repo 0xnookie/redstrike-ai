@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Target, Bug, Workflow, Network, Activity, Share2,
   Bot, FileText, Settings2, ListChecks, ShieldAlert, ListTree, NotebookPen, PlugZap, FileCode2, Waypoints, Rocket,
-  ArrowLeftRight, MessagesSquare, type LucideIcon,
+  ArrowLeftRight, MessagesSquare, Server, type LucideIcon,
 } from "lucide-react";
 import { cx } from "@/lib/format";
 import { useConsole } from "@/lib/store";
@@ -25,6 +25,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { href: "/chains", label: "Attack chains", icon: Workflow },
       { href: "/graph", label: "Exploration graph", icon: Waypoints },
       { href: "/assets", label: "Assets & scope", icon: Network },
+      { href: "/infrastructure", label: "Infrastructure", icon: Server },
       { href: "/sitemap", label: "Site map", icon: ListTree },
       { href: "/traffic", label: "Traffic", icon: ArrowLeftRight },
       { href: "/js-recon", label: "JS Recon", icon: FileCode2 },

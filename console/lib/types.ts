@@ -718,6 +718,35 @@ export interface SourceContext {
   coverage?: { files_scanned?: number; status?: string };
 }
 
+// ---- Target infrastructure graph (target_infrastructure.json, emitted by scripts/infra_map.py) ----
+// A unified, typed node/edge graph of the target's whole infrastructure with stable, joinable ids
+// and per-fact provenance. The Infrastructure view renders it. Recon CONTEXT only (never a ledger).
+export type InfraNodeKind =
+  | "host" | "ip" | "net" | "service" | "tech" | "cve" | "endpoint" | "dns" | "cloud_asset" | "cert" | "finding";
+export type InfraEdgeRel =
+  | "resolves_to" | "in_range" | "exposes" | "runs" | "secured_by" | "affected_by" | "serves"
+  | "has_record" | "owned_by" | "has_finding";
+export interface InfraNode {
+  id: string;
+  kind: InfraNodeKind;
+  value?: string;
+  scope?: "in" | "out" | "unknown";
+  attrs?: Record<string, unknown>;
+  surface_ref?: string;
+  provenance?: { source?: string; artifact?: string }[];
+}
+export interface InfraEdge { source: string; target: string; rel: InfraEdgeRel }
+export interface TargetInfrastructure {
+  version?: number;
+  engagement?: string;
+  generated_at?: string;
+  ledger_owner?: string;
+  inputs_seen?: string[];
+  nodes: InfraNode[];
+  edges: InfraEdge[];
+  notes?: string;
+}
+
 export interface ConsoleData {
   engagements: Engagement[];
   activeEngagementId: string;
@@ -736,4 +765,5 @@ export interface ConsoleData {
   traffic?: HttpHistory;
   tasks?: TaskBoard;
   notebook?: Notebook;
+  infrastructure?: TargetInfrastructure;
 }
