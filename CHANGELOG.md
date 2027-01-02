@@ -8,6 +8,14 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Injection arsenals deepened (PortSwigger audit, Tier-2 batch 2).** Closes three technique gaps the swarm
+  found, all ref-content additions (the matching escalation rungs shipped earlier): **NoSQL unknown field-NAME
+  enumeration** (`$where`+`Object.keys(this)` bounded char-walk + `$exists` dictionary probe —
+  `skills/nosql-injection/refs/nosql_payloads.md`) which the `$regex` value-extraction never covered;
+  **OS-command output-redirection to a web-served file** (`; id > <webroot>/rs_<rand>.txt` then GET it — the
+  channel for no-output + no-egress but a writable web dir; `skills/injection-context/refs/injection_payloads.md`);
+  and **SQLi WAF bypass via XML / numeric character-reference encoding** (`&#x53;ELECT` inside an XML/SOAP body
+  that the parser decodes after the WAF inspects it — `skills/sqli-context/refs/sqli_payloads.md`).
 - **Authentication coverage deepened (PortSwigger audit, Tier-2 batch 1) — `skills/auth-context/refs/auth_techniques.md`
   + `skills/auth-bypass/checklist.md` + `scripts/escalation.py`.** Adds the auth-hardening-bypass techniques
   the swarm found missing: **flawed brute-force-protection bypass** (multiple-credentials-per-request JSON
