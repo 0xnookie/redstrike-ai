@@ -81,6 +81,7 @@ _LADDERS = {
         "oob-dns-canary",           # attributable DNS/HTTP callback from the target
         "arg-injection",            # leading - / -- option injection into the invoked binary
         "encoding-ladder",          # base64|sh, hex, dollar-quote to smuggle past a filter
+        "output-redirection",       # cmd > <webroot>/<rand>.txt then GET it (no output channel, no egress)
     ],
     "ssti": [
         "engine-fingerprint",       # polyglot {{7*7}} ${7*7} <%= 7*7 %> #{7*7} to ID the engine
@@ -102,6 +103,8 @@ _LADDERS = {
         "php-filter-b64",           # php://filter base64 to read source without breaking the XML
         "error-based-exfil",        # provoke a parse error that leaks file content
         "carrier-variants",         # SVG / DOCX / XLSX / SOAP / SAML carriers of the same payload
+        "xinclude",                 # XInclude when the DOCTYPE can't be controlled (no external DTD needed)
+        "local-dtd-reuse",          # repurpose an on-disk DTD to exfil when external fetch is blocked
     ],
     "lfi": [
         "traversal-encoding",       # ../ depth, double-url, overlong-UTF8, null-byte, dot-truncation
@@ -115,12 +118,17 @@ _LADDERS = {
         "toctou-window",            # widen the check-to-use gap (slow upload, large body)
         "duplicate-submit",         # replay the same single-use token/action concurrently
         "nested-resource-race",     # race two endpoints that mutate the same shared state
+        "partial-construction",     # hit the object in a half-initialized state (empty/null field)
+        "session-token-per-request",# fresh session per request to defeat PHP/per-session request locking
+        "connection-warming",       # prime the connection so the race requests land in one window
     ],
     "smuggling": [
         "clte-tecl-variants",       # CL.TE / TE.CL / TE.TE framing permutations
         "header-obfuscation",       # obs-fold, duplicate CL, space-before-colon on Transfer-Encoding
         "timing-self-canary",       # safe timing probe + self-canary (never a victim capture)
         "http2-downgrade",          # h2-to-h1 rewrite desync at the front-end
+        "cl0-0cl",                  # CL.0 / 0.CL front-end-ignores-body desync (+ double-desync chain)
+        "discrepancy-first",        # probe a header V-H/H-V parser discrepancy before committing a vector
     ],
     "cache": [
         "unkeyed-header",           # X-Forwarded-Host/-Scheme/-Port reflected into a cached response
@@ -128,6 +136,8 @@ _LADDERS = {
         "fat-get",                  # body/params on a GET the cache ignores but the app honors
         "cache-deception",          # path-confusion (/account/foo.css) caches a private page
         "buster-scoped-probe",      # always a cache-buster param: never poison a shared key for real
+        "unkeyed-cookie",           # a request cookie reflected into a cached response but not in the key
+        "parameter-cloaking",       # duplicate/encoded param the cache and origin key differently
     ],
     "redirect": [
         "scheme-variants",          # // and backslash and https:-prefix / control chars before host
@@ -140,6 +150,9 @@ _LADDERS = {
         "parser-variants",          # JSON body vs query-string vs form parser differences
         "fresh-object-proof",       # prove on a NEW {} that the prototype carries the key
         "gadget-hunt",              # find a sink that reads the polluted prop (XSS/RCE/DoS)
+        "browser-api-gadget",       # client-side: Object.defineProperty / fetch() request-init PP gadgets
+        "constructor-bypass",       # constructor.prototype path when __proto__ is filtered
+        "sspp-detection-oracle",    # server-side blind PP: JSON-spaces / charset / status-code override
     ],
     "nosql": [
         "operator-injection",       # $ne / $gt / $regex / $where operator smuggling
@@ -147,12 +160,40 @@ _LADDERS = {
         "authn-bypass-operators",   # {"$ne":null}-style login bypass
         "blind-boolean",            # condition-controlled true/false differential
         "oob-channel",              # $where / server-side JS OOB where supported
+        "syntax-injection",         # special-char sweep: which of ' " ) } ; are processed vs operators
+        "time-based-blind",         # $where sleep(5000) / JS loop when there is no boolean oracle
+        "field-name-enum",          # $where + Object.keys(this) char-walk to recover unknown field NAMES
     ],
     "ldap": [
         "filter-metachars",         # * ( ) | & to manipulate the LDAP search filter
         "authn-bypass-filter",      # *)(uid=* style bind/search bypass
         "attribute-enum",           # over-broad (bounded) filter to enumerate attributes
         "blind-boolean",            # response differential on injected filter conditions
+    ],
+    "crlf": [
+        "header-injection",         # CR/LF to inject a new response header (Set-Cookie, Location)
+        "encoded-newline-ladder",   # %0d%0a / %0a / overlong %E5%98%8A / double-encode / null-byte
+        "response-split",           # full CRLFCRLF to start a second response body
+        "header-landing-proof",     # prove the marker lands in the RESPONSE HEADER block, not the body
+    ],
+    "esi": [
+        "esi-vars-probe",           # <esi:vars> resolves a surrogate value (proves ESI parsing)
+        "tag-strip-differential",   # an esi:comment / inert tag stripped vs a control tag left intact
+        "esi-include-oob",          # <esi:include src=//collab> attributable surrogate callback
+        "esi-xslt-dtd-pivot",       # esi:include an XSLT/DTD to pivot (route to xxe / ssrf)
+    ],
+    "host-header": [
+        "override-header-sweep",    # Host / X-Forwarded-Host / X-Host / Forwarded / absolute-URI line
+        "reset-poisoning",          # poison a password-reset / email link via the spoofed host
+        "routing-ssrf-internal",    # Host: internal-vhost / localhost to reach restricted routing
+        "connection-state-attack",  # first-request routing trusted on a reused keep-alive connection
+        "trusted-host-auth-bypass", # app trusts Host: localhost to grant privileged access
+    ],
+    "hpp": [
+        "parser-precedence",        # first / last / array-merge wins differs front-end vs back-end
+        "placement-sweep",          # same param in query / body / path / JSON / XML carriers
+        "parameter-cloaking",       # duplicate/encoded param the gateway and app split differently
+        "sspp-injection",           # server-side PP: %26/%23 in a query, or %2f.. in a REST path
     ],
     "generic": [
         "retrigger-different-path", # re-observe via an independent request/command
@@ -180,9 +221,16 @@ _CLASS_FAMILY = {
     "cache-poisoning": "cache",
     "open-redirect": "redirect",
     "race-condition": "race",
+    # Classes that were mis-routed because their name contains a substring of another key
+    # ("injection" -> sqli) or matched nothing (-> vacuous generic) / the wrong explicit family.
+    # Explicit keys below make family_for() resolve each to its OWN ladder (exact match wins).
+    "crlf-injection": "crlf",
+    "esi-injection": "esi",
+    "host-header": "host-header",
+    "parameter-pollution": "hpp",
     "xss": "xss", "xss-reflected": "xss", "xss-stored": "xss", "xss-dom": "xss", "xss-blind": "xss",
     "authz": "authz", "idor": "authz", "privesc": "authz", "api": "authz", "bola-bfla": "authz",
-    "graphql": "authz", "parameter-pollution": "authz",
+    "graphql": "authz",
     "auth": "auth", "jwt": "auth", "oauth": "auth", "crypto-attacks": "auth",
     "exposed-surface": "exposure", "secrets": "exposure", "file": "exposure",
     "upload-rce": "exposure",
@@ -203,6 +251,11 @@ _BLOCKER_PROMOTES = {
     "no-output": "time-based-blind",          # command (blind)
     "entity-blocked": "parameter-entities",   # xxe
     "engine-unknown": "engine-fingerprint",   # ssti
+    "doctype-blocked": "xinclude",            # xxe (can't control the DOCTYPE)
+    "external-fetch-blocked": "local-dtd-reuse",  # xxe (no outbound to fetch an external DTD)
+    "no-egress": "output-redirection",        # command (no outbound channel, writable web dir)
+    "session-lock": "session-token-per-request",  # race (per-session request serialization)
+    "proto-key-filtered": "constructor-bypass",   # proto (__proto__ filtered)
 }
 
 
@@ -502,6 +555,27 @@ def selftest() -> None:
     assert family_for("cache-poisoning") == "cache"
     assert family_for("open-redirect") == "redirect"
     assert family_for("race-condition") == "race"
+
+    # 9d) Four classes that were still mis-routed (name contains "injection" -> sqli; or matched
+    #     nothing -> vacuous generic; or the wrong explicit family) now resolve to their OWN ladder.
+    assert family_for("crlf-injection") == "crlf"
+    assert family_for("esi-injection") == "esi"
+    assert family_for("host-header") == "host-header"
+    assert family_for("parameter-pollution") == "hpp"
+    assert "derive-not-assume" not in ladder_for("crlf-injection")   # no SQL-UNION advice
+    assert "derive-not-assume" not in ladder_for("esi-injection")
+    assert ladder_for("host-header")[0] == "override-header-sweep"   # not the generic 3-step ladder
+    assert "second-identity" not in ladder_for("parameter-pollution")  # no IDOR advice
+
+    # 9e) Thickened ladders now carry the PortSwigger techniques they were missing.
+    assert "output-redirection" in ladder_for("command-injection")
+    assert {"xinclude", "local-dtd-reuse"}.issubset(ladder_for("xxe"))
+    assert {"syntax-injection", "time-based-blind", "field-name-enum"}.issubset(ladder_for("nosql-injection"))
+    assert "cl0-0cl" in ladder_for("request-smuggling")
+    assert "unkeyed-cookie" in ladder_for("cache-poisoning")
+    assert {"partial-construction", "session-token-per-request", "connection-warming"}.issubset(ladder_for("race-condition"))
+    assert "browser-api-gadget" in ladder_for("prototype-pollution")
+    assert ladder_for("xxe", blockers=["external-fetch-blocked"])[0] == "local-dtd-reuse"
 
     # 10) Standing RoE-bounded pre-authorization: benign classes grant, destructive stay hard-gated.
     preauth_selftest()

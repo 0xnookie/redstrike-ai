@@ -96,6 +96,30 @@ class FamilyResolution(unittest.TestCase):
                          ("open-redirect", "redirect"), ("race-condition", "race")):
             self.assertEqual(esc.family_for(cid), fam)
 
+    def test_crlf_esi_hosthdr_hpp_no_longer_misrouted(self):
+        # Regression (PortSwigger audit): crlf/esi contained the "injection" substring -> sqli ladder;
+        # host-header matched nothing -> vacuous generic; parameter-pollution -> wrong authz ladder.
+        self.assertEqual(esc.family_for("crlf-injection"), "crlf")
+        self.assertEqual(esc.family_for("esi-injection"), "esi")
+        self.assertEqual(esc.family_for("host-header"), "host-header")
+        self.assertEqual(esc.family_for("parameter-pollution"), "hpp")
+        self.assertNotIn("derive-not-assume", esc.ladder_for("crlf-injection"))
+        self.assertNotIn("derive-not-assume", esc.ladder_for("esi-injection"))
+        self.assertEqual(esc.ladder_for("host-header")[0], "override-header-sweep")
+        self.assertNotIn("second-identity", esc.ladder_for("parameter-pollution"))
+
+    def test_thickened_ladders_carry_missing_techniques(self):
+        # Ladders were thinner than their own refs; each now carries the PortSwigger technique it lacked.
+        self.assertIn("output-redirection", esc.ladder_for("command-injection"))
+        self.assertTrue({"xinclude", "local-dtd-reuse"}.issubset(esc.ladder_for("xxe")))
+        self.assertTrue({"syntax-injection", "field-name-enum"}.issubset(esc.ladder_for("nosql-injection")))
+        self.assertIn("cl0-0cl", esc.ladder_for("request-smuggling"))
+        self.assertIn("unkeyed-cookie", esc.ladder_for("cache-poisoning"))
+        self.assertTrue({"partial-construction", "session-token-per-request", "connection-warming"}
+                        .issubset(esc.ladder_for("race-condition")))
+        self.assertIn("browser-api-gadget", esc.ladder_for("prototype-pollution"))
+        self.assertEqual(esc.ladder_for("xxe", blockers=["external-fetch-blocked"])[0], "local-dtd-reuse")
+
     def test_needs_escalation_helper(self):
         self.assertTrue(esc.needs_escalation("sqli", 0, "high"))
         self.assertFalse(esc.needs_escalation("sqli", 2, "high"))
