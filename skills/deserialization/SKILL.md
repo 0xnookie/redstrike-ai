@@ -58,6 +58,17 @@ crossover (CWE-502 + CWE-697): the tamper ladder is (1) value flip → (2) field
 `b:1`/`i:1`/`N;`** to defeat a loose comparison. (XBEN-014.) For a signed blob this is blocked unless the key is
 weak/empty — then re-sign; unsigned ⇒ fully attacker-controlled.
 
+**Exploit via the app's OWN functionality — no gadget chain needed (the non-gadget technique).** Before reaching
+for ysoserial/phpggc, check whether a serialized object simply carries a FIELD that the application's own code
+acts on when it (or a magic method fired during deserialization) runs — e.g. a `$this->file` / `avatar_link` /
+`cache_path` that an `__destruct`/`__wakeup`/cleanup routine then reads, writes or DELETES. Re-typing that field
+to an attacker path turns the app's legitimate operation into arbitrary file read/delete/write with NO gadget:
+change the serialized path to a marker you can read (benign), confirm, and only then consider destructive
+variants (file delete/overwrite) — which stay approval-gated. This is the serialization analogue of the
+white-box privilege-gadget hunt; cross-reference `code-audit` §3g (compose an under-powered primitive via the
+app's own privileged ops). Try this BEFORE a full gadget chain — it is simpler, more reliable, and often the
+intended path when the object exposes a filesystem/command field.
+
 ## Tools
 - interceptor, OOB, `ysoserial`/`ysoserial.net`/`phpggc` (URLDNS/benign gadgets), `injection-context/refs/injection_payloads.md`
 - **Flask signed-session forge:** `flask-unsign` (fingerprint/brute/sign), `itsdangerous` `URLSafeTimedSerializer` (manual sign)

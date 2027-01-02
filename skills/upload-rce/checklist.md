@@ -12,6 +12,7 @@
 - [ ] Stored path located (web-reachable + executable)
   - [ ] served form checked: content-hashed/transcoded path (e.g. /static/<hash>.png, bytes/size/metadata changed) ⇒ backend re-encodes ⇒ deprioritize SVG-XSS/polyglot; raw filename+bytes passthrough ⇒ those vectors stay live
 - [ ] Execution confirmed (marker returned / OOB callback)
+- [ ] Upload race condition (TOCTOU) considered — if the file is validated-then-deleted or the stored path is briefly live, parallel-burst the stored path during the validate→delete window (single-packet / last-byte sync; URL-upload temp-dir brute); benign marker only; cross-ref race-condition skill
 - [ ] CVSS rated
 
 ## Emit

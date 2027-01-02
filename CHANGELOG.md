@@ -8,6 +8,13 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Upload & deserialization depth (PortSwigger audit, Tier-2 batch 3).** Two gaps: **upload race condition
+  (TOCTOU)** — a new step in `skills/upload-rce/SKILL.md` + checklist for the validate→delete window
+  (parallel-burst the stored path via single-packet/last-byte sync, or brute a URL-upload temp dir), cross-ref
+  the `race-condition` skill; and **deserialization "exploit via the app's own functionality"** (the non-gadget
+  technique) — `skills/deserialization/SKILL.md`: when a serialized object carries a filesystem/command FIELD
+  the app's own magic-method op acts on, re-typing it to an attacker path is arbitrary file read/delete/write
+  with NO gadget chain (benign read first; destructive variants approval-gated; cross-ref `code-audit` §3g).
 - **Injection arsenals deepened (PortSwigger audit, Tier-2 batch 2).** Closes three technique gaps the swarm
   found, all ref-content additions (the matching escalation rungs shipped earlier): **NoSQL unknown field-NAME
   enumeration** (`$where`+`Object.keys(this)` bounded char-walk + `$exists` dictionary probe —
