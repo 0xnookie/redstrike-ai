@@ -6,9 +6,25 @@
 - **Fixation:** does the session id change on login? If not, a pre-set id survives auth.
 - **Logout:** is the token invalidated server-side on logout? (replay after logout)
 - Predictable/short tokens; token in URL; "remember me" token strength.
+- **"Remember me" / stay-logged-in cookie cracking:** decode the persistent cookie's STRUCTURE — a classic
+  shape is `base64(username:md5(password))` (or `user:hash`, `user:hmac`). If the hash is an unsalted
+  password digest, offline-crack it (`hashcat`) to recover the password, OR if only the username is signed
+  with a guessable/empty key, FORGE another user's cookie directly. Decode on a TEST account first; never
+  submit a cracked real credential.
 
 ## auth-bypass
-- Default/weak creds; username enumeration (timing / message diff).
+- Default/weak creds; **username enumeration** — three distinct oracles: (a) a different error MESSAGE for
+  valid-vs-invalid user; (b) a subtly different response (status/length/redirect); (c) response TIMING (a
+  valid user runs the real password hash → measurably longer); and (d) an ACCOUNT-LOCK differential (only a
+  valid user locks after N tries). Use a bounded, lockout-aware probe on TEST inputs.
+- **Flawed brute-force-protection bypass (detection-only; never a real brute-force):** when login throttling
+  exists, probe whether it is bypassable — (a) **multiple credentials per request**: send the passwords as a
+  JSON ARRAY (`"password":["p1","p2",…]`) so one HTTP request tries many, defeating per-REQUEST rate limits;
+  (b) **lockout/IP-counter reset** via a spoofed/rotated `X-Forwarded-For` (or `X-Forwarded-Host`/rotated
+  source IP) that resets the per-IP throttle each request; (c) **lockout-message enumeration** (the lockout
+  response itself confirms a valid username). These are benign DETECTION probes (one array request, one
+  header-reset probe) — confirm the protection is defeatable, then STOP; do not run an actual credential
+  brute-force against real accounts.
 - **SQLi login bypass:** the username/password field concatenated into `… WHERE username='<in>'`. Beyond the
   generic tautology (`' OR '1'='1'-- -`), PIN A NAMED privileged row by truncating the password clause —
   `admin'-- -` or `admin'#` (log in AS admin with any password); this is the most common login-CTF / real
@@ -19,6 +35,12 @@
 - Response tampering: flip `{"success":false}` / `2faRequired:true` client-side gates.
 - **2FA/MFA bypass:** skip the 2FA step (go straight to the post-2FA endpoint), reuse/brute the OTP
   (rate-limit permitting — few attempts only), backup-code abuse.
+- **2FA flawed verification logic (code not bound to the account):** the high-value MFA break — the verify
+  step trusts a user-controlled account identifier (a `user`/`account` param, or a pre-2FA session cookie)
+  that is SEPARATE from the code it checks. Log in with YOUR creds to your own OTP step, then between the
+  password step and the verify step SWAP the account identifier to the victim's and submit YOUR (valid) code
+  — you verify your own code but land in the VICTIM's account. Test with two TEST accounts: verify account A's
+  code while the account field says B; success = the code is not bound to the identity.
 - Password-reset: token predictability, host-header poisoning (→ host-header agent), reuse, no expiry.
 - **Password CHANGE without the current password:** a `change-password` endpoint that doesn't verify the
   CURRENT password lets anyone holding the victim's *session* (or a CSRF) set a new one. Test on a TEST

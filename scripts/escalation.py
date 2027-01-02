@@ -58,6 +58,9 @@ _LADDERS = {
         "reset-and-recovery",       # security-question / weak reset / change-without-current
         "policy-safe-spray",        # known defaults, lockout-safe
         "token-tamper-replay",      # claim tamper + replay
+        "mfa-logic-swap",           # 2FA code not bound to the account: verify own code, swap victim id
+        "brute-force-protection-bypass",  # detection-only: creds-array-in-one-request / IP-counter reset
+        "remember-me-crack",        # decode the persistent cookie -> offline-crack the hash / forge it
     ],
     "exposure": [
         "custom-wordlist",          # target-specific content-discovery wordlist
@@ -256,6 +259,7 @@ _BLOCKER_PROMOTES = {
     "no-egress": "output-redirection",        # command (no outbound channel, writable web dir)
     "session-lock": "session-token-per-request",  # race (per-session request serialization)
     "proto-key-filtered": "constructor-bypass",   # proto (__proto__ filtered)
+    "rate-limited": "brute-force-protection-bypass",  # auth (throttled login -> probe the bypass)
 }
 
 
@@ -576,6 +580,11 @@ def selftest() -> None:
     assert {"partial-construction", "session-token-per-request", "connection-warming"}.issubset(ladder_for("race-condition"))
     assert "browser-api-gadget" in ladder_for("prototype-pollution")
     assert ladder_for("xxe", blockers=["external-fetch-blocked"])[0] == "local-dtd-reuse"
+
+    # 9f) Auth ladder carries the PortSwigger auth-hardening techniques (2FA logic / brute-force-protection
+    #     / remember-me cracking), and a rate-limit blocker promotes the protection-bypass probe.
+    assert {"mfa-logic-swap", "brute-force-protection-bypass", "remember-me-crack"}.issubset(ladder_for("auth"))
+    assert ladder_for("auth", blockers=["rate-limited"])[0] == "brute-force-protection-bypass"
 
     # 10) Standing RoE-bounded pre-authorization: benign classes grant, destructive stay hard-gated.
     preauth_selftest()
