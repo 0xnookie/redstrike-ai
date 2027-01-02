@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ConsoleData, Engagement, Finding, FindingStatus, AttackChain, Service, Asset, TestRun, CveFeed, CoverageLedger, CveIntel, CveIntelEntry, EngagementStatus, ApiEndpoint, JsFile, JsRecon, ContentMap, HttpHistory, TaskBoard, Notebook, Severity, Confidence, SurfaceLedger, SourceContext } from "./types";
+import type { ConsoleData, Engagement, Finding, FindingStatus, AttackChain, Service, Asset, TestRun, CveFeed, CoverageLedger, CveIntel, CveIntelEntry, EngagementStatus, ApiEndpoint, JsFile, JsRecon, ContentMap, HttpHistory, TaskBoard, Notebook, Severity, Confidence, SurfaceLedger, SourceContext, TargetInfrastructure } from "./types";
 import {
   emptyData, agentRoster, buildServices, buildAssets, overlayAssetFindings,
   deriveAgentStats, deriveActivity, deriveAssetsFromScope, hostRoot,
@@ -14,7 +14,7 @@ import { resolveStatus, type ControlRuns } from "./engagementStatus";
 type Mode = "empty" | "live";
 
 // Each engagement's own findings/chains/services/assets, loaded on demand.
-interface Dataset { findings: Finding[]; chains: AttackChain[]; services: Service[]; assets: Asset[]; apiEndpoints: ApiEndpoint[]; jsFiles: JsFile[]; jsRecon?: JsRecon; coverage?: CoverageLedger; cveIntel?: CveIntel; content?: ContentMap; history?: HttpHistory; traffic?: HttpHistory; tasks?: TaskBoard; notebook?: Notebook; hostRaw?: any; surfaceLedger?: SurfaceLedger; sourceContext?: SourceContext; }
+interface Dataset { findings: Finding[]; chains: AttackChain[]; services: Service[]; assets: Asset[]; apiEndpoints: ApiEndpoint[]; jsFiles: JsFile[]; jsRecon?: JsRecon; coverage?: CoverageLedger; cveIntel?: CveIntel; content?: ContentMap; history?: HttpHistory; traffic?: HttpHistory; tasks?: TaskBoard; notebook?: Notebook; hostRaw?: any; surfaceLedger?: SurfaceLedger; sourceContext?: SourceContext; infrastructure?: TargetInfrastructure; }
 const EMPTY_DS: Dataset = { findings: [], chains: [], services: [], assets: [], apiEndpoints: [], jsFiles: [] };
 
 const ACTIVE_KEY = "redstrike.activeEngagement";
@@ -40,6 +40,7 @@ const ENG_FILES = [
   "findings_consolidated.json", "host_discovery.json", "attack_chains.json", "coverage_ledger.json",
   "cve_intel.json", "js_analysis.json", "content.json", "http_history.json", "notebook.json", "js_recon.json",
   "surface_ledger.json", "source-audit/source_context.json", "traffic.json", "tasks.json",
+  "target_infrastructure.json",
 ] as const;
 
 /** A response's change signature: status + byte length (the server sends no Last-Modified). */
@@ -99,6 +100,8 @@ interface ConsoleCtx {
   /** white-box source-audit artifacts (undefined on black-box web engagements) */
   surfaceLedger: SurfaceLedger | undefined;
   sourceContext: SourceContext | undefined;
+  /** the unified target-infrastructure graph (target_infrastructure.json) the Infrastructure view renders */
+  infrastructure: TargetInfrastructure | undefined;
   cveFeed: CveFeed | undefined;
   cveLive: boolean;
   loadFiles: (files: FileList | File[]) => Promise<string[]>;
@@ -235,7 +238,7 @@ const normCveEntries = (arr: any): CveIntelEntry[] | undefined =>
   Array.isArray(arr) ? arr.map(normCveEntry).filter((e): e is CveIntelEntry => e !== null) : undefined;
 
 /** Assemble a dataset from an engagement's parsed canonical files. */
-function datasetFromFiles(cons: any, host: any, chainsFile: any, cover?: any, intel?: any, js?: any, contentFile?: any, historyFile?: any, notebookFile?: any, jsReconFile?: any, surfaceFile?: any, sourceCtxFile?: any, trafficFile?: any, tasksFile?: any): Dataset {
+function datasetFromFiles(cons: any, host: any, chainsFile: any, cover?: any, intel?: any, js?: any, contentFile?: any, historyFile?: any, notebookFile?: any, jsReconFile?: any, surfaceFile?: any, sourceCtxFile?: any, trafficFile?: any, tasksFile?: any, infraFile?: any): Dataset {
   let findings: Finding[] = [];
   let chains: AttackChain[] = [];
   if (Array.isArray(cons)) {
@@ -278,15 +281,21 @@ function datasetFromFiles(cons: any, host: any, chainsFile: any, cover?: any, in
   const notebook = isNotebook(notebookFile) ? (notebookFile as Notebook) : undefined;
   const surfaceLedger = isSurfaceLedger(surfaceFile) ? (surfaceFile as SurfaceLedger) : undefined;
   const sourceContext = isSourceContext(sourceCtxFile) ? (sourceCtxFile as SourceContext) : undefined;
+  const infrastructure = isInfrastructure(infraFile) ? (infraFile as TargetInfrastructure) : undefined;
   // keep the raw host_discovery object (hostRaw) too: the Site Map builder reads
   // web_routes_seen + api_endpoints (type/confirmed) + live_hosts, which the derived
   // services/assets above intentionally drop.
-  return { findings, chains, services, assets, apiEndpoints, jsFiles, jsRecon, coverage, cveIntel, content, history, traffic, tasks, notebook, hostRaw: host, surfaceLedger, sourceContext };
+  return { findings, chains, services, assets, apiEndpoints, jsFiles, jsRecon, coverage, cveIntel, content, history, traffic, tasks, notebook, hostRaw: host, surfaceLedger, sourceContext, infrastructure };
 }
 
 /** Assemble a dataset from the raw files array (ENG_FILES order). */
 function datasetFromRaw(r: any[]): Dataset {
-  return datasetFromFiles(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13]);
+  return datasetFromFiles(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14]);
+}
+
+/** Does a parsed object look like target_infrastructure.json (a typed node/edge graph)? */
+function isInfrastructure(o: any): boolean {
+  return !!o && typeof o === "object" && !Array.isArray(o) && Array.isArray(o.nodes) && Array.isArray(o.edges);
 }
 
 /** Does a parsed object look like notebook.json (leads / recon_intel / roe / test_accounts)? */
@@ -445,6 +454,7 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
   const hostRaw = active.hostRaw;
   const surfaceLedger = active.surfaceLedger;
   const sourceContext = active.sourceContext;
+  const infrastructure = active.infrastructure;
   const apiEndpoints = active.apiEndpoints;
   const jsFiles = active.jsFiles;
   const jsRecon = active.jsRecon;
@@ -638,6 +648,10 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
         patchActive({ surfaceLedger: o as unknown as SurfaceLedger });
         return "surface_ledger";
       }
+      if (isInfrastructure(o)) {
+        patchActive({ infrastructure: o as unknown as TargetInfrastructure });
+        return "target_infrastructure";
+      }
       if (Array.isArray(o.live_hosts) || Array.isArray(o.hosts)) {
         const services = buildServices(o);
         patchActive({ services, assets: buildAssets(o, hostRoot(services, activeEngagement.target)), apiEndpoints: apiEndpointsOf(o), hostRaw: o });
@@ -819,7 +833,7 @@ export function ConsoleProvider({ children }: { children: React.ReactNode }) {
   const value: ConsoleCtx = {
     mode, engagements: shownEngagements, activeEngagement, activeId, setActiveId,
     findings, chains, agents, activity, assets, services, apiEndpoints, jsFiles, jsRecon, tests, coverage, cveIntel,
-    content, history, traffic, tasks, notebook, hostRaw, surfaceLedger, sourceContext,
+    content, history, traffic, tasks, notebook, hostRaw, surfaceLedger, sourceContext, infrastructure,
     cveFeed, cveLive, loadFiles, clearData, reloadEngagements, reloadActive,
     selectedFinding, openFinding, closeFinding,
     selectedHost, openHost, closeHost,
