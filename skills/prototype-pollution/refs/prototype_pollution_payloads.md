@@ -143,6 +143,12 @@ delete Object.prototype.ppmarker        // CLEAN UP immediately
 # 2) default-value flip: an endpoint whose response includes an optional field that is normally absent now
 #    returns your marker value (it read the field off an object's prototype).
 # 3) header/flag flip: a benign response header or boolean toggled by an "options" object default.
+# 4) JSON-spaces override (Express, high-signal BLIND oracle — no field echo needed): pollute `json spaces`
+#    -> the app's res.json() responses come back INDENTED though never configured. Vector:
+#    {"__proto__":{"json spaces":10}}  (the whitespace of the JSON output itself changes).
+# 5) charset / status / content-type override: pollute a response option the framework reads off the
+#    prototype (a status-code default, content-type/charset) -> the response header/charset/status flips.
+#    Confirms blind PP when NOTHING is echoed into the body. Vector e.g. {"__proto__":{"status":555}}.
 # Use a UNIQUE marker VALUE so the echo is attributable; re-test with a fresh request to rule out caching.
 ```
 ### Reflection is NOT pollution
@@ -168,6 +174,15 @@ given object is present because it lives on `Object.prototype`. Always clean up 
 # Benign confirmation: pollute the default so the MARKER appears in the DOM at the sink (e.g. an element gains
 # `data-pp="polluted"`, or a `src` pointing at `TOKEN.oob.example`), proving the taint path — `xss-dom`
 # escalates to the executing proof under its own criteria.
+
+# PP via BROWSER APIs (no app library needed — the gadget is a built-in the page calls with an options object):
+# - Object.defineProperty(obj, key, descriptor): if the page builds the descriptor by merging a {} and a
+#   polluted `value`/`get`/`configurable`/`enumerable` rides off Object.prototype, the property is defined with
+#   attacker content. Vector: {"__proto__":{"value":"<marker>"}} then watch a defineProperty-built property.
+# - fetch(url, init): where the request-init is built by spreading a polluted {}, PP injects `method`/`headers`/
+#   `body`/`mode` into the outbound request. Vector: {"__proto__":{"headers":{"X-PP":"marker"}}} -> the marker
+#   header appears on the page's own fetch (an SSRF-ish / request-tamper gadget). Prove benignly (marker header
+#   on the fetch / marker value on the defined prop), then hand any executing PoC to `xss-dom`.
 
 ---
 ## Extended arsenal — server-side (Node) gadget catalog — benign OOB / marker

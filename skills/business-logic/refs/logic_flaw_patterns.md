@@ -82,6 +82,25 @@ sequence that violates it, execute on a test account, and confirm the advantaged
 
 ---
 
+## Extended arsenal — email-handling invariants (domain-allowlist / identity binding)
+
+When a role or access is granted by email DOMAIN ("@company.com ⇒ staff") or an account is bound to an email,
+the parser/validator is the weak point (TEST accounts only):
+- **Domain-allowlist bypass via a parser discrepancy** — the validator and the consumer parse the address
+  differently; slip a privileged domain past a naive check: `attacker@evil.com@company.com` (last-@ wins for
+  some parsers), an encoded-word local part `=?utf-8?q?x?=@company.com`, a comment
+  `attacker(@company.com)@evil.com`, a quoted local part `"@company.com"@evil.com`, or LENGTH-TRUNCATION (pad
+  the local part so a fixed-width column cuts the stored value down to `@company.com`). Confirm the account is
+  then treated as the privileged domain.
+- **Register-then-change-email** — register with any email to get an account, then CHANGE it to `@company.com`;
+  if the role/trust is re-derived from the new domain WITHOUT re-verification, the privilege is granted.
+- **Sub-addressing / case / unicode collisions** — `victim+x@company.com`, case-fold, or a homoglyph domain may
+  collide with or bypass an allowlist / uniqueness check. Cross-ref `auth-bypass` account-pre-hijacking for the
+  unverified-email variants. NB: this is email VALIDATION / identity LOGIC — the SMTP/CRLF header-injection
+  class is the separate `email-injection` skill; do not conflate.
+
+---
+
 ## Extended arsenal — fintech money-movement invariants (payments / wallet / ledger)
 
 The invariants a money API MUST enforce, and the minimal benign test that violates each. TEST accounts + your
