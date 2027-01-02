@@ -8,6 +8,15 @@ and extracts the matching section below for GitHub Release notes.
 
 ### Added
 
+- **Prototype-pollution & business-logic depth (PortSwigger audit, Tier-2 batch 5 — closes Tier-2).**
+  **Prototype pollution** (`skills/prototype-pollution/refs/prototype_pollution_payloads.md`): two server-side
+  blind-SSPP detection oracles — **JSON-spaces override** (`{"__proto__":{"json spaces":10}}` → indented
+  `res.json()` output) and **charset/status/content-type override** — plus **PP-via-browser-API gadgets**
+  (`Object.defineProperty` descriptor pollution; `fetch()` request-init pollution injecting method/headers/body).
+  **Business logic** (`skills/business-logic/refs/logic_flaw_patterns.md`): a new **email-handling-invariants**
+  section — domain-allowlist bypass via parser discrepancies (`a@evil.com@company.com`, encoded-word, comment,
+  quoted local part, length-truncation), register-then-change-email, and sub-addressing/unicode collisions —
+  explicitly distinguished from the SMTP/CRLF `email-injection` skill (this is email validation/identity logic).
 - **Protocol / request-layer depth (PortSwigger audit, Tier-2 batch 4).** Three gaps, ref/checklist additions:
   **GraphQL alias / array-batch brute-force** (pack N aliased guarded calls in one request to bypass a
   per-request rate limit — distinct from the existing alias-for-authz and DoS-feasibility stances; bounded/benign,
