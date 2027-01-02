@@ -6,6 +6,21 @@ and extracts the matching section below for GitHub Release notes.
 
 ## [Unreleased]
 
+### Added
+
+- **Target-infrastructure graph (`scripts/infra_map.py` → `target_infrastructure.json`) — the backend for a
+  unified "whole infrastructure of a target" console view.** A post-recon aggregator (mirroring
+  `target_model.py` / `notebook.py --plan`: idempotent, best-effort, `inputs_seen` audit, `ledger_owner`
+  const — NOT a ledger, NOT a finding producer) that stitches the recon feeders into ONE typed node/edge
+  graph with stable, joinable ids and per-fact provenance: `host`/`ip`/`net` → `service` (port) → `tech` →
+  `cve`, plus `endpoint` (with `surface_ref` back to the surface ledger), `dns`, `cloud_asset`, `cert` and
+  `finding` nodes. Crucially it folds in the recon facts that previously never reached the console at all —
+  non-HTTP services (`service-enum/services.json`), cloud assets (`cloud/cloud_enum.json`), TLS/cert facts
+  (`tls-attacks/tls_tests.jsonl`) and full DNS records (`subdomain-takeover/dns_records.json`) — via tolerant
+  readers that no-op when a feeder is absent. New `skills/_contract/target_infrastructure.schema.json`;
+  `scripts/console.py` now serves + lenient-validates `target_infrastructure.json`. (The console Infrastructure
+  view that renders it ships separately.)
+
 ### Fixed
 
 - **Escalation ladders are now class-specific — `command-injection` / `ssti` / `deserialization` / `xxe*` /

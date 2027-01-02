@@ -81,6 +81,9 @@ WANTED = {
     "surface_ledger.json": ["surface_ledger.json"],
     "source-audit/source_context.json": ["source_context.json"],
     "scope.json": ["scope.json"],
+    # the unified target-infrastructure graph (scripts/infra_map.py --plan) the console's
+    # Infrastructure view renders: host/ip/net/service/tech/cve/endpoint/dns/cloud/cert nodes + edges.
+    "target_infrastructure.json": ["target_infrastructure.json"],
 }
 
 
@@ -256,6 +259,7 @@ _SV_CONFIG = {
     # authored schema. Both lenient (benign extra/optional keys never flag; a wrong type still does).
     "traffic.json": ("http_history.schema.json", True),
     "tasks.json": ("tasks.schema.json", True),
+    "target_infrastructure.json": ("target_infrastructure.schema.json", True),
 }
 
 # js_recon stream key -> the $defs entry in js_findings.schema.json each row validates against.

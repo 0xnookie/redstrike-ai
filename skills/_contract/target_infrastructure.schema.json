@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://redstrike.ai/schemas/target_infrastructure.schema.json",
+  "title": "Redstrike Target Infrastructure",
+  "description": "A single unified, typed node/edge graph of a target's whole infrastructure (target_infrastructure.json), assembled post-recon by scripts/infra_map.py from the feeders an engagement has gathered (host-discovery, service-enum, cloud, tls-attacks, subdomain-takeover, cve-intelligence, content-discovery, the surface ledger, scope). It is NOT a ledger (coverage.py owns the ledger; ledger_owner is a const marker) and NOT a finding producer: every node is recon CONTEXT with per-fact provenance. Nodes carry stable, joinable ids so a fact asserted by one feeder can be cross-referenced by another. Most fields are optional and extra keys are allowed — an engagement with few feeders yields a smaller graph; one with none still yields a valid (near-empty) document.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["engagement", "generated_at", "nodes", "edges"],
+  "properties": {
+    "version": { "type": "integer" },
+    "engagement": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "ledger_owner": { "type": "string", "description": "Const marker 'coverage.py' — asserts this is NOT a coverage/surface ledger." },
+    "inputs_seen": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Which feeder artifacts actually contributed (audit trail)."
+    },
+    "nodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/node" }
+    },
+    "edges": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/edge" }
+    },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "type": "string", "description": "Stable, deterministic, joinable id, e.g. host:api.example.test / ip:203.0.113.10 / svc:api.example.test:443/tcp / tech:nginx@1.18.0 / cve:CVE-2025-29927@tech:nextjs@14.1.0 / ep:api.example.test/orders / dns:CNAME:status.example.test / cloud:aws:s3:example-corp-backups / cert:api.example.test:443 / net:203.0.113.0/24 / find:RS-2026-001." },
+        "kind": {
+          "enum": ["host", "ip", "net", "service", "tech", "cve", "endpoint", "dns", "cloud_asset", "cert", "finding"]
+        },
+        "value": { "type": "string", "description": "The human-readable label for this node." },
+        "scope": { "enum": ["in", "out", "unknown"] },
+        "attrs": { "type": "object", "additionalProperties": true, "description": "Kind-specific attributes (status/server/tier/waf for a host; cvss/kev/epss/reachable for a cve; etc.)." },
+        "surface_ref": { "type": "string", "description": "For endpoint/param nodes: the surface_ledger.json element id this node corresponds to (keeps the infra graph and the coverage ledger consistent)." },
+        "provenance": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "source": { "type": "string", "description": "Producer skill that asserted this fact." },
+              "artifact": { "type": "string", "description": "Artifact path the fact was read from." }
+            }
+          }
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["source", "target", "rel"],
+      "properties": {
+        "source": { "type": "string", "description": "Source node id." },
+        "target": { "type": "string", "description": "Target node id." },
+        "rel": {
+          "enum": ["resolves_to", "in_range", "exposes", "runs", "secured_by", "affected_by", "serves", "has_record", "owned_by", "has_finding"]
+        }
+      }
+    }
+  }
+}
